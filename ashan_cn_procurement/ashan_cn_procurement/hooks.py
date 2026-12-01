@@ -12,7 +12,7 @@ app_license = "mit"
 
 app_include_css = [
     "/assets/ashan_cn_procurement/css/ashan_cn_procurement.css?v=20261125.01",
-    "/assets/ashan_cn_procurement/css/ashan_ui_kit.css?v=20261125.01",
+    "/assets/ashan_cn_procurement/css/ashan_ui_kit.css?v=20261129.01",
     "/assets/ashan_cn_procurement/css/ashan_product_shell.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/ashan_domain_refactor.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/ashan_billing_workbench.css?v=20261125.01",
@@ -27,14 +27,14 @@ app_include_css = [
 # Work context is loaded before sidebar so navigation can use one canonical
 # company context instead of inferring company from DOM/form/list state.
 app_include_js = [
-    "/assets/ashan_cn_procurement/js/ashan_ui_kit.js?v=20261125.01",
+    "/assets/ashan_cn_procurement/js/ashan_ui_kit.js?v=20261129.01",
     "/assets/ashan_cn_procurement/js/ashan_cn_translations.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/ashan_work_context.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/ashan_cn_sidebar_v2.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/ashan_product_shell.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/ashan_domain_refactor.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/doc_details_list.js?v=20261125.01",
-    "/assets/ashan_cn_procurement/js/procurement_workbench.js?v=20261125.01",
+    "/assets/ashan_cn_procurement/js/procurement_workbench.js?v=20261129.01",
 ]
 
 # App Switcher Dropdown Registration (Frappe 16 Official Multi-App Standard)
@@ -61,9 +61,14 @@ extend_bootinfo = "ashan_cn_procurement.boot.boot_session"
 role_home_page = ROLE_HOME_PAGE
 
 doctype_js = {
+    "Purchase Receipt": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Invoice": "public/js/purchase_invoice_tax_calculator.js",
     "Reimbursement Request": "public/js/reimbursement_request.js",
     "Vehicle": "public/js/vehicle_custom.js",
+}
+
+override_doctype_class = {
+    "Purchase Invoice": "ashan_cn_procurement.overrides.purchase_invoice_tax.AshanPurchaseInvoice",
 }
 
 doctype_list_js = {
@@ -102,6 +107,8 @@ doc_events = {
             "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
             "ashan_cn_procurement.overrides.document_details.update_doc_details"
         ],
+        "on_submit": "ashan_cn_procurement.services.procurement_picker_service.on_purchase_receipt_no_invoice_trigger",
+        "on_update_after_submit": "ashan_cn_procurement.services.procurement_picker_service.on_purchase_receipt_no_invoice_trigger",
         "on_cancel": "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
         "on_trash": [
             "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion",
@@ -140,12 +147,16 @@ doc_events = {
         ]
     },
     "Payment Entry": {
+        "on_submit": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_payment_entry",
+        "on_cancel": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_payment_entry",
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
     },
     "Stock Entry": {
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
     },
     "Journal Entry": {
+        "on_submit": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_journal_entry",
+        "on_cancel": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_journal_entry",
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
     },
     "Vehicle": {
