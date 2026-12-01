@@ -486,6 +486,51 @@
         "task_hub_service.py"
       ],
       "why_existing_cannot_extend": "procurement_execution_workbench blocks regular employees without PO/PI/Payment permissions, while task_hub_service only aggregates monthly/compliance deadlines rather than multi-branch procurement flow topology and sanitized requester progress."
+    },
+    {
+      "id": "ashan-print-template-doctype",
+      "kind": "doctype",
+      "domain": "platform",
+      "responsibility": "Print template configuration DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_print_template/ashan_print_template.json"
+      ]
+    },
+    {
+      "id": "ashan-print-template-version-doctype",
+      "kind": "doctype",
+      "domain": "platform",
+      "responsibility": "Print template version history DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_print_template_version/ashan_print_template_version.json"
+      ]
+    },
+    {
+      "id": "reimbursement-payee-doctype",
+      "kind": "doctype",
+      "domain": "reimbursement",
+      "responsibility": "Reimbursement payee directory DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/reimbursement_payee/reimbursement_payee.json"
+      ]
+    },
+    {
+      "id": "print-template-studio-page",
+      "kind": "page",
+      "domain": "platform",
+      "responsibility": "WYSIWYG A4 print template studio page",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/print_template_studio/print_template_studio.json"
+      ]
+    },
+    {
+      "id": "print-template-service",
+      "kind": "service",
+      "domain": "platform",
+      "responsibility": "Print template management and rendering service",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/print_template_service.py"
+      ]
     }
   ]
 }

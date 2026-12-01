@@ -225,6 +225,28 @@
         "migration",
         "duplicate-file"
       ]
+    },
+    {
+      "id": "ARCH-2026-1201",
+      "enabled": true,
+      "expires": "2026-12-31",
+      "reason": "Allow hooks.py version bump and large-rewrite updates in purchase_invoice_tax.py and reimbursement/service.py for TaxInvoicePicker and reimbursement enhancements.",
+      "allowed_domains": [
+        "procurement",
+        "reimbursement",
+        "platform"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/overrides/purchase_invoice_tax.py",
+        "ashan_cn_procurement/ashan_cn_procurement/reimbursement/service.py"
+      ],
+      "capabilities": [
+        "hooks",
+        "large-rewrite",
+        "large-change",
+        "cross-domain"
+      ]
     }
   ]
 }
