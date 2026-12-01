@@ -494,7 +494,13 @@
       "responsibility": "Print template configuration DocType",
       "canonical_files": [
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_print_template/ashan_print_template.json"
-      ]
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
     },
     {
       "id": "ashan-print-template-version-doctype",
@@ -503,7 +509,13 @@
       "responsibility": "Print template version history DocType",
       "canonical_files": [
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_print_template_version/ashan_print_template_version.json"
-      ]
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
     },
     {
       "id": "reimbursement-payee-doctype",
@@ -512,7 +524,13 @@
       "responsibility": "Reimbursement payee directory DocType",
       "canonical_files": [
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/reimbursement_payee/reimbursement_payee.json"
-      ]
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
     },
     {
       "id": "print-template-studio-page",
@@ -521,7 +539,13 @@
       "responsibility": "WYSIWYG A4 print template studio page",
       "canonical_files": [
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/print_template_studio/print_template_studio.json"
-      ]
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
     },
     {
       "id": "print-template-service",
@@ -530,7 +554,13 @@
       "responsibility": "Print template management and rendering service",
       "canonical_files": [
         "ashan_cn_procurement/ashan_cn_procurement/services/print_template_service.py"
-      ]
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
     }
   ]
 }
