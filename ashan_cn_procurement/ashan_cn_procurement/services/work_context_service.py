@@ -15,6 +15,7 @@ from ashan_cn_procurement.services.authorization_service import (
 
 
 WORK_CONTEXT_COMPANY_KEY = "ashan_work_company"
+WORK_CONTEXT_LAST_COMPANY_KEY = "ashan_last_operated_company"
 WORK_CONTEXT_DATE_KEY = "ashan_work_date"
 WORK_CONTEXT_DATE_MODE_KEY = "ashan_work_date_mode"
 WORK_CONTEXT_RESTRICTED_SCOPE_KEY = "ashan_work_restricted_scope"
@@ -86,6 +87,12 @@ def get_work_context(user: str | None = None) -> dict[str, Any]:
     ).strip()
     if selected_company not in companies:
         selected_company = ""
+
+    last_operated_company = str(
+        frappe.defaults.get_user_default(WORK_CONTEXT_LAST_COMPANY_KEY, user=user) or ""
+    ).strip()
+    if last_operated_company not in companies:
+        last_operated_company = ""
 
     date_mode = _normalize_date_mode(
         frappe.defaults.get_user_default(WORK_CONTEXT_DATE_MODE_KEY, user=user)
@@ -176,6 +183,7 @@ def get_work_context(user: str | None = None) -> dict[str, Any]:
     is_admin = _has_system_access(user)
     return {
         "company": selected_company,
+        "last_operated_company": last_operated_company,
         "date_mode": date_mode,
         "work_date": work_date,
         "fixed_work_date": fixed_work_date,
@@ -215,6 +223,7 @@ def save_work_context(
     date_mode: str | None = None,
     work_date: str | None = None,
     restricted_doc_scope: str | None = None,
+    last_operated_company: str | None = None,
     font_size: int | float | str | None = None,
     row_height: int | float | str | None = None,
     modal_font_size: int | float | str | None = None,
@@ -268,6 +277,26 @@ def save_work_context(
             bh = max(24, min(60, int(float(button_height))))
             frappe.defaults.set_global_default("ashan_global_button_height", bh)
         frappe.clear_cache()
+    if last_operated_company is not None:
+        recorded_company = str(last_operated_company or "").strip()
+        if recorded_company in ALL_COMPANY_MARKERS:
+            frappe.defaults.clear_user_default(WORK_CONTEXT_LAST_COMPANY_KEY, user=user)
+        else:
+            assert_company_access(recorded_company, user=user)
+            frappe.defaults.set_user_default(
+                WORK_CONTEXT_LAST_COMPANY_KEY,
+                recorded_company,
+                user=user,
+            )
+        if (
+            company is None
+            and date_mode is None
+            and work_date is None
+            and restricted_doc_scope is None
+            and not any(k is not None for k in typo_keys)
+        ):
+            return get_work_context(user)
+
     selected_company = str(company or "").strip()
     if selected_company in ALL_COMPANY_MARKERS:
         selected_company = ""

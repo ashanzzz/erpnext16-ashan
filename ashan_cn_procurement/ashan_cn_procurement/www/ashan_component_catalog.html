@@ -1,0 +1,2519 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-ashan-typography-profile="stock-ledger">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ERPNext 16 Ashan UI 规范化组件库与全景手册</title>
+    <!-- 引入 AshanUI 共享样式底座 -->
+    <link rel="stylesheet" href="css/ashan_ui_kit.css">
+    <!-- /assets/ashan_cn_procurement/css/ashan_ui_kit.css dynamically loaded in Frappe -->
+    <style>
+        :root {
+            --catalog-sidebar-w: 290px;
+            --catalog-header-h: 60px;
+            --catalog-bg: #f8fafc;
+            --catalog-surface: #ffffff;
+            --catalog-border: #e2e8f0;
+            --catalog-text-main: #0f172a;
+            --catalog-text-muted: #64748b;
+            --catalog-primary: #2563eb;
+            --catalog-primary-hover: #1d4ed8;
+            --catalog-primary-light: #eff6ff;
+            --catalog-code-bg: #0f172a;
+            --catalog-code-text: #e2e8f0;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: var(--ashan-font-family-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);
+            font-size: var(--ashan-font-size-table-body, 13px);
+            line-height: 1.5;
+            color: var(--catalog-text-main);
+            background-color: var(--catalog-bg);
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .catalog-topbar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: var(--catalog-header-h);
+            background: rgba(255, 255, 255, 0.96);
+            backdrop-filter: blur(8px);
+            border-bottom: 1px solid var(--catalog-border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 24px;
+            z-index: 1000;
+        }
+
+        .catalog-branding {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .catalog-brand-badge {
+            background: var(--catalog-primary);
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 4px;
+            letter-spacing: 0.5px;
+        }
+
+        .catalog-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--catalog-text-main);
+        }
+
+        .catalog-subtitle {
+            font-size: 12px;
+            color: var(--catalog-text-muted);
+            border-left: 1px solid var(--catalog-border);
+            padding-left: 12px;
+            margin-left: 4px;
+        }
+
+        .catalog-top-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .catalog-search-input {
+            width: 260px;
+            height: 32px;
+            border: 1px solid var(--catalog-border);
+            border-radius: 6px;
+            padding: 0 12px;
+            font-size: 12px;
+            background: #f1f5f9;
+            color: var(--catalog-text-main);
+            transition: all 0.2s;
+        }
+
+        .catalog-search-input:focus {
+            background: #ffffff;
+            border-color: var(--catalog-primary);
+            outline: none;
+            box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+        }
+
+        .catalog-layout {
+            display: flex;
+            margin-top: var(--catalog-header-h);
+            min-height: calc(100vh - var(--catalog-header-h));
+        }
+
+        .catalog-sidebar {
+            width: var(--catalog-sidebar-w);
+            background: var(--catalog-surface);
+            border-right: 1px solid var(--catalog-border);
+            position: fixed;
+            top: var(--catalog-header-h);
+            bottom: 0;
+            left: 0;
+            overflow-y: auto;
+            padding: 16px 8px;
+            z-index: 100;
+        }
+
+        .catalog-nav-group-title {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--catalog-text-muted);
+            text-transform: uppercase;
+            padding: 8px 12px 4px;
+            letter-spacing: 0.5px;
+        }
+
+        .catalog-nav-link {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 12px;
+            border-radius: 6px;
+            color: var(--catalog-text-main);
+            text-decoration: none;
+            font-size: 13px;
+            margin-bottom: 2px;
+            transition: all 0.15s;
+        }
+
+        .catalog-nav-link:hover {
+            background: #f1f5f9;
+            color: var(--catalog-primary);
+        }
+
+        .catalog-nav-link.active {
+            background: var(--catalog-primary-light);
+            color: var(--catalog-primary);
+            font-weight: 600;
+        }
+
+        .catalog-nav-num {
+            font-family: var(--ashan-font-family-mono, monospace);
+            font-size: 11px;
+            color: var(--catalog-text-muted);
+            margin-right: 8px;
+        }
+
+        .catalog-nav-badge {
+            font-size: 10px;
+            background: #e2e8f0;
+            color: #475569;
+            padding: 1px 6px;
+            border-radius: 10px;
+        }
+
+        .catalog-main {
+            margin-left: var(--catalog-sidebar-w);
+            flex: 1;
+            padding: 24px 36px 60px;
+            max-width: 1440px;
+        }
+
+        .catalog-hero {
+            background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+            color: #ffffff;
+            border-radius: 10px;
+            padding: 24px 28px;
+            margin-bottom: 32px;
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.15);
+        }
+
+        .catalog-hero-title {
+            font-size: 20px;
+            font-weight: 800;
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .catalog-hero-desc {
+            font-size: 13px;
+            color: #94a3b8;
+            line-height: 1.6;
+            margin-bottom: 16px;
+        }
+
+        .catalog-hero-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 16px;
+            font-size: 12px;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            padding-top: 14px;
+        }
+
+        .catalog-hero-tag {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            color: #cbd5e1;
+        }
+
+        .catalog-hero-tag strong {
+            color: #38bdf8;
+        }
+
+        .catalog-section {
+            margin-bottom: 48px;
+            scroll-margin-top: calc(var(--catalog-header-h) + 16px);
+        }
+
+        .catalog-section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 2px solid var(--catalog-border);
+            padding-bottom: 10px;
+            margin-bottom: 20px;
+        }
+
+        .catalog-section-title-wrap {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .catalog-section-num {
+            font-family: var(--ashan-font-family-mono, monospace);
+            font-size: 18px;
+            font-weight: 800;
+            color: var(--catalog-primary);
+            background: var(--catalog-primary-light);
+            padding: 2px 8px;
+            border-radius: 6px;
+        }
+
+        .catalog-section-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--catalog-text-main);
+        }
+
+        .catalog-section-desc {
+            font-size: 12px;
+            color: var(--catalog-text-muted);
+            margin-top: 4px;
+        }
+
+        .component-card {
+            background: var(--catalog-surface);
+            border: 1px solid var(--catalog-border);
+            border-radius: 8px;
+            margin-bottom: 20px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+            overflow: hidden;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        .component-card:hover {
+            border-color: #cbd5e1;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+        }
+
+        .component-card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 18px;
+            background: #f8fafc;
+            border-bottom: 1px solid var(--catalog-border);
+        }
+
+        .component-id-badge {
+            font-family: var(--ashan-font-family-mono, monospace);
+            font-size: 11px;
+            font-weight: 700;
+            color: #1e40af;
+            background: #dbeafe;
+            padding: 2px 6px;
+            border-radius: 4px;
+            margin-right: 8px;
+        }
+
+        .component-title {
+            font-size: 14px;
+            font-weight: 700;
+            color: var(--catalog-text-main);
+        }
+
+        .component-header-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .component-rules {
+            padding: 10px 18px;
+            background: #f1f5f9;
+            border-bottom: 1px dashed var(--catalog-border);
+            font-size: 12px;
+            color: #475569;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .component-rule-tag {
+            font-weight: 700;
+            color: #b45309;
+            background: #fef3c7;
+            padding: 1px 6px;
+            border-radius: 3px;
+            font-size: 11px;
+        }
+
+        .component-preview {
+            padding: 20px 24px;
+            background: #ffffff;
+            border-bottom: 1px solid var(--catalog-border);
+        }
+
+        .component-preview-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--catalog-text-muted);
+            text-transform: uppercase;
+            margin-bottom: 12px;
+            letter-spacing: 0.5px;
+        }
+
+        .component-preview-stage {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 14px;
+        }
+
+        .component-code-panel {
+            background: var(--catalog-code-bg);
+            color: var(--catalog-code-text);
+            padding: 14px 18px;
+            font-family: var(--ashan-font-family-mono, monospace);
+            font-size: 12px;
+            line-height: 1.5;
+            overflow-x: auto;
+            position: relative;
+        }
+
+        .component-code-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+            font-size: 11px;
+            color: #94a3b8;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 6px;
+        }
+
+        .btn-copy-code {
+            background: #334155;
+            color: #f8fafc;
+            border: 1px solid #475569;
+            border-radius: 4px;
+            font-size: 11px;
+            padding: 2px 8px;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+
+        .btn-copy-code:hover {
+            background: #475569;
+            color: #ffffff;
+        }
+
+        .btn-copy-code.copied {
+            background: #166534;
+            border-color: #22c55e;
+            color: #ffffff;
+        }
+
+        .catalog-pill-group {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .catalog-demo-row {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            margin-bottom: 12px;
+        }
+
+        .catalog-demo-row:last-child {
+            margin-bottom: 0;
+        }
+
+        .catalog-demo-desc {
+            font-size: 12px;
+            color: var(--catalog-text-muted);
+            width: 160px;
+            flex-shrink: 0;
+            font-weight: 600;
+        }
+
+        .catalog-toast {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            background: #0f172a;
+            color: #ffffff;
+            padding: 10px 18px;
+            border-radius: 6px;
+            font-size: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+            opacity: 0;
+            transform: translateY(10px);
+            transition: all 0.25s ease;
+            z-index: 9999;
+            pointer-events: none;
+        }
+
+        .catalog-toast.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .catalog-table-stage {
+            width: 100%;
+            overflow-x: auto;
+            border: 1px solid var(--catalog-border);
+            border-radius: 6px;
+            background: #ffffff;
+        }
+
+        .qifu-row-selected,
+        .jz-row-selected {
+            background-color: #eff6ff !important;
+        }
+
+        .catalog-modal-backdrop {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(15, 23, 42, 0.6);
+            z-index: 10000;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .catalog-modal-backdrop.is-open {
+            display: flex;
+        }
+
+        .catalog-modal-dialog {
+            width: min(94vw, 840px);
+            background: #ffffff;
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+            overflow: hidden;
+        }
+
+        .catalog-modal-header {
+            padding: 14px 20px;
+            border-bottom: 1px solid #e2e8f0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #f8fafc;
+        }
+
+        .catalog-modal-body {
+            padding: 20px;
+            max-height: calc(88vh - 120px);
+            overflow-y: auto;
+        }
+
+        .catalog-modal-footer {
+            padding: 12px 20px;
+            border-top: 1px solid #e2e8f0;
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            background: #f8fafc;
+        }
+
+        .token-color-box {
+            display: inline-block;
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            border: 1px solid rgba(0, 0, 0, 0.15);
+            vertical-align: middle;
+            margin-right: 6px;
+        }
+
+        /* 零 inline style 辅助类 */
+        .u-w-60 { width: 60px; }
+        .u-w-110 { width: 110px; }
+        .u-w-120 { width: 120px; }
+        .u-w-140 { width: 140px; }
+        .u-w-150 { width: 150px; }
+        .u-w-160 { width: 160px; }
+        .u-w-320 { width: 320px; }
+        .u-w-100p { width: 100%; }
+        .u-min-w-32 { min-width: 32px; text-align: center; }
+
+        .u-h-26 { height: 26px; padding: 0 6px; }
+        .u-h-28 { height: 28px; padding: 0 8px; font-size: 12px; }
+
+        .u-p-2-8 { padding: 2px 8px; font-size: 11px; }
+        .u-p-3-8 { padding: 3px 8px; }
+        .u-p-4-10 { padding: 4px 10px; }
+
+        .u-flex-column { display: flex; flex-direction: column; }
+        .u-flex-stretch { align-items: stretch; }
+        .u-flex-start { align-items: flex-start; }
+        .u-flex-between { justify-content: space-between; }
+        .u-flex-center { align-items: center; justify-content: center; }
+        .u-flex-align-center { display: flex; align-items: center; }
+
+        .u-gap-6 { gap: 6px; }
+        .u-gap-8 { gap: 8px; }
+        .u-gap-10 { gap: 10px; }
+        .u-gap-12 { gap: 12px; }
+        .u-gap-14 { gap: 14px; }
+        .u-gap-16 { gap: 16px; }
+        .u-gap-20 { gap: 20px; }
+        .u-gap-32 { gap: 32px; }
+
+        .u-text-center { text-align: center; }
+        .u-text-right { text-align: right; }
+        .u-text-bold { font-weight: 700; }
+        .u-text-semibold { font-weight: 600; }
+
+        .u-color-muted { color: #64748b; }
+        .u-color-border { color: #cbd5e1; }
+        .u-color-primary { color: #2563eb; }
+        .u-color-success { color: #16a34a; }
+        .u-color-danger { color: #dc2626; }
+        .u-color-amber { color: #b45309; }
+
+        .u-bg-amber-dot { background-color: #b45309; }
+
+        .u-display-block { display: block; }
+        .u-display-none { display: none; }
+        .u-display-flex { display: flex; }
+        .u-display-inline-flex { display: inline-flex; }
+
+        .u-mb-6 { margin-bottom: 6px; }
+        .u-mb-16 { margin-bottom: 16px; }
+        .u-ml-8 { margin-left: 8px; }
+        .u-ml-12 { margin-left: 12px; }
+        .u-pr-12 { padding-right: 12px; }
+
+        .u-btn-clean { background: none; border: none; cursor: pointer; }
+
+        .catalog-dual-clock-card {
+            padding: 10px 16px;
+            display: inline-flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .catalog-quarter-badge {
+            color: #0f766e;
+            background: #f0fdfa;
+            padding: 2px 8px;
+            border-radius: 4px;
+            border: 1px solid #5eead4;
+        }
+
+        .catalog-sticky-footer-box {
+            width: 100%;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 10px 18px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.04);
+        }
+
+        .catalog-kpi-unit {
+            font-size: 13px;
+            font-weight: normal;
+            color: #64748b;
+        }
+
+        .catalog-kpi-sub-card {
+            padding: 8px 16px;
+        }
+
+        .catalog-suggest-dropdown-static {
+            position: static;
+            margin-top: 4px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        }
+
+        .catalog-progress-68 {
+            width: 68.5%;
+        }
+
+        .catalog-table-init-row {
+            background: #f8fafc;
+            font-weight: 600;
+        }
+
+        .catalog-table-foot-row {
+            background: #f1f5f9;
+            font-weight: 700;
+        }
+
+        .catalog-table-foot-total {
+            color: #2563eb;
+            font-size: 14px;
+        }
+
+        .catalog-table-foot-status {
+            color: #15803d;
+            font-size: 11px;
+            text-align: center;
+        }
+
+        .catalog-token-box-blue { background-color: #2563eb; }
+        .catalog-token-box-green { background-color: #15803d; }
+        .catalog-token-box-amber { background-color: #b45309; }
+        .catalog-token-box-red { background-color: #b91c1c; }
+
+        .is-hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body class="ashan-domain-workbench">
+
+    <!-- 顶部导航控制条 -->
+    <header class="catalog-topbar">
+        <div class="catalog-branding">
+            <span class="catalog-brand-badge">ERPNext 16</span>
+            <h1 class="catalog-title">Ashan UI 规范化组件库与全景手册</h1>
+            <span class="catalog-subtitle">SSOT 架构真理源：ashan_ui_kit.css</span>
+        </div>
+        <div class="catalog-top-actions">
+            <input type="text" id="catalogSearch" class="catalog-search-input" placeholder="按编号/组件名/CSS类名检索...">
+            <div class="ashan-segmented-control" id="typographyProfileSwitcher">
+                <button type="button" class="ashan-segment-btn active" data-profile="stock-ledger">紧凑工位(13px)</button>
+                <button type="button" class="ashan-segment-btn" data-profile="comfortable">舒适阅读(14px)</button>
+            </div>
+            <button type="button" id="btnToggleAllCode" class="ashan-btn-outline">展开全部代码</button>
+        </div>
+    </header>
+
+    <div class="catalog-layout">
+        <!-- 左侧快速跳转导航 -->
+        <aside class="catalog-sidebar">
+            <div class="catalog-nav-group-title">标准化组件索引</div>
+            <nav id="catalogNav">
+                <a href="#sec-01" class="catalog-nav-link active">
+                    <span><span class="catalog-nav-num">01</span>日期与账期体系</span>
+                    <span class="catalog-nav-badge">6</span>
+                </a>
+                <a href="#sec-02" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">02</span>上下页与分页控件</span>
+                    <span class="catalog-nav-badge">4</span>
+                </a>
+                <a href="#sec-03" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">03</span>按钮与操作体系</span>
+                    <span class="catalog-nav-badge">11</span>
+                </a>
+                <a href="#sec-04" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">04</span>状态徽标与色彩阶梯</span>
+                    <span class="catalog-nav-badge">5</span>
+                </a>
+                <a href="#sec-05" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">05</span>表单控件与智能输入</span>
+                    <span class="catalog-nav-badge">6</span>
+                </a>
+                <a href="#sec-06" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">06</span>提示横幅与通知体系</span>
+                    <span class="catalog-nav-badge">4</span>
+                </a>
+                <a href="#sec-07" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">07</span>统计指标与卡片体系</span>
+                    <span class="catalog-nav-badge">3</span>
+                </a>
+                <a href="#sec-08" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">08</span>规范表格与四柱台账</span>
+                    <span class="catalog-nav-badge">8</span>
+                </a>
+                <a href="#sec-09" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">09</span>模态弹窗与双出口</span>
+                    <span class="catalog-nav-badge">3</span>
+                </a>
+                <a href="#sec-10" class="catalog-nav-link">
+                    <span><span class="catalog-nav-num">10</span>全局令牌与 API 目录</span>
+                    <span class="catalog-nav-badge">3</span>
+                </a>
+            </nav>
+        </aside>
+
+        <!-- 右侧主展示区 -->
+        <main class="catalog-main">
+            <!-- 顶部引言看板 -->
+            <div class="catalog-hero">
+                <div class="catalog-hero-title">
+                    <span>Ashan UI Design System Component Gallery</span>
+                    <span class="ashan-status-badge ashan-status-badge--success">企业级纯净规范 V2.0</span>
+                </div>
+                <div class="catalog-hero-desc">
+                    本手册汇集 ERPNext 16 / Ashan 全系统已开发、已定制、已规范的全部核心交互组件与视觉资产。
+                    全系统统一共用一套颜色体系、CSS 令牌与表格基准（以 public/css/ashan_ui_kit.css 与 ashan_ui_kit.js 为全局唯一样式真理源 SSOT），
+                    杜绝针对单表或主体分裂样式。遵循非按钮零底色、完整行列网格线、四柱清册守恒与严肃工业级无 Emoji 铁律。
+                </div>
+                <div class="catalog-hero-meta">
+                    <div class="catalog-hero-tag">全局真理源: <strong>ashan_ui_kit.css / ashan_ui_kit.js</strong></div>
+                    <div class="catalog-hero-tag">设计规范: <strong>WCAG AA (对比度≥4.5:1) ｜ 44px触控标线</strong></div>
+                    <div class="catalog-hero-tag">原则底线: <strong>0 新增内联样式 ｜ 0 装饰性 Emoji ｜ 100% 动态自适应</strong></div>
+                </div>
+            </div>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 01: 日期与账期体系 -->
+            <!-- ============================================================== -->
+            <section id="sec-01" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">01</span>
+                        <div>
+                            <h2 class="catalog-section-title">日期、账期与双时钟体系 (Dates & Period Navigators)</h2>
+                            <div class="catalog-section-desc">包含统一账期切换器、薪酬社保双时钟看板、单日选择、日期区间与快捷时间胶囊。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-01.1 -->
+                <div class="component-card" id="comp-01-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-01.1</span>
+                            <span class="component-title">统一账期选择器 (Period Navigator)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-01-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">铁律约束</span>
+                        <span>优先调用 AshanUI.renderPeriodSelector()，禁止页面私自复制年/月切换与上下月运算逻辑。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage">
+                            <div id="demoPeriodContainer">
+                                <div class="ashan-period-navigator">
+                                    <button type="button" class="ashan-nav-btn" id="demoPrevPeriod" title="上一期">‹</button>
+                                    <div class="ashan-period-select-wrap">
+                                        <select class="ashan-period-select" id="demoYearSelect">
+                                            <option value="2025">2025 年</option>
+                                            <option value="2026" selected>2026 年</option>
+                                            <option value="2027">2027 年</option>
+                                        </select>
+                                        <select class="ashan-period-select" id="demoMonthSelect">
+                                            <option value="01">01 月</option>
+                                            <option value="02">02 月</option>
+                                            <option value="03">03 月</option>
+                                            <option value="04">04 月</option>
+                                            <option value="05">05 月</option>
+                                            <option value="06">06 月</option>
+                                            <option value="07">07 月</option>
+                                            <option value="08">08 月</option>
+                                            <option value="09" selected>09 月</option>
+                                            <option value="10">10 月</option>
+                                            <option value="11">11 月</option>
+                                            <option value="12">12 月</option>
+                                        </select>
+                                    </div>
+                                    <button type="button" class="ashan-nav-btn" id="demoNextPeriod" title="下一期">›</button>
+                                    <button type="button" class="ashan-nav-today-btn" id="demoCurrentPeriodBtn" title="跳转到当前自然月">当期</button>
+                                </div>
+                            </div>
+                            <span class="ashan-font-meta">当前选定账期：<strong id="demoPeriodOutput">2026-09</strong></span>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>JAVASCRIPT / HTML API</span>
+                            <span>JS 调用规范</span>
+                        </div>
+                        <pre id="code-01-1"><code>// 1. 使用标准 JS API 渲染账期选择器
+const periodNav = AshanUI.renderPeriodSelector('#periodContainer', {
+    defaultYear: 2026,
+    defaultMonth: '09',
+    minYear: 2024,
+    maxYear: 2030,
+    onChange: function(year, month, periodStr) {
+        console.log('账期切换为:', periodStr);
+        refreshTableData(periodStr);
+    }
+});
+
+// 手动编程式设值
+periodNav.setPeriod(2026, '10', true);</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-01.2 -->
+                <div class="component-card" id="comp-01-2">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-01.2</span>
+                            <span class="component-title">薪酬与社保双时钟看板 (Dual-Clock Indicator)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-01-2">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">法定铁律</span>
+                        <span>工资金额核算月 P 与法定社保/公积金实际申报缴费月 P+1 严格分离，公积金季度规则与大额医疗必须以 P+1 判定。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage">
+                            <div class="ashan-card catalog-dual-clock-card">
+                                <div class="u-flex-align-center u-gap-6">
+                                    <span class="ashan-font-meta u-color-muted">工资核定账期:</span>
+                                    <span class="ashan-status-badge ashan-status-badge--draft u-text-bold">2026-09</span>
+                                </div>
+                                <span class="u-color-border">|</span>
+                                <div class="u-flex-align-center u-gap-6">
+                                    <span class="ashan-font-meta u-color-muted">社保公积金申报所属期 (P+1):</span>
+                                    <span class="ashan-status-badge ashan-status-badge--success u-text-bold">2026-10</span>
+                                </div>
+                                <span class="ashan-font-meta catalog-quarter-badge">
+                                    公积金季度汇缴月 (1/4/7/10月规则生效)
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构</span>
+                            <span>任务中枢顶部双时钟</span>
+                        </div>
+                        <pre id="code-01-2"><code>&lt;div class="ashan-dual-clock-banner"&gt;
+    &lt;span class="ashan-font-meta"&gt;核定账期: &lt;strong class="ashan-period-badge"&gt;2026-09&lt;/strong&gt;&lt;/span&gt;
+    &lt;span class="ashan-work-context-separator"&gt;｜&lt;/span&gt;
+    &lt;span class="ashan-font-meta"&gt;社保公积金申报账期: &lt;strong class="ashan-period-badge"&gt;2026-10&lt;/strong&gt;&lt;/span&gt;
+&lt;/div&gt;</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-01.3 ~ COMP-01.6 -->
+                <div class="component-card" id="comp-01-3">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-01.3 - 01.6</span>
+                            <span class="component-title">单日、起止区间、快捷预设与工作上下文模式 (Date Range & Context)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-01-3">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">设计规范</span>
+                        <span>起止日期组合使用等宽对齐，快捷胶囊单选互斥；上下文模式支持单日(Day)、跨度区间(Range)与账期(Month)三态。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-start u-gap-16">
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">01.3 单日录入框:</span>
+                                <input type="date" class="ashan-smart-control u-w-160" value="2026-10-15">
+                                <span class="ashan-font-meta">业务发生基准日</span>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">01.4 起止日期组合:</span>
+                                <div class="u-flex-align-center u-gap-8">
+                                    <input type="date" id="demoRangeStart" class="ashan-smart-control u-w-150" value="2026-09-01">
+                                    <span class="u-color-muted">至</span>
+                                    <input type="date" id="demoRangeEnd" class="ashan-smart-control u-w-150" value="2026-09-30">
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">01.5 快捷时间胶囊:</span>
+                                <div class="catalog-pill-group" id="demoDatePresets">
+                                    <button type="button" class="ashan-view-btn" data-preset="today" onclick="handlePresetClick(this)">今日</button>
+                                    <button type="button" class="ashan-view-btn" data-preset="week" onclick="handlePresetClick(this)">本周</button>
+                                    <button type="button" class="ashan-view-btn active" data-preset="cur_month" onclick="handlePresetClick(this)">本月</button>
+                                    <button type="button" class="ashan-view-btn" data-preset="prev_month" onclick="handlePresetClick(this)">上月</button>
+                                    <button type="button" class="ashan-view-btn" data-preset="quarter" onclick="handlePresetClick(this)">本季度</button>
+                                    <button type="button" class="ashan-view-btn" data-preset="year" onclick="handlePresetClick(this)">全年</button>
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">01.6 业务日期模式:</span>
+                                <div class="ashan-work-date-mode-options">
+                                    <button type="button" class="ashan-work-date-mode-option active" onclick="activateSegment(this)">单日模式</button>
+                                    <button type="button" class="ashan-work-date-mode-option" onclick="activateSegment(this)">区间跨度</button>
+                                    <button type="button" class="ashan-work-date-mode-option" onclick="activateSegment(this)">月度账期</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML / JS CODE</span>
+                            <span>日期控件与预设绑定</span>
+                        </div>
+                        <pre id="code-01-3"><code>&lt;!-- 日期区间筛选结构 --&gt;
+&lt;div class="ashan-date-range-group"&gt;
+    &lt;input type="date" class="ashan-smart-control col-w-date" id="startDate"&gt;
+    &lt;span class="ashan-range-divider"&gt;至&lt;/span&gt;
+    &lt;input type="date" class="ashan-smart-control col-w-date" id="endDate"&gt;
+    &lt;div class="ashan-view-switch-group"&gt;
+        &lt;button type="button" class="ashan-view-btn" onclick="applyPreset('today')"&gt;今日&lt;/button&gt;
+        &lt;button type="button" class="ashan-view-btn active" onclick="applyPreset('this_month')"&gt;本月&lt;/button&gt;
+        &lt;button type="button" class="ashan-view-btn" onclick="applyPreset('last_month')"&gt;上月&lt;/button&gt;
+    &lt;/div&gt;
+&lt;/div&gt;</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 02: 上下页与分页控件 -->
+            <!-- ============================================================== -->
+            <section id="sec-02" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">02</span>
+                        <div>
+                            <h2 class="catalog-section-title">上下页与分页控制体系 (Pagination & Prev/Next Navigation)</h2>
+                            <div class="catalog-section-desc">包含紧凑型上下页、完整数字分页栏、每页条数切换器与大宽表粘滞底沿浮动分页条。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-02.1 - 02.3 -->
+                <div class="component-card" id="comp-02-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-02.1 - 02.3</span>
+                            <span class="component-title">紧凑型、完整数字分页与条数切换 (Standard Pagination)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-02-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">规范标准</span>
+                        <span>高频大表必须支持服务端分页；弹窗或紧凑区使用 02.1 紧凑上下页；台账主列表使用 02.2 完整分页栏。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-stretch u-gap-20">
+                            
+                            <!-- 02.1 紧凑型上下页 -->
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">02.1 极简紧凑上下页:</span>
+                                <div class="u-flex-align-center u-gap-10">
+                                    <button type="button" class="ashan-btn-outline" id="demoCompactPrev" onclick="handleCompactPage(-1)">‹ 上一页</button>
+                                    <span class="ashan-font-meta">第 <strong id="demoCompactPage">1</strong> / 15 页 (共 286 条)</span>
+                                    <button type="button" class="ashan-btn-outline" id="demoCompactNext" onclick="handleCompactPage(1)">下一页 ›</button>
+                                </div>
+                            </div>
+
+                            <!-- 02.2 完整标准数字分页栏 -->
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">02.2 完整数字分页栏:</span>
+                                <div class="u-flex-align-center u-gap-6">
+                                    <button type="button" class="ashan-btn-outline u-p-4-10" onclick="setPage(1)">« 首页</button>
+                                    <button type="button" class="ashan-btn-outline u-p-4-10" onclick="handleCompactPage(-1)">‹ 上一页</button>
+                                    <div class="catalog-pill-group" id="demoPageNumbers">
+                                        <button type="button" class="ashan-view-btn active u-min-w-32" onclick="setPage(1)">1</button>
+                                        <button type="button" class="ashan-view-btn u-min-w-32" onclick="setPage(2)">2</button>
+                                        <button type="button" class="ashan-view-btn u-min-w-32" onclick="setPage(3)">3</button>
+                                        <button type="button" class="ashan-view-btn u-min-w-32" onclick="setPage(4)">4</button>
+                                        <span class="u-color-muted u-p-2-8">...</span>
+                                        <button type="button" class="ashan-view-btn u-min-w-32" onclick="setPage(15)">15</button>
+                                    </div>
+                                    <button type="button" class="ashan-btn-outline u-p-4-10" onclick="handleCompactPage(1)">下一页 ›</button>
+                                    <button type="button" class="ashan-btn-outline u-p-4-10" onclick="setPage(15)">末页 »</button>
+                                </div>
+                            </div>
+
+                            <!-- 02.3 条数切换与快速跳页 -->
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">02.3 每页条数与跳页:</span>
+                                <div class="u-flex-align-center u-gap-12">
+                                    <select class="ashan-smart-control u-w-110" onchange="showToast('切换为: ' + this.value + ' 条/页')">
+                                        <option value="20" selected>20 条/页</option>
+                                        <option value="50">50 条/页</option>
+                                        <option value="100">100 条/页</option>
+                                    </select>
+                                    <span class="ashan-font-meta">前往</span>
+                                    <input type="number" id="demoJumpInput" class="ashan-smart-control u-w-60 u-text-center" value="1" min="1" max="15">
+                                    <span class="ashan-font-meta">页</span>
+                                    <button type="button" class="ashan-btn-outline u-p-4-10" onclick="handleJumpPage()">跳转</button>
+                                    <span class="ashan-font-meta u-color-muted u-ml-8">显示第 1 - 20 条，共 286 条记录</span>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构模板</span>
+                            <span>完整分页容器</span>
+                        </div>
+                        <pre id="code-02-1"><code>&lt;!-- 标准分页栏组件 --&gt;
+&lt;div class="ashan-pagination-bar"&gt;
+    &lt;div class="ashan-pagination-summary"&gt;
+        &lt;span class="ashan-font-meta"&gt;显示第 &lt;strong&gt;1&lt;/strong&gt; - &lt;strong&gt;20&lt;/strong&gt; 条，共 &lt;strong&gt;286&lt;/strong&gt; 条&lt;/span&gt;
+    &lt;/div&gt;
+    &lt;div class="ashan-pagination-controls"&gt;
+        &lt;button type="button" class="ashan-btn-outline" id="btnPrevPage"&gt;‹ 上一页&lt;/button&gt;
+        &lt;div class="ashan-page-number-group"&gt;
+            &lt;button type="button" class="ashan-view-btn active"&gt;1&lt;/button&gt;
+            &lt;button type="button" class="ashan-view-btn"&gt;2&lt;/button&gt;
+            &lt;button type="button" class="ashan-view-btn"&gt;3&lt;/button&gt;
+        &lt;/div&gt;
+        &lt;button type="button" class="ashan-btn-outline" id="btnNextPage"&gt;下一页 ›&lt;/button&gt;
+    &lt;/div&gt;
+    &lt;div class="ashan-pagination-pagesize"&gt;
+        &lt;select class="ashan-smart-control" onchange="changePageSize(this.value)"&gt;
+            &lt;option value="20"&gt;20 条/页&lt;/option&gt;
+            &lt;option value="50"&gt;50 条/页&lt;/option&gt;
+        &lt;/select&gt;
+    &lt;/div&gt;
+&lt;/div&gt;</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-02.4 -->
+                <div class="component-card" id="comp-02-4">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-02.4</span>
+                            <span class="component-title">大宽表粘滞底沿浮动分页条 (Sticky Bottom Pagination Footer)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-02-4">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">交互铁律</span>
+                        <span>动态贴合视口底沿，左侧展示已选项目摘要，中间居中放置分页器，右侧放置批量操作主动作。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-stage">
+                            <div class="catalog-sticky-footer-box">
+                                <div class="u-flex-align-center u-gap-12">
+                                    <span class="ashan-font-meta">已选择 <strong class="u-color-primary">3</strong> 项人员</span>
+                                    <button type="button" class="ashan-btn-outline u-p-2-8" onclick="showToast('已清空当前批量勾选')">清空选择</button>
+                                </div>
+                                <div class="u-flex-align-center u-gap-8">
+                                    <button type="button" class="ashan-btn-outline u-p-3-8">‹ 上一页</button>
+                                    <span class="ashan-font-meta">第 1 / 8 页</span>
+                                    <button type="button" class="ashan-btn-outline u-p-3-8">下一页 ›</button>
+                                </div>
+                                <div class="u-flex-align-center u-gap-10">
+                                    <button type="button" class="ashan-btn-outline" onclick="showToast('调起批量打印')">批量打印确认表</button>
+                                    <button type="button" class="ashan-btn-primary" onclick="showToast('触发批量发放凭证生成')">批量生成薪酬发放凭证</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>CSS / HTML 规范</span>
+                            <span>粘滞底边结构</span>
+                        </div>
+                        <pre id="code-02-4"><code>&lt;div class="ashan-sticky-table-footer"&gt;
+    &lt;div class="selection-summary"&gt;已选择 &lt;strong class="text-primary"&gt;3&lt;/strong&gt; 项&lt;/div&gt;
+    &lt;div class="pagination-center"&gt;...&lt;/div&gt;
+    &lt;div class="action-right"&gt;
+        &lt;button class="ashan-btn-primary"&gt;批量执行&lt;/button&gt;
+    &lt;/div&gt;
+&lt;/div&gt;</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 03: 按钮与操作体系 -->
+            <!-- ============================================================== -->
+            <section id="sec-03" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">03</span>
+                        <div>
+                            <h2 class="catalog-section-title">按钮与操作体系 (Buttons & Actions)</h2>
+                            <div class="catalog-section-desc">包含高强调主动作、次级线框、成功草稿、危险作废、工作流放行、分段控件与行内操作。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-03.1 ~ COMP-03.6 -->
+                <div class="component-card" id="comp-03-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-03.1 - 03.6</span>
+                            <span class="component-title">动作等级与色彩语义 (Action Hierarchy & Buttons)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-03-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">等级铁律</span>
+                        <span>一个可见页面状态最多1个高强调 Primary！颜色由动作等级和风险决定，文案统一使用动词加对象（如“确认核定”、“保存草稿”）。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-start u-gap-16">
+                            
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.1 高强调主动作:</span>
+                                <button type="button" class="ashan-btn-primary" onclick="showToast('触发主动作: 生成采购订单')">生成采购订单</button>
+                                <button type="button" class="ashan-btn-primary" onclick="showToast('触发主动作: 确认核定')">确认核定当期数据</button>
+                                <span class="ashan-font-meta u-color-muted">(科技蓝 #2563eb, 当前页面核心推进动作)</span>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.2 次级线框按钮:</span>
+                                <button type="button" class="ashan-btn-outline" onclick="showToast('触发次级动作: 刷新数据')">刷新明细</button>
+                                <button type="button" class="ashan-btn-outline" onclick="showToast('触发导出 Excel')">导出 Excel 台账</button>
+                                <button type="button" class="ashan-btn-outline" onclick="showToast('新建物料')">新建物料资料</button>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.3 成功与暂存草稿:</span>
+                                <button type="button" class="ashan-btn-success" onclick="showToast('保存草稿成功')">保存草稿数据</button>
+                                <button type="button" class="ashan-btn-save-draft" onclick="showToast('暂存本地草稿')">暂存当前修改</button>
+                                <span class="ashan-font-meta u-color-success">(翡翠绿 #15803d, 背景 #f0fdf4)</span>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.4 危险/作废/反审:</span>
+                                <button type="button" class="ashan-btn-danger" onclick="showToast('警告: 触发作废流程')">作废当前单据</button>
+                                <button type="button" class="ashan-btn-clear-draft" onclick="showToast('清空未保存草稿')">清空重填</button>
+                                <span class="ashan-font-meta u-color-danger">(警示红 #b91c1c, 涉及破坏性或逆转动作)</span>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.5 工作流核验放行:</span>
+                                <button type="button" class="ashan-btn-workflow-confirm" onclick="showToast('工作流放行通过')">核对无误 · 确认放行</button>
+                                <button type="button" class="ashan-btn-workflow-confirmed" disabled>已核验锁定 (已放行)</button>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.6 封账锁定只读保护:</span>
+                                <button type="button" class="ashan-action-locked" disabled>已封账锁定 (只读保护)</button>
+                                <span class="ashan-font-meta u-color-muted">(封账后全局只读保护，禁止二次修改)</span>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 核心类名</span>
+                            <span>按钮类名真理源</span>
+                        </div>
+                        <pre id="code-03-1"><code>&lt;!-- 1. 主动作 --&gt;
+&lt;button type="button" class="ashan-btn-primary"&gt;确认核定&lt;/button&gt;
+
+&lt;!-- 2. 次级动作 --&gt;
+&lt;button type="button" class="ashan-btn-outline"&gt;导出 Excel&lt;/button&gt;
+
+&lt;!-- 3. 成功 / 保存 --&gt;
+&lt;button type="button" class="ashan-btn-success"&gt;保存草稿&lt;/button&gt;
+
+&lt;!-- 4. 危险 / 作废 / 删除 --&gt;
+&lt;button type="button" class="ashan-btn-danger"&gt;作废单据&lt;/button&gt;
+
+&lt;!-- 5. 工作流放行 --&gt;
+&lt;button type="button" class="ashan-btn-workflow-confirm"&gt;确认放行&lt;/button&gt;
+&lt;button type="button" class="ashan-btn-workflow-confirmed" disabled&gt;已放行锁定&lt;/button&gt;
+
+&lt;!-- 6. 封账锁定保护 --&gt;
+&lt;button type="button" class="ashan-action-locked" disabled&gt;已封账锁定&lt;/button&gt;</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-03.7 & COMP-03.8 & COMP-03.9 -->
+                <div class="component-card" id="comp-03-7">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-03.7 - 03.9</span>
+                            <span class="component-title">分段控制器、视图组与实体选项卡 (Segmented & Tabs)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-03-7">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">设计规范</span>
+                        <span>2~4个互斥状态优先采用分段控件；多主体多公司切换使用 Entity Tabs 携带人数/项数徽标，严禁整页重刷。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-start u-gap-16">
+                            
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.7 现代分段控件:</span>
+                                <div class="ashan-segmented-control" id="demoSegmentCtrl">
+                                    <button type="button" class="ashan-segment-btn active" onclick="activateSegment(this)">全部状态</button>
+                                    <button type="button" class="ashan-segment-btn" onclick="activateSegment(this)">待提交草稿 (3)</button>
+                                    <button type="button" class="ashan-segment-btn" onclick="activateSegment(this)">待审核 (12)</button>
+                                    <button type="button" class="ashan-segment-btn" onclick="activateSegment(this)">已过账归档</button>
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.8 视图切换按钮组:</span>
+                                <div class="ashan-view-switch-group">
+                                    <button type="button" class="ashan-view-btn active" onclick="activateSegment(this)">明细宽表视图</button>
+                                    <button type="button" class="ashan-view-btn" onclick="activateSegment(this)">四柱对账看板</button>
+                                    <button type="button" class="ashan-view-btn" onclick="activateSegment(this)">凭证归档清单</button>
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">03.9 公司实体选项卡:</span>
+                                <div class="ashan-entity-tabs">
+                                    <button type="button" class="ashan-entity-tab-btn active" onclick="activateEntityTab(this)">
+                                        <span>天津吉众科技有限公司</span>
+                                        <span class="tab-badge">19 人</span>
+                                    </button>
+                                    <button type="button" class="ashan-entity-tab-btn" onclick="activateEntityTab(this)">
+                                        <span>天津市祺富汽车配件有限公司</span>
+                                        <span class="tab-badge">18 人</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构</span>
+                            <span>分段与选项卡组件</span>
+                        </div>
+                        <pre id="code-03-7"><code>&lt;!-- 1. 分段控制器 --&gt;
+&lt;div class="ashan-segmented-control"&gt;
+    &lt;button type="button" class="ashan-segment-btn active"&gt;待提交草稿&lt;/button&gt;
+    &lt;button type="button" class="ashan-segment-btn"&gt;已过账&lt;/button&gt;
+&lt;/div&gt;
+
+&lt;!-- 2. 公司实体选项卡 (JS API 渲染) --&gt;
+AshanUI.renderEntityTabs('#entityTabsContainer', {
+    tabs: [
+        { id: 'jizhong', label: '天津吉众科技有限公司', badge: 19 },
+        { id: 'qifu', label: '天津市祺富汽车配件有限公司', badge: 18 }
+    ],
+    defaultActive: 'jizhong',
+    onChange: function(companyId) {
+        switchCompanyContext(companyId);
+    }
+});</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-03.10 & COMP-03.11 -->
+                <div class="component-card" id="comp-03-10">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-03.10 - 03.11</span>
+                            <span class="component-title">表格行内操作按钮与浮层快捷新建 (Row & Modal Actions)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-03-10">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">交互底线</span>
+                        <span>表格操作列高度控制在 26~30px；每行最多 1 个长期可见高频操作，其他操作收入更多或弹窗。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-gap-20">
+                            <div class="ashan-col-action u-flex-align-center u-gap-8">
+                                <button type="button" class="ashan-btn-outline u-h-28" onclick="showToast('调起档案编辑弹窗')">修改档案</button>
+                                <button type="button" class="ashan-smart-btn-del u-btn-clean" onclick="showToast('删除此行记录')">删除</button>
+                            </div>
+                            <button type="button" class="ashan-suggest-create-btn" onclick="showToast('调起极速新建物料弹窗')">+ 快速新建物料规格</button>
+                            <button type="button" class="ashan-modal-close-btn" title="关闭弹窗" onclick="showToast('点击关闭按钮')">✕</button>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构</span>
+                            <span>紧凑操作按钮</span>
+                        </div>
+                        <pre id="code-03-10"><code>&lt;!-- 表格行内紧凑操作 --&gt;
+&lt;td class="col-w-action ashan-col-action"&gt;
+    &lt;button type="button" class="ashan-btn-outline" onclick="editRow(rowId)"&gt;修改&lt;/button&gt;
+&lt;/td&gt;
+
+&lt;!-- 下拉浮层底部常驻新建 --&gt;
+&lt;button type="button" class="ashan-suggest-create-btn"&gt;+ 快速新建新规格&lt;/button&gt;
+
+&lt;!-- 弹窗右上角关闭按钮 --&gt;
+&lt;button type="button" class="ashan-modal-close-btn" data-dismiss="modal"&gt;✕&lt;/button&gt;</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 04: 状态徽标与色彩阶梯 -->
+            <!-- ============================================================== -->
+            <section id="sec-04" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">04</span>
+                        <div>
+                            <h2 class="catalog-section-title">状态徽标与色彩阶梯 (Status Badges & Color Ladders)</h2>
+                            <div class="catalog-section-desc">包含单据生命周期徽标、社保五险一金四列专属色彩阶梯、自动保存指示胶囊。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-04.1 -->
+                <div class="component-card" id="comp-04-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-04.1</span>
+                            <span class="component-title">单据生命周期核心四态徽标 (Lifecycle Badges)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-04-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">视觉纯净化</span>
+                        <span>徽标仅用于表达互斥的单据生命周期状态！严禁将徽标/药丸套用在普通金额、数量、单价或姓名上！</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-gap-16">
+                            <span class="ashan-status-badge ashan-status-badge--draft">草稿 (Draft)</span>
+                            <span class="ashan-status-badge ashan-status-badge--success">已过账 (Submitted)</span>
+                            <span class="ashan-status-badge ashan-status-badge--danger">已作废 (Cancelled)</span>
+                            <span class="ashan-status-badge ashan-status-badge--muted">已关闭 (Closed)</span>
+                            <span class="ashan-status-badge ashan-ins-mode-fixed">待财务审核</span>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML / JS 规范</span>
+                            <span>AshanUI.formatDocStatus 格式化</span>
+                        </div>
+                        <pre id="code-04-1"><code>&lt;!-- 1. 静态 HTML 样式 --&gt;
+&lt;span class="ashan-status-badge ashan-status-badge--draft"&gt;草稿&lt;/span&gt;
+&lt;span class="ashan-status-badge ashan-status-badge--success"&gt;已过账&lt;/span&gt;
+&lt;span class="ashan-status-badge ashan-status-badge--danger"&gt;已作废&lt;/span&gt;
+
+&lt;!-- 2. JS 动态调用标准 --&gt;
+const badgeHtml = AshanUI.formatDocStatus('Purchase Order', doc.status, doc.docstatus);</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-04.2 & COMP-04.3 -->
+                <div class="component-card" id="comp-04-2">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-04.2 - 04.3</span>
+                            <span class="component-title">五险一金专属色彩阶梯 (2026-10-12 用户强制固化铁律)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-04-2">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">用户授权铁律</span>
+                        <span>社保与公积金方式 4 列排版及其专属色彩阶梯属于用户特别授权与强制固化标准，严禁随意更改为其他色系！</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-start u-gap-14">
+                            
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">04.2 社保基数阶梯:</span>
+                                <div class="catalog-pill-group">
+                                    <span class="ashan-ins-mode-tag ashan-ins-mode-min">最低基数</span>
+                                    <span class="ashan-ins-mode-tag ashan-ins-mode-fixed">固定基数</span>
+                                    <span class="ashan-ins-mode-tag ashan-ins-mode-dynamic">动态基数(税前工资20%)</span>
+                                    <span class="ashan-ins-mode-tag ashan-ins-mode-none">不参保</span>
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">04.3 公积金周期阶梯:</span>
+                                <div class="catalog-pill-group">
+                                    <span class="ashan-cycle-tag ashan-cycle-quarter">季初缴纳</span>
+                                    <span class="ashan-cycle-tag ashan-cycle-normal">正常缴纳</span>
+                                    <span class="ashan-cycle-tag ashan-cycle-none">不缴纳</span>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>CSS 类名字典</span>
+                            <span>社保/公积金色彩真理源</span>
+                        </div>
+                        <pre id="code-04-2"><code>/* 社保基数方式专属色彩阶梯 */
+.ashan-ins-mode-min      { color: #15803d; background: #f0fdf4; border: 1px solid #86efac; } /* 翡翠绿 */
+.ashan-ins-mode-fixed    { color: #b45309; background: #fffbeb; border: 1px solid #fcd34d; } /* 琥珀黄 */
+.ashan-ins-mode-dynamic  { color: #1d4ed8; background: #eff6ff; border: 1px solid #93c5fd; } /* 宝石蓝 */
+.ashan-ins-mode-none     { color: #64748b; background: #f8fafc; border: 1px solid #cbd5e1; } /* 岩灰 */
+
+/* 公积金缴纳周期专属阶梯 */
+.ashan-cycle-quarter     { color: #0f766e; background: #f0fdfa; border: 1px solid #5eead4; } /* 青翠绿 */
+.ashan-cycle-normal      { color: #c2410c; background: #fff7ed; border: 1px solid #fdba74; } /* 暖橙黄 */
+.ashan-cycle-none        { color: #64748b; background: #f8fafc; border: 1px solid #cbd5e1; } /* 岩灰 */</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-04.4 & COMP-04.5 -->
+                <div class="component-card" id="comp-04-4">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-04.4 - 04.5</span>
+                            <span class="component-title">稳态防抖保存胶囊与复合表头小胶囊 (Indicators & Badges)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-04-4">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">防抖标准</span>
+                        <span>彻底消除保存时的文字抖动与布局位移，支持 5 大生命周期状态，仅在服务端确认落盘后才设为 setSaved()。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示 (点击各胶囊测试状态切换)</div>
+                        <div class="component-preview-stage u-gap-16">
+                            <div class="ashan-save-indicator state-draft" onclick="cycleSaveIndicator(this)">
+                                <span class="indicator-dot"></span>
+                                <span class="indicator-text">草稿录入中</span>
+                            </div>
+                            <div class="ashan-save-indicator state-saving" onclick="cycleSaveIndicator(this)">
+                                <span class="indicator-dot"></span>
+                                <span class="indicator-text">正在保存...</span>
+                            </div>
+                            <div class="ashan-save-indicator state-saved" onclick="cycleSaveIndicator(this)">
+                                <span class="indicator-dot"></span>
+                                <span class="indicator-text">已自动保存</span>
+                                <span class="indicator-time">10:42:15</span>
+                            </div>
+                            <div class="ashan-save-indicator state-locked" onclick="cycleSaveIndicator(this)">
+                                <span class="indicator-dot"></span>
+                                <span class="indicator-text">已核定锁定</span>
+                            </div>
+                            <div class="ashan-save-indicator state-error" onclick="cycleSaveIndicator(this)">
+                                <span class="indicator-dot"></span>
+                                <span class="indicator-text">保存异常</span>
+                            </div>
+                            <span class="ashan-table-header-badge u-ml-12">复合表头徽标 (9px)</span>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>JAVASCRIPT API</span>
+                            <span>AshanUI.createSaveIndicator</span>
+                        </div>
+                        <pre id="code-04-4"><code>// 1. 初始化指示器胶囊
+const indicator = AshanUI.createSaveIndicator('#saveIndicatorWrap');
+
+// 2. 状态驱动方法
+indicator.setDraft("草稿就绪");
+indicator.setSaving("正在提交至服务器...");
+indicator.setSaved("10:42:15");
+indicator.setLocked("当前账期已封账锁定");
+indicator.setError("网络超时，已暂存本地");</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 05: 表单控件与智能输入 -->
+            <!-- ============================================================== -->
+            <section id="sec-05" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">05</span>
+                        <div>
+                            <h2 class="catalog-section-title">表单控件与智能输入体系 (Form Inputs & Smart Controls)</h2>
+                            <div class="catalog-section-desc">包含必填表单字段、金额单元格等宽靠右排版、企业级 Autocomplete 下拉与百分比胶囊。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-05.1 & COMP-05.2 -->
+                <div class="component-card" id="comp-05-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-05.1 - 05.2</span>
+                            <span class="component-title">智能表单字段与金额等宽排版 (Smart Fields & Money Cells)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-05-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">财务纪律</span>
+                        <span>金额必须调用 AshanUI.formatMoney() 强带货币符号千分位等宽靠右排版，绝不出现无量纲的光秃秃数字！</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-stretch u-gap-16">
+                            
+                            <div class="ashan-smart-grid-3">
+                                <div class="ashan-smart-field">
+                                    <label class="ashan-smart-field-label">员工工号 <span class="req">*</span></label>
+                                    <input type="text" class="ashan-smart-control" value="JZ-0042">
+                                </div>
+                                <div class="ashan-smart-field">
+                                    <label class="ashan-smart-field-label">员工姓名 <span class="req">*</span></label>
+                                    <input type="text" class="ashan-smart-control" value="李海龙">
+                                </div>
+                                <div class="ashan-smart-field">
+                                    <label class="ashan-smart-field-label">基本工资 (元/月)</label>
+                                    <input type="text" class="ashan-smart-control ashan-money-cell" value="¥ 5,800.00">
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">05.2 金额分类等宽靠右:</span>
+                                <div class="catalog-pill-group">
+                                    <span class="ashan-money-cell ashan-money-cell--payable">应付工资: ¥ 6,500.00</span>
+                                    <span class="ashan-money-cell ashan-money-cell--deduction">社保代扣: -¥ 580.00</span>
+                                    <span class="ashan-money-cell ashan-money-cell--allowance">工龄津贴: +¥ 300.00</span>
+                                    <span class="ashan-money-cell ashan-money-cell--net">实发净额: ¥ 6,220.00</span>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML / JS 规范</span>
+                            <span>AshanUI.formatMoney 调用</span>
+                        </div>
+                        <pre id="code-05-1"><code>// 1. 金额统一使用 AshanUI.formatMoney
+const moneyStr = AshanUI.formatMoney(row.base_salary); // 输出 "¥ 5,800.00"
+
+// 2. 表格中单元格配置
+&lt;td class="col-w-amount ashan-money-cell ashan-money-cell--net"&gt;¥ 6,220.00&lt;/td&gt;
+&lt;td class="col-w-amount ashan-money-cell ashan-money-cell--deduction"&gt;-¥ 580.00&lt;/td&gt;</code></pre>
+                    </div>
+                </div>
+
+                <!-- COMP-05.3 ~ COMP-05.6 -->
+                <div class="component-card" id="comp-05-3">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-05.3 - 05.6</span>
+                            <span class="component-title">Autocomplete 选单、百分比胶囊、错误红框与内嵌输入 (Smart Inputs)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-05-3">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">企业级标准</span>
+                        <span>搜索浮层高密度双行呈现代码、全称、规格与单价，底部常驻快捷新建入口；错误红框采用 inset 阴影杜绝抖动。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-gap-32 u-flex-start">
+                            
+                            <!-- 05.3 搜索浮层展示 -->
+                            <div class="ashan-suggest-wrapper u-w-320">
+                                <input type="text" class="ashan-smart-control" value="六角螺栓 M8*25" placeholder="键入编码或品名搜索...">
+                                <div class="ashan-suggest-dropdown is-open catalog-suggest-dropdown-static">
+                                    <div class="ashan-suggest-item is-focused" onclick="showToast('选中: 六角螺栓 M8*25')">
+                                        <div class="ashan-suggest-main">
+                                            <span class="ashan-suggest-code">WL-0825-01</span>
+                                            <span class="ashan-suggest-name">六角头螺栓 M8*25 (8.8级镀锌)</span>
+                                        </div>
+                                        <div class="ashan-suggest-price">¥ 0.45 / 个</div>
+                                    </div>
+                                    <div class="ashan-suggest-item" onclick="showToast('选中: 内六角圆柱头螺钉 M8*30')">
+                                        <div class="ashan-suggest-main">
+                                            <span class="ashan-suggest-code">WL-0830-02</span>
+                                            <span class="ashan-suggest-name">内六角圆柱头螺钉 M8*30 (12.9级发黑)</span>
+                                        </div>
+                                        <div class="ashan-suggest-price">¥ 0.72 / 个</div>
+                                    </div>
+                                    <button type="button" class="ashan-suggest-create-btn" onclick="showToast('打开快速新建物料')">+ 快速新建新物料</button>
+                                </div>
+                            </div>
+
+                            <!-- 05.4 百分比胶囊与错误框 -->
+                            <div class="u-flex-column u-gap-14">
+                                <div>
+                                    <span class="ashan-font-meta u-text-bold u-mb-6 u-display-block">05.4 快速比例点选:</span>
+                                    <div class="ashan-percent-pill-group">
+                                        <button type="button" class="ashan-percent-pill" onclick="activateSegment(this)">10%</button>
+                                        <button type="button" class="ashan-percent-pill" onclick="activateSegment(this)">20%</button>
+                                        <button type="button" class="ashan-percent-pill active" onclick="activateSegment(this)">30%</button>
+                                        <button type="button" class="ashan-percent-pill" onclick="activateSegment(this)">50%</button>
+                                        <button type="button" class="ashan-percent-pill" onclick="activateSegment(this)">100%</button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <span class="ashan-font-meta u-text-bold u-mb-6 u-display-block">05.5 校验红框与内嵌输入:</span>
+                                    <div class="u-flex-align-center u-gap-10">
+                                        <input type="text" class="ashan-smart-control ashan-field-flash-error u-w-140" value="格式错误示例">
+                                        <input type="text" class="ashan-smart-cell-input u-w-120" value="内嵌编辑单元格">
+                                    </div>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构</span>
+                            <span>智能搜索与比例胶囊</span>
+                        </div>
+                        <pre id="code-05-3"><code>&lt;!-- 校验红框闪烁 --&gt;
+&lt;input type="text" class="ashan-smart-control ashan-field-flash-error"&gt;
+
+&lt;!-- 单元格内嵌编辑 --&gt;
+&lt;input type="text" class="ashan-smart-cell-input"&gt;</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 06: 提示横幅与通知体系 -->
+            <!-- ============================================================== -->
+            <section id="sec-06" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">06</span>
+                        <div>
+                            <h2 class="catalog-section-title">提示横幅与通知体系 (Callouts, Banners & Notices)</h2>
+                            <div class="catalog-section-desc">包含标准引导横幅、草稿待办拦截提醒、行内微型通知与支付履约进度条。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-06.1 - 06.4 -->
+                <div class="component-card" id="comp-06-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-06.1 - 06.4</span>
+                            <span class="component-title">引导横幅与草稿拦截 (Callouts & Progress)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-06-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">铁律阻断</span>
+                        <span>前置任务未全部齐备前，绝对禁止最终核定封账；点击核定时实时动态校验，缺失条件时弹出清单式警示。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-stretch u-gap-14">
+                            
+                            <div class="ashan-callout ashan-callout--md">
+                                <strong>操作指引：</strong> 本月考勤打卡表已上传并完成工时二倍倒休冲抵计算。请依次核对五险一金基数并完成个税 1:1 VBA 闭式倒推核定。
+                            </div>
+
+                            <div class="ashan-draft-banner">
+                                <span class="indicator-dot u-bg-amber-dot"></span>
+                                <span class="ashan-draft-banner-text">
+                                    <strong>前置条件阻断提醒：</strong> 当前检测到尚有 2 名新入职员工未配置用工性质，请先完成档案配置后再提交最终月度核定。
+                                </span>
+                            </div>
+
+                            <div class="ashan-inline-notice">
+                                <span>数据已自动从税局申报原件 PDF 提取比对，社保总额与实缴凭证吻合（误差 0.00 元）。</span>
+                            </div>
+
+                            <div class="ashan-payment-progress-wrap">
+                                <div class="ashan-payment-progress-labels">
+                                    <span>采购合同累计履约进度: <strong>68.5%</strong></span>
+                                    <span>已付: <strong>¥ 68,500.00</strong> / 总额: ¥ 100,000.00</span>
+                                </div>
+                                <div class="ashan-payment-progress-bar">
+                                    <div class="ashan-progress-paid catalog-progress-68"></div>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构</span>
+                            <span>提示横幅类名</span>
+                        </div>
+                        <pre id="code-06-1"><code>&lt;!-- 1. 标准业务横幅 --&gt;
+&lt;div class="ashan-callout ashan-callout--md"&gt;...&lt;/div&gt;
+
+&lt;!-- 2. 草稿与前置拦截提醒 --&gt;
+&lt;div class="ashan-draft-banner"&gt;
+    &lt;span class="indicator-dot"&gt;&lt;/span&gt;
+    &lt;span class="ashan-draft-banner-text"&gt;...&lt;/span&gt;
+&lt;/div&gt;
+
+&lt;!-- 3. 履约进度条 --&gt;
+&lt;div class="ashan-payment-progress-wrap"&gt;
+    &lt;div class="ashan-payment-progress-bar"&gt;
+        &lt;div class="ashan-progress-paid catalog-progress-68"&gt;&lt;/div&gt;
+    &lt;/div&gt;
+&lt;/div&gt;</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 07: 统计指标与卡片体系 -->
+            <!-- ============================================================== -->
+            <section id="sec-07" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">07</span>
+                        <div>
+                            <h2 class="catalog-section-title">统计指标与卡片体系 (KPI Cards & Stats)</h2>
+                            <div class="catalog-section-desc">包含核心 KPI 汇总卡片、任务中枢三维人员分类副标题与四柱总览数据卡。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-07.1 - 07.3 -->
+                <div class="component-card" id="comp-07-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-07.1 - 07.3</span>
+                            <span class="component-title">KPI 核心指标与任务中枢统计 (KPI Metrics)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-07-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">动态自适应</span>
+                        <span>人数、金额与人员结构彻底解耦，系统动态呈现“系统计薪 N人 ｜ 外部实发计薪 N人 ｜ 0工资 N人”。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage u-flex-column u-flex-stretch u-gap-16">
+                            
+                            <div class="ashan-smart-kpi-group">
+                                <div class="ashan-smart-kpi-item">
+                                    <div class="ashan-smart-kpi-label">全员在册人数</div>
+                                    <div class="ashan-smart-kpi-value">19 <span class="catalog-kpi-unit">人</span></div>
+                                </div>
+                                <div class="ashan-smart-kpi-item">
+                                    <div class="ashan-smart-kpi-label">应发工资总额</div>
+                                    <div class="ashan-smart-kpi-value">¥ 128,450.00</div>
+                                </div>
+                                <div class="ashan-smart-kpi-item">
+                                    <div class="ashan-smart-kpi-label">五险一金单位总额</div>
+                                    <div class="ashan-smart-kpi-value">¥ 37,866.81</div>
+                                </div>
+                                <div class="ashan-smart-kpi-item">
+                                    <div class="ashan-smart-kpi-label">企业综合用工成本</div>
+                                    <div class="ashan-smart-kpi-value grand-total">¥ 166,316.81</div>
+                                </div>
+                            </div>
+
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">07.2 动态用工副标题:</span>
+                                <div class="ashan-card catalog-kpi-sub-card">
+                                    <span class="ashan-font-meta">
+                                        系统计薪 <strong class="u-color-primary">18</strong> 人 ｜ 
+                                        外部实发计薪 <strong class="u-color-success">1</strong> 人 ｜ 
+                                        0工资在册 <strong class="u-color-muted">0</strong> 人
+                                    </span>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML 结构</span>
+                            <span>KPI 卡片网格</span>
+                        </div>
+                        <pre id="code-07-1"><code>&lt;div class="ashan-smart-kpi-group"&gt;
+    &lt;div class="ashan-smart-kpi-item"&gt;
+        &lt;div class="ashan-smart-kpi-label"&gt;在册人数&lt;/div&gt;
+        &lt;div class="ashan-smart-kpi-value"&gt;19 人&lt;/div&gt;
+    &lt;/div&gt;
+    &lt;div class="ashan-smart-kpi-item"&gt;
+        &lt;div class="ashan-smart-kpi-label"&gt;综合成本&lt;/div&gt;
+        &lt;div class="ashan-smart-kpi-value grand-total"&gt;¥ 166,316.81&lt;/div&gt;
+    &lt;/div&gt;
+&lt;/div&gt;</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 08: 规范表格与四柱台账 -->
+            <!-- ============================================================== -->
+            <section id="sec-08" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">08</span>
+                        <div>
+                            <h2 class="catalog-section-title">规范表格与四柱台账体系 (Unified Table & Four-Pillar Ledger)</h2>
+                            <div class="catalog-section-desc">包含完整行列网格线、单层语义化复合表头、四柱守恒闭式平账、表头滚轮横滚与多选双态交互。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-08.1 - 08.8 -->
+                <div class="component-card" id="comp-08-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-08.1 - 08.8</span>
+                            <span class="component-title">规范化单据表格与四柱守恒流水台账 (Accounting Ledger)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-08-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">四大支柱</span>
+                        <span>四柱闭式平账(期初+流入-流出=期末)；非按钮零底色；每行每列完整网格线；表头滚轮左右横滚；点击未多选行弹窗修改，多选时切换勾选高亮。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示 (请测试：勾选复选框、点击表头排序、在表头上拨动滚轮)</div>
+                        <div class="catalog-table-stage">
+                            <table class="ashan-smart-table" id="demoCatalogTable">
+                                <thead>
+                                    <tr>
+                                        <th class="col-w-check">
+                                            <input type="checkbox" id="demoTableSelectAll" title="全选">
+                                        </th>
+                                        <th class="col-w-seq">
+                                            <span class="ashan-table-header-badge">序号</span>
+                                            <div>NO.</div>
+                                        </th>
+                                        <th class="col-w-date">
+                                            <span class="ashan-table-header-badge">业务时钟</span>
+                                            <div>发生日期</div>
+                                        </th>
+                                        <th class="col-w-docname">
+                                            <span class="ashan-table-header-badge">凭证标识</span>
+                                            <div>单据编号</div>
+                                        </th>
+                                        <th class="col-w-item-name">
+                                            <span class="ashan-table-header-badge">往来/主体</span>
+                                            <div>业务说明 / 往来单位</div>
+                                        </th>
+                                        <th class="col-w-amount">
+                                            <span class="ashan-table-header-badge">借方流入(+)</span>
+                                            <div>本期增加</div>
+                                        </th>
+                                        <th class="col-w-amount">
+                                            <span class="ashan-table-header-badge">贷方流出(-)</span>
+                                            <div>本期减少</div>
+                                        </th>
+                                        <th class="col-w-total">
+                                            <span class="ashan-table-header-badge">守恒结存</span>
+                                            <div>期末结余</div>
+                                        </th>
+                                        <th class="col-w-status">
+                                            <span class="ashan-table-header-badge">流程</span>
+                                            <div>状态</div>
+                                        </th>
+                                        <th class="col-w-action">操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <!-- 1. 首行期初结转 -->
+                                    <tr class="catalog-table-init-row">
+                                        <td class="col-w-check">-</td>
+                                        <td class="col-w-seq">0</td>
+                                        <td class="col-w-date">2026-09-01</td>
+                                        <td class="col-w-docname">INIT-202609</td>
+                                        <td class="col-w-item-name u-color-muted">【上期结转 (期初余量)】</td>
+                                        <td class="col-w-amount ashan-money-cell">-</td>
+                                        <td class="col-w-amount ashan-money-cell">-</td>
+                                        <td class="col-w-total ashan-money-cell u-color-primary">¥ 45,000.00</td>
+                                        <td class="col-w-status"><span class="ashan-status-badge ashan-status-badge--muted">期初固化</span></td>
+                                        <td class="col-w-action">-</td>
+                                    </tr>
+                                    <!-- 2. 中间时序明细流水行 -->
+                                    <tr class="ashan-row-clickable" onclick="handleDemoRowClick(this, event)">
+                                        <td class="col-w-check"><input type="checkbox" class="demo-row-check"></td>
+                                        <td class="col-w-seq">1</td>
+                                        <td class="col-w-date">2026-09-15</td>
+                                        <td class="col-w-docname">PR-2026-0042</td>
+                                        <td class="col-w-item-name">天津钢管制造有限公司 (采购入库)</td>
+                                        <td class="col-w-amount ashan-money-cell u-color-success">+¥ 28,000.00</td>
+                                        <td class="col-w-amount ashan-money-cell">-</td>
+                                        <td class="col-w-total ashan-money-cell">¥ 73,000.00</td>
+                                        <td class="col-w-status"><span class="ashan-status-badge ashan-status-badge--success">已过账</span></td>
+                                        <td class="col-w-action"><button type="button" class="ashan-btn-outline u-h-26">穿透查看</button></td>
+                                    </tr>
+                                    <tr class="ashan-row-clickable" onclick="handleDemoRowClick(this, event)">
+                                        <td class="col-w-check"><input type="checkbox" class="demo-row-check"></td>
+                                        <td class="col-w-seq">2</td>
+                                        <td class="col-w-date">2026-09-22</td>
+                                        <td class="col-w-docname">STE-2026-0089</td>
+                                        <td class="col-w-item-name">车间一号线生产领料出库</td>
+                                        <td class="col-w-amount ashan-money-cell">-</td>
+                                        <td class="col-w-amount ashan-money-cell u-color-danger">-¥ 15,400.00</td>
+                                        <td class="col-w-total ashan-money-cell">¥ 57,600.00</td>
+                                        <td class="col-w-status"><span class="ashan-status-badge ashan-status-badge--success">已过账</span></td>
+                                        <td class="col-w-action"><button type="button" class="ashan-btn-outline u-h-26">穿透查看</button></td>
+                                    </tr>
+                                </tbody>
+                                <tfoot>
+                                    <tr class="catalog-table-foot-row">
+                                        <td colspan="5" class="u-text-right u-pr-12">本期发生合计与期末平账结余:</td>
+                                        <td class="col-w-amount ashan-money-cell u-color-success">+¥ 28,000.00</td>
+                                        <td class="col-w-amount ashan-money-cell u-color-danger">-¥ 15,400.00</td>
+                                        <td class="col-w-total ashan-money-cell catalog-table-foot-total">¥ 57,600.00</td>
+                                        <td colspan="2" class="catalog-table-foot-status">四柱守恒平账OK</td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>HTML / JS 规范</span>
+                            <span>四柱守恒与滚轮横滚</span>
+                        </div>
+                        <pre id="code-08-1"><code>&lt;!-- 1. 单层复合表头结构 --&gt;
+&lt;th class="col-w-amount"&gt;
+    &lt;span class="ashan-table-header-badge"&gt;借方流入(+)&lt;/span&gt;
+    &lt;div&gt;本期增加&lt;/div&gt;
+&lt;/th&gt;
+
+&lt;!-- 2. JS 启用表头滚轮转横向滚动 --&gt;
+AshanUI.enableMousewheelHorizontalScroll('#myTableContainer', '#myTable thead');
+
+&lt;!-- 3. 点击表头自动排序 --&gt;
+// ashan_ui_kit.js 自动委托监听，支持数值、金额、日期与拼音自然排序！</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 09: 模态弹窗与双出口 -->
+            <!-- ============================================================== -->
+            <section id="sec-09" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">09</span>
+                        <div>
+                            <h2 class="catalog-section-title">模态弹窗与双出口体系 (Modal Dialogs & Safe Navigation)</h2>
+                            <div class="catalog-section-desc">包含弹性视口弹窗、防误触 static 背景拦截、显式双重安全退出通道与安全暂存。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-09.1 - 09.3 -->
+                <div class="component-card" id="comp-09-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-09.1 - 09.3</span>
+                            <span class="component-title">规范体系化弹窗框架与双安全出口 (Modal Dialog)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-09-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-rules">
+                        <span class="component-rule-tag">防误触铁律</span>
+                        <span>弹窗禁止误触背景丢失数据（backdrop: "static"）；右上角常驻 ✕ 关闭按钮，底部必须配置【✕ 取消】次级退出按钮。</span>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">实机运行与交互演示</div>
+                        <div class="component-preview-stage">
+                            <button type="button" class="ashan-btn-primary" onclick="openDemoDialog()">打开标准化弹窗实机演示</button>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>JAVASCRIPT API</span>
+                            <span>AshanUI.createDialog</span>
+                        </div>
+                        <pre id="code-09-1"><code>// 调用 AshanUI 标准体系化弹窗
+const dlg = AshanUI.createDialog({
+    title: '修改员工五险一金参缴与工资档案',
+    width: 'min(94vw, 1100px)',
+    fields: [],
+    primaryAction: {
+        label: '保存修改',
+        action: function(values) {
+            dlg.hide();
+            showToast('档案保存成功');
+        }
+    }
+});
+dlg.show();</code></pre>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- SECTION 10: 全局令牌与 API 目录 -->
+            <!-- ============================================================== -->
+            <section id="sec-10" class="catalog-section">
+                <div class="catalog-section-header">
+                    <div class="catalog-section-title-wrap">
+                        <span class="catalog-section-num">10</span>
+                        <div>
+                            <h2 class="catalog-section-title">全局令牌与 API 目录 (SSOT Tokens & API Catalog)</h2>
+                            <div class="catalog-section-desc">公共 CSS 变量真理源、字体规范与 AshanUI 全局方法清单。</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMP-10.1 - 10.3 -->
+                <div class="component-card" id="comp-10-1">
+                    <div class="component-card-header">
+                        <div class="catalog-branding">
+                            <span class="component-id-badge">COMP-10.1 - 10.3</span>
+                            <span class="component-title">设计令牌速查与全局 API 方法 (Developer Cheat Sheet)</span>
+                        </div>
+                        <div class="component-header-actions">
+                            <button type="button" class="btn-copy-code" data-copy-target="code-10-1">复制代码</button>
+                        </div>
+                    </div>
+                    <div class="component-preview">
+                        <div class="component-preview-label">CSS 变量速查表</div>
+                        <div class="component-preview-stage u-flex-column u-flex-stretch u-gap-12">
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">主品牌科技蓝:</span>
+                                <div><span class="token-color-box catalog-token-box-blue"></span><code>--ashan-color-blue-600: #2563eb</code> ｜ <code>--ashan-color-blue-700: #1d4ed8</code></div>
+                            </div>
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">放行与基数绿:</span>
+                                <div><span class="token-color-box catalog-token-box-green"></span><code>--ashan-color-green-700: #15803d</code> ｜ <code>#f0fdf4</code></div>
+                            </div>
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">固定与草稿黄:</span>
+                                <div><span class="token-color-box catalog-token-box-amber"></span><code>--ashan-color-amber-700: #b45309</code> ｜ <code>#fffbeb</code></div>
+                            </div>
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">危险与报错红:</span>
+                                <div><span class="token-color-box catalog-token-box-red"></span><code>--ashan-color-red-700: #b91c1c</code> ｜ <code>#fef2f2</code></div>
+                            </div>
+                            <div class="catalog-demo-row">
+                                <span class="catalog-demo-desc">标准字体层级:</span>
+                                <span>主标题 <strong>20px/800</strong> ｜ 区块 <strong>16px/700</strong> ｜ 表头 <strong>12px/700</strong> ｜ 正文 <strong>13px/400</strong></span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="component-code-panel">
+                        <div class="component-code-header">
+                            <span>JAVASCRIPT 核心方法</span>
+                            <span>AshanUI API 字典</span>
+                        </div>
+                        <pre id="code-10-1"><code>window.AshanUI = {
+    formatMoney(val, withSymbol, suffix): string,       // 统一金额千分位格式化
+    createSaveIndicator(container, options): object,    // 稳态防抖自动保存胶囊
+    renderPeriodSelector(container, options): object,   // 统一账期选择器
+    renderEntityTabs(container, options): object,       // 多主体实体选项卡
+    enableMousewheelHorizontalScroll(container, head):, // 表头滚轮横滚
+    formatDocStatus(doctype, status, docstatus): string,// 单据生命周期徽标
+    createDialog(options): FrappeDialog,                // 体系化安全弹窗
+    applyTypographyProfile("stock-ledger" | "comfortable"), // 字体模式切换
+    sortCurrentTable(thElement)                         // 表头点击智能排序
+};</code></pre>
+                    </div>
+                </div>
+            </section>
+
+        </main>
+    </div>
+
+    <!-- 演示弹窗容器 (预渲染) -->
+    <div id="demoModal" class="catalog-modal-backdrop">
+        <div class="catalog-modal-dialog">
+            <div class="catalog-modal-header">
+                <h3 class="u-text-bold">修改员工档案（双出口与防误触演示）</h3>
+                <button type="button" class="ashan-modal-close-btn" onclick="closeDemoDialog()">✕</button>
+            </div>
+            <div class="catalog-modal-body">
+                <div class="ashan-callout ashan-callout--dialog u-mb-16">
+                    <strong>安全提示：</strong> 本弹窗启用了防误触背景拦截（点击黑色遮罩不会关闭，避免误触丢单）。
+                </div>
+                <div class="ashan-smart-grid-3">
+                    <div class="ashan-smart-field">
+                        <label class="ashan-smart-field-label">姓名 <span class="req">*</span></label>
+                        <input type="text" class="ashan-smart-control" value="李海龙" readonly>
+                    </div>
+                    <div class="ashan-smart-field">
+                        <label class="ashan-smart-field-label">社保基数方式</label>
+                        <select class="ashan-smart-control">
+                            <option>最低基数</option>
+                            <option selected>动态基数(税前工资20%)</option>
+                            <option>固定基数</option>
+                            <option>不参保</option>
+                        </select>
+                    </div>
+                    <div class="ashan-smart-field">
+                        <label class="ashan-smart-field-label">公积金周期</label>
+                        <select class="ashan-smart-control">
+                            <option selected>正常缴纳</option>
+                            <option>季初缴纳</option>
+                            <option>不缴纳</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="catalog-modal-footer">
+                <button type="button" class="ashan-btn-outline" onclick="closeDemoDialog()">✕ 取消退出</button>
+                <button type="button" class="ashan-btn-primary" onclick="closeDemoDialog(); showToast('保存成功，已落盘！');">保存并过账生效</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 极轻量全局 Toast 提示条 -->
+    <div id="catalogToast" class="catalog-toast">提示信息</div>
+
+    <!-- 交互脚本与真理源逻辑 -->
+    <script>
+if (typeof window.$ === 'undefined') {
+    window.$ = function(selector) {
+        let els = typeof selector === 'string' ? Array.from(document.querySelectorAll(selector)) : [selector];
+        return {
+            length: els.length,
+            0: els[0],
+            empty: function() { els.forEach(el => el && (el.innerHTML = '')); return this; },
+            append: function(node) {
+                els.forEach(el => {
+                    if (typeof node === 'string') {
+                        let div = document.createElement('div');
+                        div.innerHTML = node.trim();
+                        while (div.firstChild) el.appendChild(div.firstChild);
+                    } else if (node && node[0]) {
+                        el.appendChild(node[0]);
+                    }
+                });
+                return this;
+            },
+            attr: function(k, v) {
+                if (v === undefined) return els[0] ? els[0].getAttribute(k) : null;
+                els.forEach(el => el && el.setAttribute(k, v));
+                return this;
+            },
+            find: function(sub) {
+                let found = [];
+                els.forEach(el => el && found.push(...el.querySelectorAll(sub)));
+                return window.$(found);
+            },
+            text: function(txt) {
+                if (txt === undefined) return els[0] ? els[0].textContent : '';
+                els.forEach(el => el && (el.textContent = txt));
+                return this;
+            },
+            closest: function(sel) {
+                return window.$(els[0] ? els[0].closest(sel) : null);
+            },
+            parent: function() {
+                return window.$(els[0] ? els[0].parentElement : null);
+            },
+            children: function(sel) {
+                if (!els[0]) return window.$([]);
+                let ch = Array.from(els[0].children);
+                if (sel) ch = ch.filter(c => c.matches(sel));
+                return window.$(ch);
+            },
+            eq: function(idx) {
+                return window.$(els[idx] || null);
+            },
+            hasClass: function(cls) {
+                return els[0] ? els[0].classList.contains(cls) : false;
+            },
+            addClass: function(cls) {
+                els.forEach(el => el && el.classList.add(cls));
+                return this;
+            },
+            removeClass: function(cls) {
+                els.forEach(el => el && el.classList.remove(cls));
+                return this;
+            },
+            toggleClass: function(cls, b) {
+                els.forEach(el => el && el.classList.toggle(cls, b));
+                return this;
+            },
+            on: function(evt, filter, handler) {
+                if (typeof filter === 'function') {
+                    handler = filter; filter = null;
+                }
+                els.forEach(el => {
+                    if (!el) return;
+                    el.addEventListener(evt.split('.')[0], function(e) {
+                        if (!filter || e.target.closest(filter)) {
+                            handler.call(filter ? e.target.closest(filter) : this, e);
+                        }
+                    });
+                });
+                return this;
+            },
+            off: function() { return this; },
+            trigger: function(evt, data) {
+                els.forEach(el => el && el.dispatchEvent(new CustomEvent(evt, { detail: data })));
+                return this;
+            }
+        };
+    };
+    window.jQuery = window.$;
+}
+</script>
+    <script src="js/ashan_ui_kit.js"></script>
+    <!-- /assets/ashan_cn_procurement/js/ashan_ui_kit.js dynamically loaded in Frappe -->
+    <script>
+        // 1. Toast 提示
+        function showToast(msg) {
+            const toast = document.getElementById('catalogToast');
+            toast.textContent = msg;
+            toast.classList.add('show');
+            setTimeout(() => {
+                toast.classList.remove('show');
+            }, 2000);
+        }
+
+        // 2. 一键复制代码
+        document.querySelectorAll('.btn-copy-code').forEach(btn => {
+            btn.addEventListener('click', function () {
+                const targetId = this.getAttribute('data-copy-target');
+                const targetEl = document.getElementById(targetId);
+                if (!targetEl) return;
+                const text = targetEl.textContent || targetEl.innerText;
+                navigator.clipboard.writeText(text).then(() => {
+                    const orig = this.textContent;
+                    this.textContent = '已复制!';
+                    this.classList.add('copied');
+                    showToast('代码已成功复制到剪贴板');
+                    setTimeout(() => {
+                        this.textContent = orig;
+                        this.classList.remove('copied');
+                    }, 1800);
+                }).catch(err => {
+                    showToast('复制失败，请手动选取代码');
+                });
+            });
+        });
+
+        // 3. 分段控制器切换
+        function activateSegment(btn) {
+            const container = btn.parentElement;
+            container.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            showToast('已切换至: ' + btn.textContent.trim());
+        }
+
+        function activateEntityTab(btn) {
+            const container = btn.parentElement;
+            container.querySelectorAll('.ashan-entity-tab-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            showToast('已切换主体: ' + btn.querySelector('span').textContent.trim());
+        }
+
+        // 4. 账期选择器交互演示
+        const demoYear = document.getElementById('demoYearSelect');
+        const demoMonth = document.getElementById('demoMonthSelect');
+        const demoOutput = document.getElementById('demoPeriodOutput');
+
+        function updatePeriodDisplay() {
+            demoOutput.textContent = demoYear.value + '-' + demoMonth.value;
+        }
+        if (demoYear && demoMonth) {
+            demoYear.addEventListener('change', updatePeriodDisplay);
+            demoMonth.addEventListener('change', updatePeriodDisplay);
+        }
+
+        const prevBtn = document.getElementById('demoPrevPeriod');
+        if (prevBtn) {
+            prevBtn.addEventListener('click', () => {
+                let m = parseInt(demoMonth.value, 10) - 1;
+                let y = parseInt(demoYear.value, 10);
+                if (m < 1) { m = 12; y--; }
+                demoYear.value = String(y);
+                demoMonth.value = String(m).padStart(2, '0');
+                updatePeriodDisplay();
+                showToast('已切换至上一期: ' + demoOutput.textContent);
+            });
+        }
+
+        const nextBtn = document.getElementById('demoNextPeriod');
+        if (nextBtn) {
+            nextBtn.addEventListener('click', () => {
+                let m = parseInt(demoMonth.value, 10) + 1;
+                let y = parseInt(demoYear.value, 10);
+                if (m > 12) { m = 1; y++; }
+                demoYear.value = String(y);
+                demoMonth.value = String(m).padStart(2, '0');
+                updatePeriodDisplay();
+                showToast('已切换至下一期: ' + demoOutput.textContent);
+            });
+        }
+
+        const curBtn = document.getElementById('demoCurrentPeriodBtn');
+        if (curBtn) {
+            curBtn.addEventListener('click', () => {
+                demoYear.value = '2026';
+                demoMonth.value = '10';
+                updatePeriodDisplay();
+                showToast('已返回当前账期: 2026-10');
+            });
+        }
+
+        // 5. 日期预设点击
+        function handlePresetClick(btn) {
+            const container = btn.parentElement;
+            container.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const preset = btn.getAttribute('data-preset');
+            const startInput = document.getElementById('demoRangeStart');
+            const endInput = document.getElementById('demoRangeEnd');
+            if (preset === 'today') {
+                startInput.value = '2026-10-15'; endInput.value = '2026-10-15';
+            } else if (preset === 'cur_month') {
+                startInput.value = '2026-10-01'; endInput.value = '2026-10-31';
+            } else if (preset === 'prev_month') {
+                startInput.value = '2026-09-01'; endInput.value = '2026-09-30';
+            } else if (preset === 'quarter') {
+                startInput.value = '2026-10-01'; endInput.value = '2026-12-31';
+            } else if (preset === 'year') {
+                startInput.value = '2026-01-01'; endInput.value = '2026-12-31';
+            }
+            showToast('已应用时间预设: ' + btn.textContent.trim());
+        }
+
+        // 6. 分页交互演示
+        let currentPage = 1;
+        function handleCompactPage(delta) {
+            setPage(currentPage + delta);
+        }
+        function handleJumpPage() {
+            const val = parseInt(document.getElementById('demoJumpInput').value, 10);
+            if (!isNaN(val)) setPage(val);
+        }
+        function setPage(p) {
+            if (p < 1) p = 1;
+            if (p > 15) p = 15;
+            currentPage = p;
+            document.getElementById('demoCompactPage').textContent = p;
+            document.getElementById('demoCompactPrev').disabled = (p === 1);
+            document.getElementById('demoCompactNext').disabled = (p === 15);
+            document.getElementById('demoJumpInput').value = p;
+            
+            const numGroup = document.getElementById('demoPageNumbers');
+            if (numGroup) {
+                numGroup.querySelectorAll('button').forEach(btn => {
+                    const pageVal = parseInt(btn.textContent.trim(), 10);
+                    btn.classList.toggle('active', pageVal === p);
+                });
+            }
+            showToast('跳转至第 ' + p + ' 页');
+        }
+
+        // 7. 快速搜索过滤
+        const searchInput = document.getElementById('catalogSearch');
+        if (searchInput) {
+            searchInput.addEventListener('input', function () {
+                const q = this.value.toLowerCase().trim();
+                document.querySelectorAll('.component-card').forEach(card => {
+                    const text = card.textContent.toLowerCase();
+                    if (!q || text.includes(q)) {
+                        card.classList.remove('is-hidden');
+                    } else {
+                        card.classList.add('is-hidden');
+                    }
+                });
+            });
+        }
+
+        // 8. 排版模式切换
+        const profSwitcher = document.getElementById('typographyProfileSwitcher');
+        if (profSwitcher) {
+            profSwitcher.querySelectorAll('button').forEach(btn => {
+                btn.addEventListener('click', function () {
+                    const profile = this.getAttribute('data-profile');
+                    profSwitcher.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+                    this.classList.add('active');
+                    if (window.AshanUI && typeof window.AshanUI.applyTypographyProfile === 'function') {
+                        window.AshanUI.applyTypographyProfile(profile);
+                    } else {
+                        document.documentElement.dataset.ashanTypographyProfile = profile;
+                    }
+                    showToast('已切换字体排版: ' + (profile === 'stock-ledger' ? '紧凑工位(13px)' : '舒适阅读(14px)'));
+                });
+            });
+        }
+
+        // 9. 展开/折叠全部代码
+        let allCodeOpen = true;
+        const toggleCodeBtn = document.getElementById('btnToggleAllCode');
+        if (toggleCodeBtn) {
+            toggleCodeBtn.addEventListener('click', function () {
+                allCodeOpen = !allCodeOpen;
+                document.querySelectorAll('.component-code-panel').forEach(panel => {
+                    panel.classList.toggle('is-hidden', !allCodeOpen);
+                });
+                this.textContent = allCodeOpen ? '折叠全部代码' : '展开全部代码';
+            });
+        }
+
+        // 10. 保存胶囊轮转演示
+        const saveStates = [
+            { cls: 'state-draft', text: '草稿录入中' },
+            { cls: 'state-saving', text: '正在保存...' },
+            { cls: 'state-saved', text: '已自动保存' },
+            { cls: 'state-locked', text: '已核定锁定' },
+            { cls: 'state-error', text: '保存异常' }
+        ];
+        function cycleSaveIndicator(el) {
+            let curIdx = saveStates.findIndex(s => el.classList.contains(s.cls));
+            let nextIdx = (curIdx + 1) % saveStates.length;
+            el.className = 'ashan-save-indicator ' + saveStates[nextIdx].cls;
+            el.querySelector('.indicator-text').textContent = saveStates[nextIdx].text;
+            showToast('保存指示器切换为: ' + saveStates[nextIdx].text);
+        }
+
+        // 11. 演示弹窗开关
+        function openDemoDialog() {
+            document.getElementById('demoModal').classList.add('is-open');
+        }
+        function closeDemoDialog() {
+            document.getElementById('demoModal').classList.remove('is-open');
+        }
+
+        // 12. 表格行点击与多选双态交互
+        function handleDemoRowClick(row, e) {
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON' || e.target.closest('button')) {
+                return;
+            }
+            const table = row.closest('table');
+            const selectedChecks = table.querySelectorAll('.demo-row-check:checked');
+            const rowCheck = row.querySelector('.demo-row-check');
+
+            if (selectedChecks.length > 0) {
+                rowCheck.checked = !rowCheck.checked;
+                row.classList.toggle('qifu-row-selected', rowCheck.checked);
+                showToast('多选模式：切换行选择状态');
+            } else {
+                openDemoDialog();
+            }
+        }
+
+        document.querySelectorAll('.demo-row-check').forEach(chk => {
+            chk.addEventListener('change', function () {
+                this.closest('tr').classList.toggle('qifu-row-selected', this.checked);
+            });
+        });
+
+        const selectAll = document.getElementById('demoTableSelectAll');
+        if (selectAll) {
+            selectAll.addEventListener('change', function () {
+                const checked = this.checked;
+                document.querySelectorAll('.demo-row-check').forEach(chk => {
+                    chk.checked = checked;
+                    chk.closest('tr').classList.toggle('qifu-row-selected', checked);
+                });
+                showToast(checked ? '已全选当期明细' : '已取消全选');
+            });
+        }
+
+        // 13. 滚动监听高亮侧边栏
+        window.addEventListener('scroll', () => {
+            const sections = document.querySelectorAll('.catalog-section');
+            const scrollPos = window.scrollY + 100;
+            sections.forEach(sec => {
+                if (scrollPos >= sec.offsetTop && scrollPos < sec.offsetTop + sec.offsetHeight) {
+                    const id = sec.getAttribute('id');
+                    document.querySelectorAll('.catalog-nav-link').forEach(link => {
+                        link.classList.toggle('active', link.getAttribute('href') === '#' + id);
+                    });
+                }
+            });
+        });
+    </script>
+</body>
+</html>

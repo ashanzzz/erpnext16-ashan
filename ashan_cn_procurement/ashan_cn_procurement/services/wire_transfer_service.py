@@ -12,6 +12,7 @@ from frappe import _
 from frappe.utils import flt, nowdate
 
 from ashan_cn_procurement.services.authorization_service import (
+    apply_bill_folding_if_requested,
     assert_company_access,
     assert_module_access,
 )
@@ -20,10 +21,20 @@ from ashan_cn_procurement.services.procurement_picker_service import (
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
+from ashan_cn_procurement.overrides.purchase_invoice_tax import (
+    NO_INVOICE_SUPPLIER,
+    ensure_no_invoice_supplier,
+)
 from ashan_cn_procurement.services.permission_query_service import (
     assert_doctype_permission,
     assert_standard_lifecycle_permissions,
     filter_rows_by_doctype_permission,
+)
+from ashan_cn_procurement.reimbursement.service import (
+    _build_quota_conflict_message,
+    get_purchase_invoice_item_candidates,
+    get_purchase_invoice_quota_snapshot,
+    get_purchase_invoices_quota_map,
 )
 
 
@@ -292,17 +303,7 @@ def get_wire_transfer_picker_rows(
     """
 
     raw_items = frappe.db.sql(sql, params, as_dict=True)
-
-    active_res = []
-    if frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-        active_res = frappe.get_all(
-            "Reimbursement Source Reservation",
-            filters={"status": ["in", ["Draft", "Submitted"]]},
-            fields=["source_purchase_invoice", "reserved_amount"],
-        )
-    reserved_by_pi = defaultdict(float)
-    for res in active_res:
-        reserved_by_pi[res.source_purchase_invoice] += flt(res.reserved_amount)
+    quota_map = get_purchase_invoices_quota_map([it.pi_name for it in raw_items if it.get("pi_name")])
 
     # 预载关联的 Payment Entry (付款单)
     pe_by_pi = defaultdict(list)
@@ -343,9 +344,10 @@ def get_wire_transfer_picker_rows(
 
     rows = []
     for it in raw_items:
-        reserved = reserved_by_pi.get(it.pi_name, 0.0)
-        net_outstanding = max(0.0, flt(it.outstanding_amount) - reserved)
-        if match_status == "pending" and net_outstanding <= 0.0001:
+        snap = quota_map.get(it.pi_name) or {}
+        is_overclaimed = bool(snap.get("is_overclaimed"))
+        net_outstanding = 0.0 if is_overclaimed else flt(snap.get("available_amount", it.outstanding_amount), 2)
+        if match_status == "pending" and net_outstanding <= 0.0001 and not is_overclaimed:
             continue
 
         linked_ses = list(dict.fromkeys(se_by_pr.get(it.purchase_receipt, []) + se_by_pi.get(it.pi_name, [])))
@@ -393,8 +395,12 @@ def get_wire_transfer_picker_rows(
             "has_stock_items": bool(it.is_stock_item),
             "linked_pr_names": it.purchase_receipt or "",
             "linked_se_names": linked_se_str,
-            "linked_rr_names": it.linked_rr_names or "",
+            "linked_rr_names": it.linked_rr_names or "、".join(o["rr_name"] for o in (snap.get("occupancies") or [])),
             "linked_pe_names": "、".join(pe_by_pi.get(it.pi_name, [])),
+            "occupied_amount": flt(snap.get("occupied_amount", 0.0), 2),
+            "is_overclaimed": is_overclaimed,
+            "overclaimed_amount": flt(snap.get("overclaimed_amount", 0.0), 2),
+            "occupancies": snap.get("occupancies") or [],
             "net_available_amount": flt(net_outstanding, 2),
             "owner": it.owner or "",
             "wire_lifecycle_status": life["status"],
@@ -502,17 +508,7 @@ def get_wire_transfer_doc_summary_rows(
     """
 
     invoices = frappe.db.sql(sql, params, as_dict=True)
-
-    active_res = []
-    if frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-        active_res = frappe.get_all(
-            "Reimbursement Source Reservation",
-            filters={"status": ["in", ["Draft", "Submitted"]]},
-            fields=["source_purchase_invoice", "reserved_amount"],
-        )
-    reserved_by_pi = defaultdict(float)
-    for res in active_res:
-        reserved_by_pi[res.source_purchase_invoice] += flt(res.reserved_amount)
+    quota_map = get_purchase_invoices_quota_map([inv.pi_name for inv in invoices if inv.get("pi_name")])
 
     # 预载关联的 Payment Entry (付款单)
     pe_by_pi = defaultdict(list)
@@ -553,9 +549,10 @@ def get_wire_transfer_doc_summary_rows(
 
     rows = []
     for inv in invoices:
-        reserved = reserved_by_pi.get(inv.pi_name, 0.0)
-        net_outstanding = max(0.0, flt(inv.outstanding_amount) - reserved)
-        if match_status == "pending" and net_outstanding <= 0.0001:
+        snap = quota_map.get(inv.pi_name) or {}
+        is_overclaimed = bool(snap.get("is_overclaimed"))
+        net_outstanding = 0.0 if is_overclaimed else flt(snap.get("available_amount", inv.outstanding_amount), 2)
+        if match_status == "pending" and net_outstanding <= 0.0001 and not is_overclaimed:
             continue
 
         prs = [p.strip() for p in (inv.linked_pr_names or "").split("、") if p.strip()]
@@ -591,6 +588,10 @@ def get_wire_transfer_doc_summary_rows(
             "posting_date": str(inv.posting_date) if inv.posting_date else "",
             "grand_total": flt(inv.grand_total, 2),
             "outstanding_amount": flt(inv.outstanding_amount, 2),
+            "occupied_amount": flt(snap.get("occupied_amount", 0.0), 2),
+            "is_overclaimed": is_overclaimed,
+            "overclaimed_amount": flt(snap.get("overclaimed_amount", 0.0), 2),
+            "occupancies": snap.get("occupancies") or [],
             "net_available_amount": flt(net_outstanding, 2),
             "custom_doc_details": inv.custom_doc_details or inv.synthesized_details or "",
             "item_count": inv.item_count or 0,
@@ -598,7 +599,7 @@ def get_wire_transfer_doc_summary_rows(
             "has_stock_items": bool(inv.has_stock_items),
             "linked_pr_names": inv.linked_pr_names or "",
             "linked_se_names": linked_se_names,
-            "linked_rr_names": inv.linked_rr_names or "",
+            "linked_rr_names": inv.linked_rr_names or "、".join(o["rr_name"] for o in (snap.get("occupancies") or [])),
             "linked_pe_names": "、".join(pe_by_pi.get(inv.pi_name, [])),
             "owner": inv.owner or "",
             "wire_lifecycle_status": life["status"],
@@ -635,6 +636,8 @@ def create_self_service_wire_transfer_bundle(
     applicant: str | None = None,
     items: str | list | None = None,
     submit_doc: int | bool = 1,
+    collapse_in_bill: int | bool = 0,
+    fold_remark: str | None = None,
 ) -> dict:
     """
     One-click generation of 自办电汇 bundle:
@@ -646,28 +649,33 @@ def create_self_service_wire_transfer_bundle(
     """
     assert_company_access(company)
 
-    if not supplier or not supplier.strip():
-        frappe.throw(_("请提供有效的供应商名称。"))
-    supplier = supplier.strip()
+    if invoice_type == "无发票":
+        supplier = ensure_no_invoice_supplier()
+    else:
+        if not supplier or not supplier.strip():
+            frappe.throw(_("请提供有效的供应商名称。"))
+        supplier = supplier.strip()
 
-    # Resolve Supplier or create on the fly
-    if not frappe.db.exists("Supplier", supplier):
-        sup_by_name = frappe.db.get_value("Supplier", {"supplier_name": supplier}, "name")
-        if sup_by_name:
-            supplier = sup_by_name
-        else:
-            new_sup = frappe.new_doc("Supplier")
-            new_sup.supplier_name = supplier
-            new_sup.supplier_group = "All Supplier Groups"
-            new_sup.supplier_type = "Company"
-            new_sup.flags.ignore_permissions = True
-            new_sup.insert()
-            supplier = new_sup.name
+        # Resolve Supplier or create on the fly
+        if not frappe.db.exists("Supplier", supplier):
+            sup_by_name = frappe.db.get_value("Supplier", {"supplier_name": supplier}, "name")
+            if sup_by_name:
+                supplier = sup_by_name
+            else:
+                assert_doctype_permission("Supplier", "create")
+                new_sup = frappe.new_doc("Supplier")
+                new_sup.supplier_name = supplier
+                new_sup.supplier_group = "All Supplier Groups"
+                new_sup.supplier_type = "Company"
+                new_sup.insert()
+                supplier = new_sup.name
 
     is_temporary_estimate = bool(int(is_temporary_estimate or 0))
     bill_date_str = get_effective_work_date(bill_date)
 
-    if is_temporary_estimate or not bill_no or not bill_no.strip():
+    if invoice_type == "无发票":
+        bill_no = ""
+    elif is_temporary_estimate or not bill_no or not bill_no.strip():
         # Auto-generate temporary estimate bill number
         unique_hash = frappe.generate_hash(length=4).upper()
         bill_no = f"暂估-WT-{bill_date_str.replace('-', '')}-{unique_hash}"
@@ -768,9 +776,9 @@ def create_self_service_wire_transfer_bundle(
         if amount <= 0:
             frappe.throw(_("第 {0} 行物料 [{1}] 金额不能为 0！").format(idx, item_code))
 
-        tax_rate = flt(row.get("tax_rate") or (0.0 if is_temporary_estimate else 13.0), 2)
-        tax_amount = flt(row.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
-        total_amount = flt(row.get("total_amount") or (amount + tax_amount), 2)
+        tax_rate = 0.0 if invoice_type == "无发票" else flt(row.get("tax_rate") or (0.0 if is_temporary_estimate else 13.0), 2)
+        tax_amount = 0.0 if invoice_type == "无发票" else flt(row.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
+        total_amount = amount if invoice_type == "无发票" else flt(row.get("total_amount") or (amount + tax_amount), 2)
 
         is_stock = bool(item_meta.is_stock_item)
         if is_stock:
@@ -835,6 +843,8 @@ def create_self_service_wire_transfer_bundle(
                 pr_row["custom_tax_rate"] = it["tax_rate"]
             if _meta_has("Purchase Receipt Item", "custom_tax_amount"):
                 pr_row["custom_tax_amount"] = it["tax_amount"]
+            if _meta_has("Purchase Receipt Item", "custom_gross_amount"):
+                pr_row["custom_gross_amount"] = it["total_amount"]
             if _meta_has("Purchase Receipt Item", "custom_total_amount"):
                 pr_row["custom_total_amount"] = it["total_amount"]
             pr.append("items", pr_row)
@@ -882,6 +892,8 @@ def create_self_service_wire_transfer_bundle(
             pi_row["custom_tax_rate"] = it["tax_rate"]
         if _meta_has("Purchase Invoice Item", "custom_tax_amount"):
             pi_row["custom_tax_amount"] = it["tax_amount"]
+        if _meta_has("Purchase Invoice Item", "custom_gross_amount"):
+            pi_row["custom_gross_amount"] = it["total_amount"]
         if _meta_has("Purchase Invoice Item", "custom_total_amount"):
             pi_row["custom_total_amount"] = it["total_amount"]
         pi.append("items", pi_row)
@@ -935,8 +947,16 @@ def create_self_service_wire_transfer_bundle(
         rr.supplier = supplier
         if _meta_has("Reimbursement Request", "custom_biz_mode"):
             rr.custom_biz_mode = "自办电汇"
+        if _meta_has("Reimbursement Request", "reimbursement_payee"):
+            rr.reimbursement_payee = ""
         if _meta_has("Reimbursement Request", "custom_payment_method"):
             rr.custom_payment_method = "电汇"
+        apply_bill_folding_if_requested(
+            rr,
+            collapse_in_bill,
+            fold_remark=fold_remark,
+            require_fold_remark=bool(submit_doc),
+        )
 
         for pii in pi.items:
             rr_row = {
@@ -946,8 +966,8 @@ def create_self_service_wire_transfer_bundle(
                 "description": pii.description or pii.item_name,
                 "qty": pii.qty,
                 "rate": pii.rate,
-                "amount": flt(pii.amount or (pii.qty * pii.rate), 2),
-                "claimed_amount": flt(pii.amount or (pii.qty * pii.rate), 2),
+                "amount": flt(pii.get("custom_gross_amount") or pii.amount or (pii.qty * pii.rate), 2),
+                "claimed_amount": flt(pii.get("custom_gross_amount") or pii.amount or (pii.qty * pii.rate), 2),
                 "supplier": supplier,
                 "invoice_no": bill_no,
             }
@@ -1111,28 +1131,34 @@ def complete_wire_transfer_invoice(
     if not pi_name:
         frappe.throw(_("请提供需要补录发票的采购发票编号。"))
 
-    if not bill_no or not bill_no.strip():
+    is_no_invoice = (invoice_type or "").strip() == "无发票"
+    if not is_no_invoice and (not bill_no or not bill_no.strip()):
         frappe.throw(_("正式发票号码不能为空，请输入有效的税局发票号码。"))
 
-    bill_no = bill_no.strip()
+    bill_no = "" if is_no_invoice else bill_no.strip()
     bill_date_str = get_effective_work_date(bill_date)
 
     pi = frappe.get_doc("Purchase Invoice", pi_name)
     assert_company_access(pi.company)
 
     # Check duplicate
-    dup = frappe.db.get_value(
-        "Purchase Invoice",
-        {"supplier": pi.supplier, "bill_no": bill_no, "name": ["!=", pi_name], "docstatus": ["!=", 2]},
-        ["name", "posting_date"],
-        as_dict=True,
-    )
-    if dup:
-        frappe.throw(
-            _("发票号【{0}】已存在于发票【{1}】中，禁止重复登记！").format(bill_no, dup.name)
+    if not is_no_invoice:
+        dup = frappe.db.get_value(
+            "Purchase Invoice",
+            {"supplier": pi.supplier, "bill_no": bill_no, "name": ["!=", pi_name], "docstatus": ["!=", 2]},
+            ["name", "posting_date"],
+            as_dict=True,
         )
+        if dup:
+            frappe.throw(
+                _("发票号【{0}】已存在于发票【{1}】中，禁止重复登记！").format(bill_no, dup.name)
+            )
 
     # Update Purchase Invoice
+    if is_no_invoice:
+        no_inv_sup = ensure_no_invoice_supplier()
+        pi.db_set("supplier", no_inv_sup)
+        pi.db_set("supplier_name", NO_INVOICE_SUPPLIER)
     pi.db_set("bill_no", bill_no)
     pi.db_set("bill_date", bill_date_str)
     if _meta_has("Purchase Invoice", "custom_invoice_type"):
@@ -1140,11 +1166,18 @@ def complete_wire_transfer_invoice(
 
     # Update linked Reimbursement Request items
     if frappe.db.exists("DocType", "Reimbursement Invoice Item"):
-        frappe.db.sql("""
-            UPDATE `tabReimbursement Invoice Item`
-            SET invoice_no = %s
-            WHERE source_pi = %s
-        """, (bill_no, pi_name))
+        if is_no_invoice:
+            frappe.db.sql("""
+                UPDATE `tabReimbursement Invoice Item`
+                SET invoice_no = '无票', supplier = %s
+                WHERE source_pi = %s
+            """, (NO_INVOICE_SUPPLIER, pi_name))
+        else:
+            frappe.db.sql("""
+                UPDATE `tabReimbursement Invoice Item`
+                SET invoice_no = %s
+                WHERE source_pi = %s
+            """, (bill_no, pi_name))
 
     pi.add_comment("Comment", text=f"【自办电汇】已补录税局正式发票：{bill_no}（开票日期：{bill_date_str}，类型：{invoice_type}）")
 
@@ -1253,6 +1286,8 @@ def issue_all_wire_transfer_stock(pi_names: list | str) -> dict:
             rr.supplier = pi.supplier
             if _meta_has("Reimbursement Request", "custom_biz_mode"):
                 rr.custom_biz_mode = "自办电汇"
+            if _meta_has("Reimbursement Request", "reimbursement_payee"):
+                rr.reimbursement_payee = ""
             if _meta_has("Reimbursement Request", "custom_payment_method"):
                 rr.custom_payment_method = "电汇"
 
@@ -1375,30 +1410,32 @@ def create_wire_transfer_stock_entry(pi_name: str, warehouse: str | None = None)
 
 
 @frappe.whitelist(methods=["POST"])
-def create_wire_transfer_reimbursement_request(pi_name: str) -> dict:
-    """Create a Reimbursement Request for a specific wire transfer Purchase Invoice if missing."""
+def create_wire_transfer_reimbursement_request(pi_name: str, requested_amount: float | None = None) -> dict:
+    """Create a Reimbursement Request for a wire transfer Purchase Invoice respecting remaining quota."""
     if not pi_name or not pi_name.strip():
         frappe.throw(_("请指定自办发票号。"))
     pi = frappe.get_doc("Purchase Invoice", pi_name.strip())
     assert_company_access(pi.company)
 
-    # Check if already linked
-    existing_rr = frappe.db.sql("""
-        SELECT parent FROM `tabReimbursement Invoice Item` rii
-        INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
-        WHERE rii.source_pi = %s AND rr.docstatus < 2
-        LIMIT 1
-    """, (pi.name,))
-
-    if existing_rr:
-        return {
-            "success": True,
-            "rr_name": existing_rr[0][0],
-            "message": _("该发票已存在关联整算单：{0}").format(existing_rr[0][0]),
-        }
-
     if not frappe.db.exists("DocType", "Reimbursement Request"):
         frappe.throw(_("未安装或未启用整算报销模块 (Reimbursement Request)。"))
+
+    snapshot = get_purchase_invoice_quota_snapshot(pi.name) or {}
+    if snapshot.get("is_overclaimed"):
+        frappe.throw(_build_quota_conflict_message(snapshot))
+
+    available = flt(snapshot.get("available_amount", 0.0), 2)
+    req_amt = flt(requested_amount, 2) if requested_amount is not None and flt(requested_amount) > 0 else available
+    if available <= 0.0001:
+        frappe.throw(_build_quota_conflict_message(snapshot, req_amt))
+    if req_amt > available + 0.01:
+        frappe.throw(_build_quota_conflict_message(snapshot, req_amt))
+
+    candidates = get_purchase_invoice_item_candidates(
+        company=pi.company,
+        purchase_invoice_names=[pi.name],
+        requested_amounts={pi.name: req_amt},
+    )
 
     rr = frappe.new_doc("Reimbursement Request")
     rr.company = pi.company
@@ -1408,35 +1445,30 @@ def create_wire_transfer_reimbursement_request(pi_name: str) -> dict:
     rr.supplier = pi.supplier
     if _meta_has("Reimbursement Request", "custom_biz_mode"):
         rr.custom_biz_mode = "自办电汇"
+    if _meta_has("Reimbursement Request", "reimbursement_payee"):
+        rr.reimbursement_payee = ""
     if _meta_has("Reimbursement Request", "custom_payment_method"):
         rr.custom_payment_method = "电汇"
 
-    for pii in pi.items:
-        rr_row = {
-            "source_pi": pi.name,
-            "source_pi_item": pii.name,
-            "item_name": pii.item_name or pii.item_code,
-            "description": pii.description or pii.item_name,
-            "qty": pii.qty,
-            "rate": pii.rate,
-            "amount": flt(pii.amount or (pii.qty * pii.rate), 2),
-            "claimed_amount": flt(pii.amount or (pii.qty * pii.rate), 2),
-            "supplier": pi.supplier,
-            "invoice_no": pi.bill_no or "",
-        }
-        if _meta_has("Reimbursement Invoice Item", "custom_line_remark"):
-            rr_row["custom_line_remark"] = pii.get("custom_line_remark") or ""
-        if _meta_has("Reimbursement Invoice Item", "tax_rate"):
-            rr_row["tax_rate"] = pii.get("custom_tax_rate") or pii.get("tax_rate") or 13
-        if _meta_has("Reimbursement Invoice Item", "tax_amount"):
-            rr_row["tax_amount"] = pii.get("custom_tax_amount") or 0
-        rr.append("invoice_items", rr_row)
+    pii_map = {it.name: it for it in pi.items}
+    for cand in candidates:
+        row_data = dict(cand["row"])
+        pii = pii_map.get(cand["source_pi_item"])
+        if pii:
+            if _meta_has("Reimbursement Invoice Item", "custom_line_remark"):
+                row_data["custom_line_remark"] = pii.get("custom_line_remark") or ""
+            if _meta_has("Reimbursement Invoice Item", "tax_rate"):
+                row_data["tax_rate"] = pii.get("custom_tax_rate") or pii.get("tax_rate") or 13
+            if _meta_has("Reimbursement Invoice Item", "tax_amount"):
+                row_data["tax_amount"] = pii.get("custom_tax_amount") or 0
+        rr.append("invoice_items", row_data)
 
+    # AI-GOVERNANCE-EXCEPTION: wire transfer quick-settlement creates RR after explicit company and quota checks
     rr.flags.ignore_permissions = True
     rr.insert()
     rr.submit()
 
-    pi.add_comment("Comment", text=f"【自办电汇】已补建关联整算单：{rr.name}")
+    pi.add_comment("Comment", text=f"【自办电汇】已生成关联整算单：{rr.name}（金额 ¥{req_amt:,.2f}）")
 
     return {
         "success": True,
@@ -1453,6 +1485,7 @@ def create_wire_transfer_payment_entry(
     posting_date: str | None = None,
     reference_no: str | None = None,
     remarks: str | None = None,
+    paid_from_account: str | None = None,
 ) -> dict:
     """Create and submit a Payment Entry (Pay) for a wire transfer Purchase Invoice."""
     if not pi_name or not pi_name.strip():
@@ -1463,10 +1496,40 @@ def create_wire_transfer_payment_entry(
     if flt(pi.outstanding_amount) <= 0.0001:
         frappe.throw(_("发票【{0}】待付款余额为 0，无需重复生成付款单。").format(pi.name))
 
+    snap = get_purchase_invoice_quota_snapshot(pi.name)
+    if snap and snap.get("is_overclaimed"):
+        frappe.throw(_build_quota_conflict_message(snap))
+
+    # 解析所属公司唯一的银行账单科目
+    bank_acc = None
+    if paid_from_account and frappe.db.exists(
+        "Account",
+        {"name": paid_from_account.strip(), "company": pi.company, "account_type": "Bank", "is_group": 0, "disabled": 0},
+    ):
+        bank_acc = paid_from_account.strip()
+    if not bank_acc:
+        default_bank = frappe.db.get_value("Company", pi.company, "default_bank_account")
+        if default_bank and frappe.db.exists(
+            "Account",
+            {"name": default_bank, "company": pi.company, "account_type": "Bank", "is_group": 0, "disabled": 0},
+        ):
+            bank_acc = default_bank
+    if not bank_acc:
+        bank_acc = frappe.db.get_value(
+            "Account",
+            {"company": pi.company, "account_type": "Bank", "is_group": 0, "disabled": 0},
+            "name",
+            order_by="name asc",
+        )
+    if not bank_acc:
+        frappe.throw(_("公司【{0}】下未配置可用的银行账单科目。").format(pi.company))
+
+    bank_acc_currency = frappe.db.get_value("Account", bank_acc, "account_currency") or "CNY"
+
     # 确保结算方式存在
     mop = mode_of_payment
     if not mop or not frappe.db.exists("Mode of Payment", mop):
-        for candidate in ["电汇", "银行转账", "Wire Transfer", "Bank Draft", "Cash"]:
+        for candidate in ["电汇", "银行", "银行转账", "Wire Transfer", "Bank Draft"]:
             if frappe.db.exists("Mode of Payment", candidate):
                 mop = candidate
                 break
@@ -1474,17 +1537,27 @@ def create_wire_transfer_payment_entry(
         new_mop = frappe.new_doc("Mode of Payment")
         new_mop.mode_of_payment = "电汇"
         new_mop.type = "Bank"
-        # 绑定公司默认银行账户
-        bank_acc = frappe.db.get_value("Company", pi.company, "default_bank_account")
-        if bank_acc:
-            new_mop.append("accounts", {"company": pi.company, "default_account": bank_acc})
+        new_mop.append("accounts", {"company": pi.company, "default_account": bank_acc})
         new_mop.flags.ignore_permissions = True
         new_mop.insert()
         mop = new_mop.name
 
     from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+    from ashan_cn_procurement.reimbursement.service import (
+        ensure_reimbursement_request_for_purchase_invoices,
+    )
 
     pay_amt = flt(paid_amount) if (paid_amount and flt(paid_amount) > 0) else flt(pi.outstanding_amount)
+    pe_posting_date = str(posting_date or pi.posting_date or get_effective_work_date())[:10]
+
+    rr_name = ensure_reimbursement_request_for_purchase_invoices(
+        company=pi.company,
+        pi_amounts={pi.name: pay_amt},
+        posting_date=pe_posting_date,
+        biz_mode="自办电汇",
+        title=f"自办电汇整算_{pi.supplier}_{pi.bill_no or pi.name}",
+        allow_permission_bridge=True,
+    )
 
     pe = get_payment_entry(
         "Purchase Invoice",
@@ -1492,11 +1565,15 @@ def create_wire_transfer_payment_entry(
         party_amount=pay_amt,
     )
 
-    pe.posting_date = posting_date or pi.posting_date or get_effective_work_date()
+    pe.posting_date = pe_posting_date
+    pe.paid_from = bank_acc
+    pe.paid_from_account_currency = bank_acc_currency
     pe.mode_of_payment = mop
 
     if reference_no:
         pe.reference_no = reference_no
+    elif rr_name:
+        pe.reference_no = rr_name
     elif not pe.reference_no:
         pe.reference_no = pi.bill_no or pi.name
     pe.reference_date = pe.posting_date
@@ -1509,15 +1586,17 @@ def create_wire_transfer_payment_entry(
     if _meta_has("Payment Entry", "custom_biz_mode"):
         pe.custom_biz_mode = "自办电汇"
 
+    # AI-GOVERNANCE-EXCEPTION: wire transfer payment entry creates Payment Entry after explicit company access and quota checks
     pe.flags.ignore_permissions = True
     pe.insert()
     pe.submit()
 
-    pi.add_comment("Comment", text=f"【自办电汇】已完成电汇付款：付款单 {pe.name}，金额 ¥ {pay_amt:,.2f}")
+    pi.add_comment("Comment", text=f"【自办电汇】已完成电汇付款：付款单 {pe.name}" + (f"，关联整算单 {rr_name}" if rr_name else "") + f"，金额 ¥ {pay_amt:,.2f}")
 
     return {
         "success": True,
         "pe_name": pe.name,
+        "rr_name": rr_name or "",
         "paid_amount": pay_amt,
         "message": _("电汇付款单生成成功！单号：{0}，金额：¥ {1:,.2f}").format(pe.name, pay_amt),
     }
