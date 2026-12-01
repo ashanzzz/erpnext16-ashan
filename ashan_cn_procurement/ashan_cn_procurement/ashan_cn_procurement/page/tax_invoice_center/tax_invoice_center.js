@@ -1,24 +1,52 @@
 // Copyright (c) 2026, Ashan CN Procurement and contributors
-// Tax Invoice Center - Single-Page Dashboard
+// Tax Invoice Center - Unified Ashan Workbench
 
-frappe.pages['tax-invoice-center'].on_page_load = function(wrapper) {
-    var page = frappe.ui.make_app_page({
+frappe.pages['tax-invoice-center'].on_page_load = function (wrapper) {
+    const page = frappe.ui.make_app_page({
         parent: wrapper,
-        title: __('税局发票'),
-        single_column: true
+        title: __('税局发票资料库'),
+        single_column: true,
     });
+    $(page.wrapper).find('.page-head').hide();
     wrapper.tax_invoice_center = new TaxInvoiceCenter(page);
 };
 
-frappe.pages['tax-invoice-center'].on_page_show = function(wrapper) {
-    if (wrapper.tax_invoice_center && typeof wrapper.tax_invoice_center.load_data === 'function') {
-        wrapper.tax_invoice_center.load_data();
+frappe.pages['tax-invoice-center'].on_page_show = function (wrapper) {
+    if (wrapper.tax_invoice_center && typeof wrapper.tax_invoice_center.show === 'function') {
+        wrapper.tax_invoice_center.show();
     }
 };
+
+const TAX_INV_API = {
+    list: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_tax_invoices',
+    detail: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_tax_invoice_detail',
+    rematch: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.rematch_tax_invoice',
+    abandon: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.abandon_tax_invoice',
+    restore: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.restore_tax_invoice',
+    unlink_offset: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.unlink_tax_invoice_offset',
+    reconcile_red: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.trigger_red_invoice_reconciliation',
+    delete_invalid_buyer: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.delete_invalid_buyer_tax_invoice',
+    upload: '/api/method/ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.upload_tax_invoice_file',
+    batches: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_recent_batches',
+    get_settings: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_settings',
+    save_settings: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.save_settings',
+    run_cleanup: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.run_cleanup_now',
+    companies: 'ashan_cn_procurement.services.procurement_picker_service.get_user_procurement_companies',
+};
+
+function taxFmtMoney(val) {
+    if (window.AshanUI && typeof AshanUI.formatMoney === 'function') {
+        return AshanUI.formatMoney(val);
+    }
+    return `¥ ${flt(val || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 class TaxInvoiceCenter {
     constructor(page) {
         this.page = page;
+        this.active_company = window.AshanWorkContext?.getCompany?.() || 'All';
+        this.allowed_companies = [];
+        this.filter_mode = 'workflow_all';
         this.filters = {
             business_status: '',
             parse_status: '',
@@ -28,637 +56,907 @@ class TaxInvoiceCenter {
             search_text: '',
             pending_mode: '',
             review_category: '',
-            workflow_only: ''
+            workflow_only: '1',
+        };
+        this.pagination = {
+            start: 0,
+            page_length: 100,
+            total_filtered_count: 0,
+            has_more: false,
+        };
+        this.totals = {
+            count: 0,
+            amount_without_tax: 0,
+            tax_amount: 0,
+            payable_total: 0,
         };
         this.current_kpis = {};
         this.permissions = {};
-        this.expanded_invoices = new Set();
+        this.rows = [];
+        this._rowMap = new Map();
+        this._tableRuntime = null;
+
         this.init_dom();
         this.bind_events();
+        this.sync_company_from_context({ reload: false });
+        this.load_allowed_companies();
         this.load_data();
+    }
+
+    show() {
+        this.sync_scrollbars();
+        const globalComp = window.AshanWorkContext?.getCompany?.() || 'All';
+        if (this.active_company !== globalComp) {
+            this.sync_company_from_context({ reload: true });
+        } else {
+            this.load_data();
+        }
+    }
+
+    load_allowed_companies() {
+        frappe.call({
+            method: TAX_INV_API.companies,
+            callback: (r) => {
+                const payload = r && r.message ? r.message : [];
+                this.allowed_companies = Array.isArray(payload) ? payload : (payload.companies || []);
+                if (this.allowed_companies.length === 1 && this.active_company !== this.allowed_companies[0]) {
+                    this.active_company = this.allowed_companies[0];
+                    this.pagination.start = 0;
+                    this.load_data();
+                }
+            },
+        });
+    }
+
+    sync_company_from_context(opts) {
+        opts = opts || {};
+        const globalComp = window.AshanWorkContext?.getCompany?.() || 'All';
+        this.active_company = globalComp;
+        if (opts.reload !== false) {
+            this.pagination.start = 0;
+            this.load_data();
+        }
+    }
+
+    build_request_filters() {
+        const companyFilter = (this.active_company && this.active_company !== 'All') ? this.active_company : '';
+        const f = {
+            company: companyFilter,
+            from_date: this.filters.from_date || '',
+            to_date: this.filters.to_date || '',
+            search_text: this.filters.search_text || '',
+            business_status: '',
+            parse_status: '',
+            pending_mode: '',
+            review_category: '',
+            workflow_only: '',
+        };
+        if (this.filter_mode === 'workflow_all') {
+            f.workflow_only = '1';
+        } else if (this.filter_mode === 'pending') {
+            f.business_status = '待录入';
+            f.workflow_only = '1';
+        } else if (this.filter_mode === 'entered') {
+            f.business_status = '已录入';
+            f.workflow_only = '1';
+        } else if (this.filter_mode === 'offset') {
+            f.business_status = '已对冲';
+            f.workflow_only = '1';
+        } else if (this.filter_mode === 'abandoned') {
+            f.business_status = '已废弃';
+            f.workflow_only = '1';
+        } else if (this.filter_mode === 'buyer_error') {
+            f.review_category = 'buyer_error';
+            if (companyFilter) {
+                f.company = '';
+            }
+        } else if (this.filter_mode === 'data_review') {
+            f.parse_status = '需复核';
+            f.review_category = 'data_issue';
+        }
+        return f;
     }
 
     init_dom() {
         this.page.main.empty();
         this.$wrapper = $(`
-            <div class="tax-inv-wrapper">
-                <!-- 顶部中枢栏 -->
-                <div class="tax-inv-top-bar">
-                    <div class="tax-inv-title-wrap">
-                        <h2>税局发票中心</h2>
+            <div class="picker-page-container tax-inv-wrapper">
+                <div class="picker-top-bar ashan-clean-title-bar">
+                    <div class="picker-title-group">
+                        <h2>
+                            <span>税局发票资料库</span>
+                            <span class="ashan-help-badge" tabindex="0" data-tooltip-force="1" data-tooltip-label="税局发票资料库说明" data-tooltip="归档数电与纸质发票原件，自动匹配采购发票与红冲对冲；点击行或详情可在右侧抽屉核对明细。">?</span>
+                        </h2>
                     </div>
-                    <div class="tax-inv-actions">
-                        <button class="tax-btn tax-btn-secondary" id="btn-import-history">导入记录</button>
-                        <button class="tax-btn tax-btn-secondary" id="btn-settings">设置</button>
-                        <button class="tax-btn tax-btn-primary" id="btn-upload">上传发票 (PDF/ZIP)</button>
-                    </div>
-                </div>
-
-                <!-- 业务状态与复核原因指标卡片 -->
-                <div class="tax-kpi-grid">
-                    <div class="tax-kpi-card card-pending" data-filter-kind="normal_pending" title="仅显示可直接进入 ERP 录入流程的发票">
-                        <div class="kpi-left">
-                            <div class="kpi-label">待录入（可直接处理）</div>
-                            <div class="kpi-val" id="kpi-pending-val">-</div>
-                        </div>
-                        <div class="kpi-indicator-badge">待处理</div>
-                    </div>
-                    <div class="tax-kpi-card card-entered" data-status="已录入" data-workflow-only="1">
-                        <div class="kpi-left">
-                            <div class="kpi-label">已录入 ERP</div>
-                            <div class="kpi-val" id="kpi-entered-val">-</div>
-                        </div>
-                        <div class="kpi-indicator-badge">已匹配</div>
-                    </div>
-                    <div class="tax-kpi-card card-offset" data-status="已对冲" data-workflow-only="1">
-                        <div class="kpi-left">
-                            <div class="kpi-label">已红冲对冲 (无需录入)</div>
-                            <div class="kpi-val" id="kpi-offset-val">-</div>
-                        </div>
-                        <div class="kpi-indicator-badge">已对冲</div>
-                    </div>
-                    <div class="tax-kpi-card card-abandoned" data-status="已废弃" data-workflow-only="1">
-                        <div class="kpi-left">
-                            <div class="kpi-label">已废弃</div>
-                            <div class="kpi-val" id="kpi-abandoned-val">-</div>
-                        </div>
-                        <div class="kpi-indicator-badge">已归档</div>
-                    </div>
-                    <div class="tax-kpi-card card-buyer-error" data-filter-kind="buyer_error" title="购买方不是天津祺富或天津吉众；管理员可归档">
-                        <div class="kpi-left">
-                            <div class="kpi-label">购买方错误（可删除）</div>
-                            <div class="kpi-val" id="kpi-buyer-error-val">-</div>
-                        </div>
-                        <div class="kpi-indicator-badge">异常阻断</div>
-                    </div>
-                    <div class="tax-kpi-card card-review" data-filter-kind="data_review" title="原始凭证、逐行明细或解析结果需要人工核对">
-                        <div class="kpi-left">
-                            <div class="kpi-label">资料/解析待复核</div>
-                            <div class="kpi-val" id="kpi-data-review-val">-</div>
-                        </div>
-                        <div class="kpi-indicator-badge">待复核</div>
+                    <div class="ashan-title-reminder-wrap" id="tax-title-reminder-wrap"></div>
+                    <div class="picker-btn-group">
+                        <button type="button" class="picker-btn-secondary" id="btn-import-history">导入记录</button>
+                        <button type="button" class="picker-btn-secondary" id="btn-settings">清理设置</button>
+                        <button type="button" class="picker-btn-primary" id="btn-upload" data-tooltip-force="1" data-tooltip-label="直接上传导入" data-tooltip="支持 PDF、XML、OFD 或数电导出的 ZIP 压缩包（可多选，也可直接拖拽文件到工作台）。">上传发票</button>
+                        <input type="file" id="tax-direct-upload-input" class="tax-hidden" accept=".pdf,.zip,.xml,.ofd" multiple />
                     </div>
                 </div>
 
-                <!-- 筛选工具栏 -->
-                <div class="tax-filter-bar">
-                    <div class="filter-group">
-                        <label>所属公司:</label>
-                        <select class="tax-input tax-input-company" id="filter-company">
-                            <option value="">全部公司</option>
-                        </select>
+                <div class="picker-filter-bar" id="tax-filter-bar">
+                    <div class="picker-filter-group">
+                        <label>状态:</label>
+                        <div class="picker-status-btn-group" id="tax-status-btn-group">
+                            <button type="button" class="picker-status-btn active" data-mode="workflow_all">
+                                <span>全部</span>
+                                <span class="ashan-btn-count-badge" id="tax-count-all">0</span>
+                            </button>
+                            <button type="button" class="picker-status-btn" data-mode="pending">
+                                <span>待录入</span>
+                                <span class="ashan-btn-count-badge is-amber" id="tax-count-pending">0</span>
+                            </button>
+                            <button type="button" class="picker-status-btn" data-mode="entered">
+                                <span>已录入</span>
+                                <span class="ashan-btn-count-badge" id="tax-count-entered">0</span>
+                            </button>
+                            <button type="button" class="picker-status-btn" data-mode="offset">
+                                <span>已对冲</span>
+                                <span class="ashan-btn-count-badge" id="tax-count-offset">0</span>
+                            </button>
+                            <button type="button" class="picker-status-btn" data-mode="abandoned">
+                                <span>已废弃</span>
+                                <span class="ashan-btn-count-badge" id="tax-count-abandoned">0</span>
+                            </button>
+                        </div>
                     </div>
-                    <div class="filter-group">
+                    <div class="picker-filter-group">
                         <label>开票日期:</label>
-                        <input type="date" class="tax-input" id="filter-from-date" />
-                        <span class="filter-group-date-sep">至</span>
-                        <input type="date" class="tax-input" id="filter-to-date" />
+                        <input type="date" class="picker-filter-input tax-date-input" id="filter-from-date" />
+                        <span class="tax-date-sep">至</span>
+                        <input type="date" class="picker-filter-input tax-date-input" id="filter-to-date" />
                     </div>
-                    <div class="filter-group">
-                        <label>业务状态:</label>
-                        <select class="tax-input" id="filter-status">
-                            <option value="">全部状态</option>
-                            <option value="待录入">待录入</option>
-                            <option value="已录入">已录入</option>
-                            <option value="已对冲">已红冲对冲 (无需录入)</option>
-                            <option value="已废弃">已废弃</option>
-                        </select>
+                    <div class="picker-filter-group tax-filter-search-group">
+                        <input type="text" class="picker-filter-input tax-search-input" id="filter-search" placeholder="发票号码 / 销售方 / 摘要..." />
                     </div>
-                    <div class="filter-group filter-group-search">
-                        <input type="text" class="tax-input tax-input-search" id="filter-search" placeholder="搜索发票号码、销售方、购买方、备注内容..." />
-                    </div>
-                    <div class="filter-actions-group">
-                        <button class="tax-btn tax-btn-secondary" id="btn-reset">重置</button>
-                        <button class="tax-btn tax-btn-secondary" id="btn-refresh">刷新</button>
+                    <div class="picker-filter-group tax-filter-actions">
+                        <button type="button" class="picker-btn-secondary" id="btn-reset">重置</button>
+                        <button type="button" class="picker-btn-secondary" id="btn-refresh">刷新</button>
                     </div>
                 </div>
 
-                <!-- 主列表表格 -->
-                <div class="tax-table-container">
-                    <table class="tax-table" id="table-tax-invoices">
-                        <thead>
-                            <tr>
-                                <th class="col-status">状态</th>
-                                <th class="col-date">开票日期</th>
-                                <th class="col-inv-no">发票号码</th>
-                                <th class="col-seller">销售方</th>
-                                <th class="col-buyer">购买方</th>
-                                <th class="col-type">发票类型</th>
-                                <th class="col-summary">内容摘要</th>
-                                <th class="col-amount">不含税金额</th>
-                                <th class="col-tax">税额</th>
-                                <th class="col-total">应付合计</th>
-                                <th class="col-pi">ERP采购发票</th>
-                                <th class="col-pdf">PDF</th>
-                                <th class="col-action">操作</th>
-                            </tr>
-                        </thead>
-                        <tbody id="tbody-tax-invoices">
-                            <tr><td colspan="13" class="tax-table-empty">正在加载税局发票数据...</td></tr>
-                        </tbody>
-                    </table>
+                <div class="picker-action-bar">
+                    <div class="picker-summary-text">
+                        <span>本页: <strong class="picker-summary-highlight" id="tax-loaded-count">0</strong> / <strong id="tax-total-count">0</strong> 张</span>
+                        <span>不含税: <strong class="picker-summary-highlight" id="tax-sum-amt">¥ 0.00</strong></span>
+                        <span>税额: <strong class="picker-summary-highlight" id="tax-sum-tax">¥ 0.00</strong></span>
+                        <span>应付合计: <strong class="picker-summary-highlight" id="tax-sum-payable">¥ 0.00</strong></span>
+                        <span class="ashan-help-badge" tabindex="0" data-tooltip-force="1" data-tooltip-label="金额汇总说明" data-tooltip="合计金额为当前筛选条件下全部符合条件发票的汇总（跨页总计）。">?</span>
+                    </div>
+                    <div class="picker-btn-group">
+                        <select class="picker-filter-input tax-page-size-select" id="tax-page-size" aria-label="每页显示条数">
+                            <option value="50">50 条/页</option>
+                            <option value="100" selected>100 条/页</option>
+                            <option value="200">200 条/页</option>
+                        </select>
+                        <button type="button" class="picker-btn-secondary" id="tax-prev-page">上一页</button>
+                        <span class="tax-page-indicator" id="tax-page-indicator">1 / 1</span>
+                        <button type="button" class="picker-btn-secondary" id="tax-next-page">下一页</button>
+                    </div>
+                </div>
+
+                <div class="tax-inline-upload-strip tax-hidden" id="tax-inline-upload-strip">
+                    <div class="tax-inline-upload-meta">
+                        <span class="tax-inline-upload-step" id="upload-step-text">正在准备导入...</span>
+                        <div class="tax-inline-upload-right">
+                            <span class="tax-inline-upload-pct" id="upload-pct-text">0%</span>
+                            <button type="button" class="tax-inline-upload-close tax-hidden" id="tax-upload-strip-close" title="关闭导入结果">✕</button>
+                        </div>
+                    </div>
+                    <progress class="tax-progress-el" id="upload-bar" max="100" value="0"></progress>
+                    <div class="tax-inline-upload-results tax-hidden" id="tax-upload-results"></div>
+                </div>
+
+                <div class="ashan-table-card picker-table-wrapper si-table-card">
+                    <div class="ashan-table-wrapper picker-main-table-scroll si-table-wrapper" id="tax-main-scroll">
+                        <table class="picker-data-table ashan-data-table tax-center-table" id="table-tax-invoices">
+                            <thead id="tax-table-head"></thead>
+                            <tbody id="tbody-tax-invoices">
+                                <tr>
+                                    <td colspan="14" class="picker-empty-box ashan-empty-cell">正在加载税局发票...</td>
+                                </tr>
+                            </tbody>
+                            <tfoot id="tax-table-foot"></tfoot>
+                        </table>
+                    </div>
                 </div>
             </div>
         `);
         this.page.main.append(this.$wrapper);
 
-        // 加载公司下拉选项
-        frappe.call({
-            method: 'frappe.client.get_list',
-            args: { doctype: 'Company', fields: ['name', 'company_name'] },
-            callback: (r) => {
-                const $c = this.$wrapper.find('#filter-company');
-                (r.message || []).forEach(comp => {
-                    $c.append(`<option value="${frappe.utils.escape_html(comp.name)}">${frappe.utils.escape_html(comp.company_name || comp.name)}</option>`);
-                });
-            }
+        if (window.AshanUI && typeof AshanUI.bindHoverTooltip === 'function') {
+            AshanUI.bindHoverTooltip(this.$wrapper, {
+                selector: '.ashan-help-badge[data-tooltip], .ashan-title-reminder-pill[data-tooltip], #btn-upload[data-tooltip]',
+                onlyWhenTruncated: false,
+            });
+        }
+        this.$wrapper.on('click', '.ashan-help-badge', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
         });
+    }
+
+    get_table_runtime() {
+        if (this._tableRuntime) return this._tableRuntime;
+        const me = this;
+        this._tableRuntime = AshanUI.createTableProfileRuntime({
+            name: 'tax_invoice_center',
+            bottomMargin: 24,
+            minHeight: 360,
+            getSelectors: () => ({
+                scrollEl: document.getElementById('tax-main-scroll'),
+                thead: '#tax-table-head',
+                tbody: '#tbody-tax-invoices',
+                tfoot: '#tax-table-foot',
+            }),
+            getRowKey: (inv) => String(inv.invoice_no || inv.name || ''),
+            getHeaderSpec: () => ({
+                key: 'tax_invoice_center_v3',
+                html: me.build_header_html(),
+            }),
+            buildRowHtml: (inv, idx) => me.build_row_html(inv, idx),
+            getEmptySpec: () => ({
+                key: 'tax_empty',
+                html: '<tr><td colspan="14" class="picker-empty-box ashan-empty-cell">暂无符合条件的税局发票</td></tr>',
+            }),
+            getFooterSpec: (rows) => me.build_footer_spec(rows),
+        });
+        return this._tableRuntime;
+    }
+
+    sync_scrollbars() {
+        const runtime = this.get_table_runtime();
+        runtime.bindWheel();
+        runtime.adjustHeight();
     }
 
     bind_events() {
         const self = this;
 
-        // KPI 卡片点击快速过滤
-        this.$wrapper.find('.tax-kpi-card').on('click', function() {
-            const status = $(this).attr('data-status');
-            const filterKind = $(this).attr('data-filter-kind');
-            const workflowOnly = $(this).attr('data-workflow-only') === '1';
-            const isActive = $(this).hasClass('active');
-            self.$wrapper.find('.tax-kpi-card').removeClass('active');
-
-            if (isActive) {
-                self.filters.business_status = '';
-                self.filters.parse_status = '';
-                self.filters.pending_mode = '';
-                self.filters.review_category = '';
-                self.filters.workflow_only = '';
-                self.$wrapper.find('#filter-status').val('');
-            } else {
-                $(this).addClass('active');
-                self.filters.pending_mode = '';
-                self.filters.review_category = '';
-                self.filters.workflow_only = '';
-                if (filterKind === 'normal_pending') {
-                    self.filters.business_status = '待录入';
-                    self.filters.parse_status = '';
-                    self.filters.pending_mode = 'normal';
-                    self.$wrapper.find('#filter-status').val('待录入');
-                } else if (filterKind === 'buyer_error') {
-                    self.filters.business_status = '';
-                    self.filters.parse_status = '需复核';
-                    self.filters.review_category = 'buyer_error';
-                    self.$wrapper.find('#filter-status').val('');
-                } else if (filterKind === 'data_review') {
-                    self.filters.business_status = '';
-                    self.filters.parse_status = '需复核';
-                    self.filters.review_category = 'data_issue';
-                    self.$wrapper.find('#filter-status').val('');
-                } else {
-                    self.filters.business_status = status;
-                    self.filters.parse_status = '';
-                    self.filters.workflow_only = workflowOnly ? '1' : '';
-                    self.$wrapper.find('#filter-status').val(status);
-                }
-            }
+        this.$wrapper.find('#tax-status-btn-group').on('click', '.picker-status-btn', function () {
+            const mode = $(this).attr('data-mode') || 'workflow_all';
+            self.filter_mode = mode;
+            self.pagination.start = 0;
+            self.sync_filter_mode_ui();
             self.load_data();
         });
 
-        // 筛选栏事件
-        this.$wrapper.find('#filter-company').on('change', function() {
-            self.filters.company = $(this).val();
-            self.load_data();
-        });
-        this.$wrapper.find('#filter-from-date').on('change', function() {
-            self.filters.from_date = $(this).val();
-            self.load_data();
-        });
-        this.$wrapper.find('#filter-to-date').on('change', function() {
-            self.filters.to_date = $(this).val();
-            self.load_data();
-        });
-        this.$wrapper.find('#filter-status').on('change', function() {
-            self.filters.business_status = $(this).val();
-            self.filters.parse_status = '';
-            self.filters.pending_mode = '';
-            self.filters.review_category = '';
-            self.filters.workflow_only = '';
-            self.$wrapper.find('.tax-kpi-card').removeClass('active');
-            if (self.filters.business_status) {
-                self.$wrapper.find(`.tax-kpi-card[data-status="${self.filters.business_status}"]`).addClass('active');
-            }
+        this.$wrapper.find('#tax-title-reminder-wrap').on('click', '.ashan-title-reminder-pill[data-filter-mode]', function () {
+            const targetMode = $(this).attr('data-filter-mode');
+            self.filter_mode = self.filter_mode === targetMode ? 'workflow_all' : targetMode;
+            self.pagination.start = 0;
+            self.sync_filter_mode_ui();
             self.load_data();
         });
 
-        // 搜索框防抖
-        let searchTimeout = null;
-        this.$wrapper.find('#filter-search').on('input', function() {
-            clearTimeout(searchTimeout);
-            const val = $(this).val();
-            searchTimeout = setTimeout(() => {
-                self.filters.search_text = val;
+        this.$wrapper.find('#filter-from-date, #filter-to-date').on('change', function () {
+            self.filters.from_date = self.$wrapper.find('#filter-from-date').val() || '';
+            self.filters.to_date = self.$wrapper.find('#filter-to-date').val() || '';
+            self.pagination.start = 0;
+            self.load_data();
+        });
+
+        let searchTimer = null;
+        this.$wrapper.find('#filter-search').on('input', function () {
+            clearTimeout(searchTimer);
+            const val = $(this).val() || '';
+            searchTimer = setTimeout(() => {
+                self.filters.search_text = val.trim();
+                self.pagination.start = 0;
                 self.load_data();
             }, 300);
         });
 
-        // 重置按钮
         this.$wrapper.find('#btn-reset').on('click', () => {
-            self.filters = {
-                business_status: '',
-                parse_status: '',
-                company: '',
-                from_date: '',
-                to_date: '',
-                search_text: '',
-                pending_mode: '',
-                review_category: '',
-                workflow_only: ''
-            };
-            self.$wrapper.find('#filter-company').val('');
+            self.filter_mode = 'workflow_all';
+            self.filters.from_date = '';
+            self.filters.to_date = '';
+            self.filters.search_text = '';
             self.$wrapper.find('#filter-from-date').val('');
             self.$wrapper.find('#filter-to-date').val('');
-            self.$wrapper.find('#filter-status').val('');
             self.$wrapper.find('#filter-search').val('');
-            self.$wrapper.find('.tax-kpi-card').removeClass('active');
+            self.pagination.start = 0;
+            self.sync_filter_mode_ui();
             self.load_data();
         });
 
-        this.$wrapper.find('#btn-refresh').on('click', () => { self.load_data(); });
-        this.$wrapper.find('#btn-upload').on('click', () => { self.open_upload_dialog(); });
-        this.$wrapper.find('#btn-settings').on('click', () => { self.open_settings_dialog(); });
-        this.$wrapper.find('#btn-import-history').on('click', () => { self.open_batch_history_dialog(); });
-
-        // 表头滚轮左右平滑滚动 (Mousewheel-to-Horizontal Scroll)
-        const $tableContainer = this.$wrapper.find('.tax-table-container');
-        this.$wrapper.find('.tax-table thead').on('wheel', function(e) {
-            const originalEvent = e.originalEvent;
-            if (originalEvent && originalEvent.deltaY !== 0) {
-                $tableContainer.scrollLeft($tableContainer.scrollLeft() + originalEvent.deltaY);
-                e.preventDefault();
+        this.$wrapper.find('#btn-refresh').on('click', () => self.load_data());
+        this.$wrapper.find('#btn-upload').on('click', () => {
+            const $inp = self.$wrapper.find('#tax-direct-upload-input');
+            $inp.val('');
+            $inp.trigger('click');
+        });
+        this.$wrapper.find('#tax-direct-upload-input').on('change', function () {
+            if (this.files && this.files.length) {
+                const picked = Array.from(this.files);
+                $(this).val('');
+                self.execute_batch_upload(picked);
             }
         });
+        this.$wrapper.on('dragover dragenter', function (e) {
+            if (e.originalEvent?.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault();
+                e.stopPropagation();
+                self.$wrapper.addClass('tax-drop-active');
+            }
+        });
+        this.$wrapper.on('dragleave dragend', function (e) {
+            if (e.target === self.$wrapper[0]) {
+                self.$wrapper.removeClass('tax-drop-active');
+            }
+        });
+        this.$wrapper.on('drop', function (e) {
+            const dt = e.originalEvent && e.originalEvent.dataTransfer;
+            self.$wrapper.removeClass('tax-drop-active');
+            if (dt && dt.files && dt.files.length) {
+                e.preventDefault();
+                e.stopPropagation();
+                self.execute_batch_upload(Array.from(dt.files));
+            }
+        });
+        this.$wrapper.find('#btn-settings').on('click', () => self.open_settings_dialog());
+        this.$wrapper.find('#btn-import-history').on('click', () => self.open_batch_history_dialog());
+        this.$wrapper.find('#tax-upload-strip-close').on('click', () => {
+            if (self._uploading) return;
+            self.$wrapper.find('#tax-inline-upload-strip')
+                .addClass('tax-hidden')
+                .removeClass('is-done-ok is-done-warn is-done-err');
+            self.$wrapper.find('#tax-upload-results').addClass('tax-hidden').empty();
+            self.$wrapper.find('#upload-bar').removeClass('tax-hidden').attr('value', 0);
+            self.$wrapper.find('#upload-pct-text').text('0%');
+            self.sync_scrollbars();
+        });
+
+        this.$wrapper.find('#tax-page-size').on('change', function () {
+            self.pagination.page_length = cint($(this).val()) || 100;
+            self.pagination.start = 0;
+            self.load_data();
+        });
+        this.$wrapper.find('#tax-prev-page').on('click', () => {
+            if (self.pagination.start <= 0) return;
+            self.pagination.start = Math.max(0, self.pagination.start - self.pagination.page_length);
+            self.load_data();
+        });
+        this.$wrapper.find('#tax-next-page').on('click', () => {
+            if (!self.pagination.has_more) return;
+            self.pagination.start += self.pagination.page_length;
+            self.load_data();
+        });
+
+        const $tbody = this.$wrapper.find('#tbody-tax-invoices');
+        $tbody.on('click', '.tax-invoice-number-copy', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            if (!invNo) return;
+            frappe.utils.copy_to_clipboard(invNo);
+            frappe.show_alert({ message: __('已复制发票号码: {0}', [invNo]), indicator: 'green' });
+        });
+
+        $tbody.on('click', '.tax-pi-drawer-link', function (e) {
+            e.stopPropagation();
+            const piName = $(this).attr('data-pi') || '';
+            if (piName) {
+                self.open_doc_in_drawer('Purchase Invoice', piName);
+            }
+        });
+
+        $tbody.on('click', '.tax-btn-detail', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            if (invNo) self.open_tax_invoice_drawer(invNo);
+        });
+
+        $tbody.on('click', '.tax-btn-quick-rematch', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            if (invNo) self.rematch_invoice(invNo);
+        });
+
+        $tbody.on('click', '.tax-btn-quick-archive', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            const inv = self._rowMap.get(invNo);
+            if (inv) self.open_delete_invalid_buyer_invoice_dialog(inv);
+        });
+
+        $tbody.on('click', '.tax-pdf-drawer-link', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            if (invNo) self.open_tax_invoice_drawer(invNo, [], { expandPdf: true });
+        });
+
+        $tbody.on('click', 'tr.tax-data-row', function (e) {
+            if ($(e.target).closest('a, button, input').length) return;
+            const invNo = $(this).attr('data-inv') || '';
+            if (invNo) self.open_tax_invoice_drawer(invNo);
+        });
+
+        const runtime = this.get_table_runtime();
+        runtime.bindResize();
+        runtime.bindCompanySync({
+            namespace: 'tax_invoice_center',
+            onContextChange: (selectedCompany) => {
+                const nextComp = selectedCompany || 'All';
+                if (self.active_company !== nextComp) {
+                    self.active_company = nextComp;
+                    self.pagination.start = 0;
+                    self.load_data();
+                }
+            },
+        });
+    }
+
+    sync_filter_mode_ui() {
+        const $group = this.$wrapper.find('#tax-status-btn-group');
+        $group.find('.picker-status-btn').removeClass('active');
+        $group.find(`.picker-status-btn[data-mode="${this.filter_mode}"]`).addClass('active');
+
+        const $pills = this.$wrapper.find('#tax-title-reminder-wrap .ashan-title-reminder-pill[data-filter-mode]');
+        $pills.removeClass('is-active');
+        if (this.filter_mode === 'buyer_error' || this.filter_mode === 'data_review') {
+            $pills.filter(`[data-filter-mode="${this.filter_mode}"]`).addClass('is-active');
+        }
     }
 
     load_data() {
         const self = this;
         frappe.call({
-            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_tax_invoices',
-            args: { filters: self.filters, start: 0, page_length: 100 },
+            method: TAX_INV_API.list,
+            args: {
+                filters: self.build_request_filters(),
+                start: self.pagination.start,
+                page_length: self.pagination.page_length,
+            },
             callback: (r) => {
-                if (r.message) {
-                    self.render_kpis(r.message.kpis || {});
-                    self.permissions = r.message.permissions || {};
-                    self.render_table(r.message.invoices || []);
-                }
-            }
-        });
-    }
+                const payload = r && r.message ? r.message : null;
+                if (!payload) return;
+                self.current_kpis = payload.kpis || {};
+                self.permissions = payload.permissions || {};
+                self.totals = payload.totals || { count: 0, amount_without_tax: 0, tax_amount: 0, payable_total: 0 };
+                const pageInfo = payload.pagination || {};
+                self.pagination.total_filtered_count = cint(pageInfo.total_filtered_count ?? self.totals.count ?? 0);
+                self.pagination.has_more = Boolean(pageInfo.has_more);
 
-    render_kpis(kpis) {
-        this.$wrapper.find('#kpi-pending-val').text(kpis.pending_count || 0);
-        this.$wrapper.find('#kpi-entered-val').text(kpis.entered_count || 0);
-        this.$wrapper.find('#kpi-offset-val').text(kpis.offset_count || 0);
-        this.$wrapper.find('#kpi-abandoned-val').text(kpis.abandoned_count || 0);
-        this.$wrapper.find('#kpi-buyer-error-val').text(kpis.buyer_error_count || 0);
-        this.$wrapper.find('#kpi-data-review-val').text(kpis.data_review_count || 0);
-    }
-
-    render_table(invoices) {
-        const self = this;
-        const $tbody = this.$wrapper.find('#tbody-tax-invoices');
-        $tbody.empty();
-
-        if (!invoices.length) {
-            $tbody.html('<tr><td colspan="13" class="tax-table-empty">暂无符合条件的税局发票记录</td></tr>');
-            return;
-        }
-
-        invoices.forEach(inv => {
-            const isExpanded = self.expanded_invoices.has(inv.invoice_no);
-            let badgeClass = 'badge-pending', badgeText = '待录入';
-            if ((inv.parse_warning || '').includes('【购买方错误】')) {
-                badgeClass = 'badge-red';
-                badgeText = '购买方错误';
-            } else if (inv.business_status === '已对冲') {
-                badgeClass = 'badge-offset';
-                badgeText = '已对冲';
-            } else if (inv.match_status === '金额不符') {
-                badgeClass = 'badge-mismatch';
-                badgeText = '金额不符';
-            } else if (inv.is_red_invoice) {
-                badgeClass = 'badge-red';
-                badgeText = '红字发票';
-            } else if (inv.match_status === '废弃冲突') {
-                badgeClass = 'badge-conflict';
-                badgeText = '废弃冲突';
-            } else if (inv.business_status === '已录入') {
-                badgeClass = 'badge-entered';
-                badgeText = '已录入';
-            } else if (inv.business_status === '已废弃') {
-                badgeClass = 'badge-abandoned';
-                badgeText = '已废弃';
-            }
-
-            let piLink = '<span class="tax-pi-unmatched">未匹配</span>';
-            if (inv.business_status === '已对冲' && inv.offset_invoice) {
-                piLink = `<span class="tax-pi-offset" title="${frappe.utils.escape_html(inv.offset_note || '')}">冲销 ${frappe.utils.escape_html(inv.offset_invoice)}</span>`;
-            } else if (inv.match_status === '金额不符' && inv.matched_purchase_invoice) {
-                const dotClass = inv.purchase_invoice_docstatus === '已提交' ? 'tax-pi-dot-submitted' : 'tax-pi-dot-draft';
-                piLink = `<a href="/desk/purchase-invoice/${encodeURIComponent(inv.matched_purchase_invoice)}" target="_blank" class="tax-pi-link tax-pi-link-mismatch" title="发票号码匹配，但采购发票金额与税局发票金额不一致，请核对！"><span class="tax-pi-status-dot ${dotClass}"></span>${frappe.utils.escape_html(inv.matched_purchase_invoice)} (金额不符)</a>`;
-            } else if (inv.matched_purchase_invoice) {
-                const dotClass = inv.purchase_invoice_docstatus === '已提交' ? 'tax-pi-dot-submitted' : 'tax-pi-dot-draft';
-                piLink = `<a href="/desk/purchase-invoice/${encodeURIComponent(inv.matched_purchase_invoice)}" target="_blank" class="tax-pi-link tax-pi-link-valid"><span class="tax-pi-status-dot ${dotClass}"></span>${frappe.utils.escape_html(inv.matched_purchase_invoice)}</a>`;
-            }
-
-            let pdfHtml = '<span class="tax-pdf-none">无</span>';
-            if (inv.pdf_removed) {
-                pdfHtml = '<span class="tax-pdf-cleaned">已清理</span>';
-            } else if (inv.invoice_pdf) {
-                pdfHtml = `<a href="${inv.invoice_pdf}" target="_blank" class="tax-pdf-view" title="查看 PDF">查看</a>`;
-            }
-
-            const $tr = $(`
-                <tr class="data-row ${isExpanded ? 'expanded' : ''}" data-inv="${inv.invoice_no}">
-                    <td class="col-status"><span class="tax-badge ${badgeClass}">${badgeText}</span></td>
-                    <td class="col-date">${inv.issue_date || '—'}</td>
-                    <td class="col-inv-no">
-                        <span class="tax-expander-icon"></span>
-                        <button class="tax-invoice-number-copy" title="点击复制发票号码">${inv.invoice_no}</button>
-                    </td>
-                    <td class="col-seller" title="${frappe.utils.escape_html(inv.seller_name || '')}">
-                        <div class="tax-seller-name">
-                            ${frappe.utils.escape_html(inv.seller_name || '—')}
-                        </div>
-                    </td>
-                    <td class="col-buyer" title="${frappe.utils.escape_html(inv.buyer_name || inv.company || '')}">
-                        <div class="tax-buyer-name">
-                            ${frappe.utils.escape_html(inv.buyer_name || '—')}
-                        </div>
-                    </td>
-                    <td class="col-type"><span class="tax-type-text">${inv.invoice_type || '电子发票'}</span></td>
-                    <td class="col-summary" title="${frappe.utils.escape_html(inv.display_summary || '')}">
-                        <div class="tax-summary-text">
-                            ${frappe.utils.escape_html(inv.display_summary || '—')}
-                        </div>
-                    </td>
-                    <td class="col-amount tax-num-cell">¥ ${format_currency(inv.amount_without_tax)}</td>
-                    <td class="col-tax tax-num-cell tax-tax-cell">¥ ${format_currency(inv.tax_amount)}</td>
-                    <td class="col-total tax-num-cell tax-total-cell">¥ ${format_currency(inv.payable_total)}</td>
-                    <td class="col-pi">${piLink}</td>
-                    <td class="col-pdf">${pdfHtml}</td>
-                    <td class="col-action cell-action">
-                        <button class="btn-action-trigger" title="更多操作">⋮</button>
-                    </td>
-                </tr>
-            `);
-
-            // 点击发票号码直接复制
-            $tr.find('.tax-invoice-number-copy').on('click', function(e) {
-                e.stopPropagation();
-                frappe.utils.copy_to_clipboard(inv.invoice_no);
-                frappe.show_alert({ message: __('已复制发票号码: ') + inv.invoice_no, indicator: 'green' });
-            });
-
-            // 行点击展开/折叠
-            $tr.on('click', function(e) {
-                if ($(e.target).closest('a, button, .dropdown').length) return;
-                self.toggle_row_expansion(inv.invoice_no, $tr);
-            });
-
-            // 操作按钮触发菜单
-            $tr.find('.btn-action-trigger').on('click', function(e) {
-                e.stopPropagation();
-                self.open_row_actions_menu($(this), inv);
-            });
-
-            $tbody.append($tr);
-
-            if (isExpanded) {
-                self.render_expansion_drawer(inv.invoice_no, $tr);
-            }
-        });
-    }
-
-    toggle_row_expansion(invoice_no, $tr) {
-        if (this.expanded_invoices.has(invoice_no)) {
-            this.expanded_invoices.delete(invoice_no);
-            $tr.removeClass('expanded');
-            $tr.next('.tax-expand-row').remove();
-        } else {
-            this.expanded_invoices.add(invoice_no);
-            $tr.addClass('expanded');
-            this.render_expansion_drawer(invoice_no, $tr);
-        }
-    }
-
-    render_expansion_drawer(invoice_no, $tr) {
-        const self = this;
-        const $expandTr = $(`<tr class="tax-expand-row"><td colspan="13"><div class="drawer-loading">正在加载发票明细与对账校验...</div></td></tr>`);
-        $tr.after($expandTr);
-
-        frappe.call({
-            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_tax_invoice_detail',
-            args: { invoice_no: invoice_no },
-            callback: (r) => {
-                if (!r.message) return;
-                const d = r.message;
-                let itemsHtml = '';
-                (d.items || []).forEach((it, idx) => {
-                    const isVv = it.line_type === '车船税';
-                    const isToll = (it.line_type === '通行费');
-                    const rowClass = isVv ? 'row-vv-tax' : (isToll ? 'row-toll' : '');
-
-                    let tollExtra = '';
-                    if (isToll && it.plate_number) {
-                        tollExtra = `<span class="drawer-toll-extra">车牌: ${it.plate_number} ${it.vehicle_type || ''}</span>`;
-                    }
-
-                    itemsHtml += `
-                        <tr class="${rowClass}">
-                            <td class="col-idx">${idx + 1}</td>
-                            <td class="col-line-type"><span class="tax-badge ${isVv ? 'badge-pending' : 'badge-abandoned'}">${it.line_type || '普通'}</span></td>
-                            <td><strong>${frappe.utils.escape_html(it.item_name || '')}</strong>${tollExtra}</td>
-                            <td class="col-spec">${frappe.utils.escape_html(it.spec_model || '—')}</td>
-                            <td class="col-unit">${frappe.utils.escape_html(it.unit || '—')}</td>
-                            <td class="col-qty tax-num-cell">${it.quantity != null ? it.quantity : '—'}</td>
-                            <td class="col-price tax-num-cell">${it.unit_price != null ? '¥ ' + format_currency(it.unit_price) : '—'}</td>
-                            <td class="col-amt tax-num-cell">¥ ${format_currency(it.amount)}</td>
-                            <td class="col-rate">${it.tax_rate_text || '—'}</td>
-                            <td class="col-tax-amt tax-num-cell">¥ ${format_currency(it.tax_amount)}</td>
-                            <td class="col-line-tot tax-num-cell">¥ ${format_currency(it.line_total)}</td>
-                        </tr>
-                    `;
+                self.rows = Array.isArray(payload.invoices) ? payload.invoices : [];
+                self._rowMap.clear();
+                self.rows.forEach((inv) => {
+                    self._rowMap.set(String(inv.invoice_no || inv.name || ''), inv);
                 });
 
-                $expandTr.find('td').html(`
-                    <div class="expand-drawer-wrap">
-                        <div class="expand-drawer-grid">
-                            <!-- 购销方与解析溯源 -->
-                            <div class="expand-card">
-                                <div class="expand-card-title">交易双方与解析信息</div>
-                                <div class="info-pair-grid">
-                                    <span class="k">销售方名称:</span><span class="v"><strong>${frappe.utils.escape_html(d.seller_name || '—')}</strong></span>
-                                    <span class="k">销售方税号:</span><span class="v info-mono">${d.seller_tax_id || '—'}</span>
-                                    <span class="k">购买方名称:</span><span class="v">${frappe.utils.escape_html(d.buyer_name || '—')}</span>
-                                    <span class="k">购买方税号:</span><span class="v info-mono">${d.buyer_tax_id || '—'}</span>
-                                    <span class="k">开票人:</span><span class="v">${d.drawer || '—'}</span>
-                                    <span class="k">解析来源:</span><span class="v"><span class="tax-badge ${d.parser_source === 'XML' ? 'badge-entered' : 'badge-pending'}">${d.parser_source || 'PDF'} 结构化提取</span> (置信度: ${d.parse_confidence || '高'})</span>
-                                    ${d.parse_warning ? `<span class="k info-warning">解析警告:</span><span class="v info-warning">${frappe.utils.escape_html(d.parse_warning)}</span>` : ''}
-                                    ${d.remark ? `<span class="k">发票备注:</span><span class="v info-remark-box">${frappe.utils.escape_html(d.remark)}</span>` : ''}
-                                </div>
-                            </div>
-
-                            <!-- 金额自校验与应付构成 -->
-                            <div class="expand-card">
-                                <div class="expand-card-title">金额自校验与税务构成</div>
-                                <div class="info-pair-grid">
-                                    <span class="k">票面不含税:</span><span class="v tax-num-cell">¥ ${format_currency(d.amount_without_tax)}</span>
-                                    <span class="k">票面增值税:</span><span class="v tax-num-cell info-tax-amount">+ ¥ ${format_currency(d.tax_amount)}</span>
-                                    <span class="k">票面价税合计:</span><span class="v tax-num-cell"><strong>= ¥ ${format_currency(d.invoice_grand_total)}</strong></span>
-                                    ${flt(d.remark_total) > 0 ? `<span class="k">备注明确合计:</span><span class="v tax-num-cell info-remark-total">¥ ${format_currency(d.remark_total)}</span>` : ''}
-                                    <span class="k info-payable-label">实际应付合计:</span><span class="v tax-num-cell info-payable-value">¥ ${format_currency(d.payable_total)}</span>
-                                    <span class="k">ERP 录入状态:</span><span class="v">${d.matched_purchase_invoice ? `<span class="tax-badge badge-entered">已录入 (${d.matched_purchase_invoice})</span>` : `<span class="tax-badge badge-pending">待录入</span>`}</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- 明细表格 -->
-                        <div class="drawer-items-title">发票项目逐行明细 (${(d.items || []).length} 项)</div>
-                        <table class="drawer-items-table">
-                            <thead>
-                                <tr>
-                                    <th class="col-idx">#</th>
-                                    <th class="col-line-type">类型</th>
-                                    <th>项目名称</th>
-                                    <th class="col-spec">规格型号</th>
-                                    <th class="col-unit">单位</th>
-                                    <th class="col-qty">数量</th>
-                                    <th class="col-price">单价</th>
-                                    <th class="col-amt">不含税金额</th>
-                                    <th class="col-rate">税率</th>
-                                    <th class="col-tax-amt">税额</th>
-                                    <th class="col-line-tot">本行合计</th>
-                                </tr>
-                            </thead>
-                            <tbody>${itemsHtml || '<tr><td colspan="11" class="tax-table-empty">暂无明细</td></tr>'}</tbody>
-                        </table>
-                    </div>
-                `);
-            }
+                self.render_status_and_reminders();
+                self.render_summary_and_pagination();
+                self.get_table_runtime().render(self.rows);
+            },
         });
     }
 
-    open_row_actions_menu($btn, inv) {
-        const self = this;
-        const menu = [
-            {
-                label: '查看发票详情',
-                action: () => { frappe.set_route('Form', 'Tax Invoice', inv.invoice_no); }
-            },
-            {
-                label: '复制发票信息 (发票号/销方/金额)',
-                action: () => {
-                    const text = `发票号码: ${inv.invoice_no}
-开票日期: ${inv.issue_date || '—'}
-销售方: ${inv.seller_name || '—'}
-应付合计: ¥ ${format_currency(inv.payable_total)}`;
-                    frappe.utils.copy_to_clipboard(text);
-                    frappe.show_alert({ message: __('已复制发票核心信息到剪贴板'), indicator: 'green' });
-                }
-            },
-            {
-                label: '重新匹配采购发票',
-                action: () => {
-                    frappe.call({
-                        method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.rematch_tax_invoice',
-                        args: { invoice_no: inv.invoice_no },
-                        callback: (r) => {
-                            frappe.show_alert({ message: __('匹配已更新'), indicator: 'blue' });
-                            self.load_data();
-                        }
-                    });
-                }
-            }
-        ];
+    render_status_and_reminders() {
+        const k = this.current_kpis || {};
+        this.$wrapper.find('#tax-count-all').text(k.workflow_total_count || 0);
+        this.$wrapper.find('#tax-count-pending').text(k.pending_count || 0);
+        this.$wrapper.find('#tax-count-entered').text(k.entered_count || 0);
+        this.$wrapper.find('#tax-count-offset').text(k.offset_count || 0);
+        this.$wrapper.find('#tax-count-abandoned').text(k.abandoned_count || 0);
 
+        const buyerErr = cint(k.buyer_error_count || 0);
+        const dataRev = cint(k.data_review_count || 0);
+        const parts = [];
+
+        if (buyerErr > 0) {
+            const activeCls = this.filter_mode === 'buyer_error' ? ' is-active' : '';
+            parts.push(`
+                <button type="button" class="ashan-title-reminder-pill is-amber${activeCls}" data-filter-mode="buyer_error" data-tooltip-force="1" data-tooltip="购买方不是当前账套主体；点击查看后可核对并归档。">
+                    购买方异常 ${buyerErr} 张
+                </button>
+            `);
+        }
+        if (dataRev > 0) {
+            const activeCls = this.filter_mode === 'data_review' ? ' is-active' : '';
+            parts.push(`
+                <button type="button" class="ashan-title-reminder-pill is-amber${activeCls}" data-filter-mode="data_review" data-tooltip-force="1" data-tooltip="原件解析或行项目金额存在告警，点击筛选后可在抽屉逐行核对。">
+                    待复核 ${dataRev} 张
+                </button>
+            `);
+        }
+        if (!parts.length) {
+            parts.push('<span class="ashan-title-reminder-pill is-done">票据校验正常</span>');
+        }
+        this.$wrapper.find('#tax-title-reminder-wrap').html(parts.join(''));
+        this.sync_filter_mode_ui();
+    }
+
+    render_summary_and_pagination() {
+        const total = this.pagination.total_filtered_count || this.rows.length;
+        this.$wrapper.find('#tax-loaded-count').text(this.rows.length);
+        this.$wrapper.find('#tax-total-count').text(total);
+        this.$wrapper.find('#tax-sum-amt').text(taxFmtMoney(this.totals.amount_without_tax));
+        this.$wrapper.find('#tax-sum-tax').text(taxFmtMoney(this.totals.tax_amount));
+        this.$wrapper.find('#tax-sum-payable').text(taxFmtMoney(this.totals.payable_total));
+
+        const size = this.pagination.page_length || 100;
+        const totalPages = Math.max(1, Math.ceil(total / size));
+        const currPage = Math.min(totalPages, Math.floor(this.pagination.start / size) + 1);
+        this.$wrapper.find('#tax-page-indicator').text(`${currPage} / ${totalPages}`);
+        this.$wrapper.find('#tax-prev-page').prop('disabled', this.pagination.start <= 0);
+        this.$wrapper.find('#tax-next-page').prop('disabled', !this.pagination.has_more);
+    }
+
+    build_header_html() {
+        return `
+            <tr>
+                <th class="picker-col-sticky-1 col-w-seq">#</th>
+                <th class="picker-col-company-sticky col-w-invoice-no col-tax-invno">发票号码</th>
+                <th class="col-w-status col-tax-status">状态</th>
+                <th class="col-w-date col-tax-date">开票日期</th>
+                <th class="col-w-supplier col-tax-seller">销售方</th>
+                <th class="col-w-company-short col-tax-buyer">购买方</th>
+                <th class="col-w-tax-inv-type col-tax-type">发票类型</th>
+                <th class="col-w-fluid col-tax-summary">明细</th>
+                <th class="col-w-money col-tax-amt ashan-th-right">不含税金额</th>
+                <th class="col-w-tax-amount col-tax-tax ashan-th-right">税额</th>
+                <th class="col-w-amount col-tax-total ashan-th-right">应付合计</th>
+                <th class="col-w-linked-doc col-tax-pi">采购发票</th>
+                <th class="col-w-pdf-link col-tax-pdf">PDF</th>
+                <th class="col-w-action col-tax-action">操作</th>
+            </tr>
+        `;
+    }
+
+    resolve_status_meta(inv) {
+        if ((inv.parse_warning || '').includes('【购买方错误】')) {
+            return { cls: 'ashan-status-red', text: '购买方异常' };
+        }
         if (inv.business_status === '已对冲') {
-            menu.push({
-                label: '解除红冲对冲关联（恢复待录入）',
-                action: () => {
-                    frappe.confirm(__('确定解除此发票的红冲对冲关联？解除后双方发票将恢复为【待录入】。'), () => {
+            return { cls: 'ashan-status-purple', text: '已对冲' };
+        }
+        if (inv.match_status === '金额不符') {
+            return { cls: 'ashan-status-amber', text: '金额不符' };
+        }
+        if (inv.match_status === '废弃冲突') {
+            return { cls: 'ashan-status-red', text: '废弃冲突' };
+        }
+        if (inv.is_red_invoice) {
+            return { cls: 'ashan-status-red', text: '红字发票' };
+        }
+        if (inv.business_status === '已录入') {
+            return { cls: 'ashan-status-green', text: '已录入' };
+        }
+        if (inv.business_status === '已废弃') {
+            return { cls: 'ashan-status-slate', text: '已废弃' };
+        }
+        if (inv.parse_status === '需复核') {
+            return { cls: 'ashan-status-amber', text: '待复核' };
+        }
+        return { cls: 'ashan-status-amber', text: '待录入' };
+    }
+
+    format_short_invoice_type(rawType) {
+        const s = String(rawType || '').trim();
+        if (!s) return '电子发票';
+        if (s.includes('数电') && s.includes('专')) return '数电专票';
+        if (s.includes('数电') && s.includes('普')) return '数电普票';
+        if (s.includes('增值税专用')) return '增值税专票';
+        if (s.includes('增值税普通')) return '增值税普票';
+        if (s.includes('电子专用') || (s.includes('电子') && s.includes('专'))) return '电子专票';
+        if (s.includes('电子普通') || (s.includes('电子') && s.includes('普'))) return '电子普票';
+        return s;
+    }
+
+    build_row_html(inv, idx) {
+        const esc = frappe.utils.escape_html;
+        const seq = this.pagination.start + idx + 1;
+        const invNo = String(inv.invoice_no || inv.name || '');
+        const statusMeta = this.resolve_status_meta(inv);
+
+        let buyerHtml = `<span class="tax-muted-text">-</span>`;
+        if (inv.company && window.AshanUI && typeof AshanUI.formatCompanyShort === 'function') {
+            buyerHtml = AshanUI.formatCompanyShort(inv.company).html;
+        } else if (inv.buyer_name) {
+            buyerHtml = `<span class="tax-buyer-fallback" data-tooltip="${esc(inv.buyer_name)}">${esc(inv.buyer_name)}</span>`;
+        }
+
+        let piHtml = '<span class="tax-muted-text">未匹配</span>';
+        if (inv.business_status === '已对冲' && inv.offset_invoice) {
+            piHtml = `<span class="tax-offset-tag" data-tooltip-force="1" data-tooltip="${esc(inv.offset_note || '')}">对冲 ${esc(inv.offset_invoice)}</span>`;
+        } else if (inv.matched_purchase_invoice) {
+            const dotCls = inv.purchase_invoice_docstatus === '已提交' ? 'is-submitted' : 'is-draft';
+            const mismatch = inv.match_status === '金额不符' ? ' is-mismatch' : '';
+            const label = inv.match_status === '金额不符'
+                ? `${inv.matched_purchase_invoice} (不符)`
+                : inv.matched_purchase_invoice;
+            piHtml = `
+                <button type="button" class="tax-pi-drawer-link${mismatch}" data-pi="${esc(inv.matched_purchase_invoice)}" data-tooltip-force="1" data-tooltip="在抽屉查看采购发票明细">
+                    <span class="tax-pi-dot ${dotCls}"></span><span class="tax-pi-label">${esc(label)}</span>
+                </button>
+            `;
+        }
+
+        let pdfHtml = '<span class="tax-muted-text">无</span>';
+        if (inv.pdf_removed) {
+            pdfHtml = '<span class="tax-muted-text">已清理</span>';
+        } else if (inv.invoice_pdf) {
+            pdfHtml = `<button type="button" class="btn btn-xs btn-default tax-pdf-drawer-link" data-inv="${esc(invNo)}">查看</button>`;
+        }
+
+        const quickBtns = [`<button type="button" class="btn btn-xs btn-default tax-btn-detail" data-inv="${esc(invNo)}">详情</button>`];
+        if (this.can_delete_invalid_buyer_invoice(inv)) {
+            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-danger-outline tax-btn-quick-archive" data-inv="${esc(invNo)}">归档</button>`);
+        } else if (inv.business_status === '待录入' && !inv.matched_purchase_invoice) {
+            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-quick-rematch" data-inv="${esc(invNo)}">重配</button>`);
+        }
+
+        return `
+            <tr class="tax-data-row" data-inv="${esc(invNo)}">
+                <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">${seq}</td>
+                <td class="picker-col-company-sticky col-w-invoice-no col-tax-invno">
+                    <button type="button" class="tax-invoice-number-copy" data-inv="${esc(invNo)}" data-tooltip-force="1" data-tooltip="点击复制发票号码">${esc(invNo)}</button>
+                </td>
+                <td class="col-w-status col-tax-status ashan-cell-center"><span class="ashan-status-badge ${statusMeta.cls}">${esc(statusMeta.text)}</span></td>
+                <td class="col-w-date col-tax-date ashan-cell-center">${esc(inv.issue_date || '-')}</td>
+                <td class="col-w-supplier col-tax-seller"><div class="ashan-compact-cell-primary">${esc(inv.seller_name || '-')}</div></td>
+                <td class="col-w-company-short col-tax-buyer ashan-cell-center">${buyerHtml}</td>
+                <td class="col-w-tax-inv-type col-tax-type"><div class="ashan-compact-cell-primary">${esc(this.format_short_invoice_type(inv.invoice_type))}</div></td>
+                <td class="col-w-fluid col-tax-summary"><div class="ashan-compact-cell-primary">${esc(inv.display_summary || '-')}</div></td>
+                <td class="col-w-money col-tax-amt ashan-money-cell">${taxFmtMoney(inv.amount_without_tax)}</td>
+                <td class="col-w-tax-amount col-tax-tax ashan-money-cell">${taxFmtMoney(inv.tax_amount)}</td>
+                <td class="col-w-amount col-tax-total ashan-money-cell ashan-fw-700">${taxFmtMoney(inv.payable_total)}</td>
+                <td class="col-w-linked-doc col-tax-pi">${piHtml}</td>
+                <td class="col-w-pdf-link col-tax-pdf ashan-cell-center">${pdfHtml}</td>
+                <td class="col-w-action col-tax-action ashan-cell-center"><div class="tax-row-action-wrap">${quickBtns.join('')}</div></td>
+            </tr>
+        `;
+    }
+
+    build_footer_spec(rows) {
+        if (!rows || !rows.length) {
+            return { key: 'empty', html: '' };
+        }
+        const totalCount = this.pagination.total_filtered_count || rows.length;
+        const t = this.totals || {};
+        const key = `${totalCount}|${t.amount_without_tax}|${t.tax_amount}|${t.payable_total}`;
+        return {
+            key,
+            html: `
+                <tr>
+                    <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">—</td>
+                    <td class="picker-col-company-sticky col-w-invoice-no col-tax-invno ashan-fw-700">合计 · 共 ${totalCount} 张</td>
+                    <td colspan="6"></td>
+                    <td class="col-tax-amt ashan-money-cell">${taxFmtMoney(t.amount_without_tax)}</td>
+                    <td class="col-tax-tax ashan-money-cell">${taxFmtMoney(t.tax_amount)}</td>
+                    <td class="col-tax-total ashan-money-cell ashan-fw-700">${taxFmtMoney(t.payable_total)}</td>
+                    <td colspan="3"></td>
+                </tr>
+            `,
+        };
+    }
+
+    open_doc_in_drawer(doctype, name, navStack = []) {
+        if (!doctype || !name) return;
+        if (doctype === 'Tax Invoice') {
+            return this.open_tax_invoice_drawer(name, navStack);
+        }
+        return AshanUI.openDocumentWorkspaceDrawer({
+            doctype,
+            name,
+            navStack,
+            onAfterMutate: () => this.load_data(),
+            onNavigate: (nextDt, nextName, nextStack) => this.open_doc_in_drawer(nextDt, nextName, nextStack),
+        });
+    }
+
+    open_tax_invoice_drawer(invoiceNo, navStack = [], opts = {}) {
+        const self = this;
+        const ws = AshanUI.workspaceDrawer;
+        const esc = frappe.utils.escape_html;
+        const drawerOpts = {
+            title: `税局发票: ${invoiceNo}`,
+            badgesHtml: '',
+            subtitle: '正在读取税局原件与明细...',
+            headerActionsHtml: '',
+            loading: true,
+            loadingHint: `正在加载发票 ${invoiceNo} 明细与匹配信息...`,
+            static: false,
+            hideFooter: true,
+            size: 'xl',
+            bumpSeq: true,
+        };
+        const res = ws.isOpen() ? ws.update(drawerOpts) : ws.open(drawerOpts);
+        const reqSeq = res.seq;
+
+        frappe.call({
+            method: TAX_INV_API.detail,
+            args: { invoice_no: invoiceNo },
+            callback: (r) => {
+                if (!ws.isCurrentSeq(reqSeq) || !r || !r.message) return;
+                const d = r.message;
+                const statusMeta = self.resolve_status_meta(d);
+                const headerActions = [];
+
+                if (d.matched_purchase_invoice) {
+                    headerActions.push(`<button type="button" class="btn btn-xs btn-primary tax-drawer-open-pi" data-pi="${esc(d.matched_purchase_invoice)}">查看采购发票</button>`);
+                }
+                headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-rematch">重新匹配</button>');
+                if (d.invoice_pdf) {
+                    headerActions.push(`<a href="${esc(d.invoice_pdf)}" target="_blank" rel="noopener" class="btn btn-xs btn-default">新窗口打开PDF</a>`);
+                }
+                if (d.business_status === '已对冲') {
+                    headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-unlink-offset">解除对冲</button>');
+                } else if (d.is_red_invoice || flt(d.payable_total) < 0) {
+                    headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-red-reconcile">红冲对冲</button>');
+                }
+                if (d.business_status === '已废弃') {
+                    headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-restore">恢复待录入</button>');
+                } else if (d.business_status !== '已对冲') {
+                    headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-abandon">标记废弃</button>');
+                }
+                if (self.can_delete_invalid_buyer_invoice(d)) {
+                    headerActions.push('<button type="button" class="btn btn-xs btn-default tax-btn-danger-outline tax-drawer-archive-invalid">归档异常票</button>');
+                }
+                headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-copy">复制摘要</button>');
+
+                let navBannerHtml = '';
+                if (Array.isArray(navStack) && navStack.length) {
+                    const crumbsHtml = navStack.map((item, idx) => `
+                        ${idx > 0 ? '<span class="ashan-nav-breadcrumb-sep">❯</span>' : ''}
+                        <span class="ashan-nav-breadcrumb-item ${idx === 0 ? 'is-root' : ''} tax-nav-crumb-jump" data-idx="${idx}">
+                            ${idx === 0 ? '起点: ' : ''}${esc(item.label || item.doctype)} ${esc(item.name)}
+                        </span>
+                    `).join('') + `
+                        <span class="ashan-nav-breadcrumb-sep">❯</span>
+                        <span class="ashan-nav-breadcrumb-current">当前: 税局发票 ${esc(d.invoice_no)}</span>
+                    `;
+                    const prev = navStack[navStack.length - 1];
+                    navBannerHtml = `
+                        <div class="ashan-doc-nav-banner">
+                            <div class="ashan-nav-breadcrumb">
+                                <span class="ashan-nav-breadcrumb-prefix">足迹:</span>
+                                ${crumbsHtml}
+                            </div>
+                            <button type="button" class="ashan-nav-back-btn tax-drawer-back" data-prev-dt="${esc(prev.doctype)}" data-prev-name="${esc(prev.name)}">
+                                ↩ 返回上一单 (${esc(prev.label || prev.doctype)} ${esc(prev.name)})
+                            </button>
+                        </div>
+                    `;
+                }
+
+                const bodyHtml = `
+                    <div class="picker-doc-modal-container">
+                        ${navBannerHtml}
+                        ${AshanUI.buildTaxInvoiceDetailBodyHtml(d, {
+                            formatMoney: taxFmtMoney,
+                            expandPdf: Boolean(opts.expandPdf),
+                        })}
+                    </div>
+                `;
+
+                const updated = ws.update({
+                    title: `税局发票: ${d.invoice_no}`,
+                    badgesHtml: `<span class="ashan-status-badge ${statusMeta.cls}">${esc(statusMeta.text)}</span>`,
+                    subtitle: `${d.seller_name || '-'} · ${d.issue_date || '-'} · ${taxFmtMoney(d.payable_total)}`,
+                    headerActionsHtml: headerActions.join(''),
+                    bodyHtml,
+                    hideFooter: true,
+                    size: 'xl',
+                });
+
+                const $drawer = updated.$drawer;
+                if (window.AshanUI && typeof AshanUI.bindHoverTooltip === 'function') {
+                    AshanUI.bindHoverTooltip($drawer);
+                }
+                AshanUI.bindFlowTraceEvents($drawer);
+                AshanUI.bindTaxInvoicePdfToggle($drawer);
+
+                if (opts.expandPdf) {
+                    const $pdfBox = $drawer.find('#tax-drawer-pdf-box');
+                    if ($pdfBox.length && $pdfBox[0].scrollIntoView) {
+                        $pdfBox[0].scrollIntoView({ behavior: 'auto', block: 'start' });
+                    }
+                }
+
+                $drawer.on('click.wsContent', '.tax-drawer-back', function () {
+                    const prevDt = $(this).attr('data-prev-dt');
+                    const prevNm = $(this).attr('data-prev-name');
+                    self.open_doc_in_drawer(prevDt, prevNm, navStack.slice(0, -1));
+                });
+
+                $drawer.on('click.wsContent', '.tax-nav-crumb-jump', function () {
+                    const targetIdx = parseInt($(this).attr('data-idx'), 10);
+                    if (isNaN(targetIdx) || targetIdx < 0 || targetIdx >= navStack.length) return;
+                    const target = navStack[targetIdx];
+                    self.open_doc_in_drawer(target.doctype, target.name, navStack.slice(0, targetIdx));
+                });
+
+                $drawer.on('click.wsContent', '.picker-doc-modal-link', function () {
+                    const dt = $(this).attr('data-doctype');
+                    const nm = $(this).attr('data-name');
+                    if (!dt || !nm) return;
+                    const existingIdx = navStack.findIndex((it) => it.doctype === dt && it.name === nm);
+                    const nextStack = existingIdx !== -1
+                        ? navStack.slice(0, existingIdx)
+                        : navStack.concat([{ doctype: 'Tax Invoice', name: d.invoice_no, label: '税局发票' }]);
+                    self.open_doc_in_drawer(dt, nm, nextStack);
+                });
+
+                $drawer.on('click.wsContent', '.tax-drawer-open-pi', function () {
+                    const piName = $(this).attr('data-pi');
+                    const nextStack = navStack.concat([{ doctype: 'Tax Invoice', name: d.invoice_no, label: '税局发票' }]);
+                    self.open_doc_in_drawer('Purchase Invoice', piName, nextStack);
+                });
+
+                $drawer.on('click.wsContent', '.tax-drawer-copy', () => {
+                    const summary = `发票号码: ${d.invoice_no}\n开票日期: ${d.issue_date || '-'}\n销售方: ${d.seller_name || '-'}\n应付合计: ${taxFmtMoney(d.payable_total)}`;
+                    frappe.utils.copy_to_clipboard(summary);
+                    frappe.show_alert({ message: __('已复制发票核心信息'), indicator: 'green' });
+                });
+
+                $drawer.on('click.wsContent', '.tax-drawer-rematch', () => {
+                    self.rematch_invoice(d.invoice_no, () => self.open_tax_invoice_drawer(d.invoice_no, navStack));
+                });
+
+                $drawer.on('click.wsContent', '.tax-drawer-unlink-offset', () => {
+                    frappe.confirm(__('确定解除红冲对冲关联？解除后双方将恢复为待录入。'), () => {
                         frappe.call({
-                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.unlink_tax_invoice_offset',
-                            args: { invoice_no: inv.invoice_no },
-                            callback: (r) => {
+                            method: TAX_INV_API.unlink_offset,
+                            args: { invoice_no: d.invoice_no },
+                            callback: () => {
                                 frappe.show_alert({ message: __('已解除对冲关联'), indicator: 'blue' });
                                 self.load_data();
-                            }
+                                self.open_tax_invoice_drawer(d.invoice_no, navStack);
+                            },
                         });
                     });
-                }
-            });
-        } else if (inv.is_red_invoice || flt(inv.payable_total) < 0) {
-            menu.push({
-                label: '检测并执行红冲自动对冲',
-                action: () => {
+                });
+
+                $drawer.on('click.wsContent', '.tax-drawer-red-reconcile', () => {
                     frappe.call({
-                        method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.trigger_red_invoice_reconciliation',
-                        callback: (r) => {
+                        method: TAX_INV_API.reconcile_red,
+                        callback: () => {
                             frappe.show_alert({ message: __('红冲对冲检测完成'), indicator: 'green' });
                             self.load_data();
-                        }
+                            self.open_tax_invoice_drawer(d.invoice_no, navStack);
+                        },
                     });
-                }
-            });
-        }
+                });
 
-        if (inv.business_status !== '已废弃' && inv.business_status !== '已对冲') {
-            menu.push({
-                label: '标记已废弃（无需录入）',
-                action: () => { self.open_abandon_dialog(inv.invoice_no); }
-            });
-        } else if (inv.business_status === '已废弃') {
-            menu.push({
-                label: '恢复为待录入',
-                action: () => {
-                    frappe.confirm(__('确定将此发票恢复为待录入？系统将自动重新检测采购发票匹配状态。'), () => {
+                $drawer.on('click.wsContent', '.tax-drawer-restore', () => {
+                    frappe.confirm(__('确定将此发票恢复为待录入并重新匹配采购发票？'), () => {
                         frappe.call({
-                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.restore_tax_invoice',
-                            args: { invoice_no: inv.invoice_no },
-                            callback: (r) => {
+                            method: TAX_INV_API.restore,
+                            args: { invoice_no: d.invoice_no },
+                            callback: () => {
                                 frappe.show_alert({ message: __('已恢复为待录入'), indicator: 'green' });
                                 self.load_data();
-                            }
+                                self.open_tax_invoice_drawer(d.invoice_no, navStack);
+                            },
                         });
                     });
-                }
-            });
-        }
+                });
 
-        if (self.can_delete_invalid_buyer_invoice(inv)) {
-            menu.push({
-                label: '归档购买方错误发票',
-                action: () => { self.open_delete_invalid_buyer_invoice_dialog(inv); }
-            });
-        }
+                $drawer.on('click.wsContent', '.tax-drawer-abandon', () => {
+                    self.open_abandon_dialog(d.invoice_no, () => self.open_tax_invoice_drawer(d.invoice_no, navStack));
+                });
 
-        const d = new frappe.ui.Dialog({
-            title: __('发票操作: ') + inv.invoice_no,
-            static: true
+                $drawer.on('click.wsContent', '.tax-drawer-archive-invalid', () => {
+                    self.open_delete_invalid_buyer_invoice_dialog(d, () => ws.close());
+                });
+            },
         });
-        let html = '<div class="list-group">';
-        menu.forEach(m => {
-            html += `<a href="#" class="list-group-item list-group-item-action tax-action-item">${m.label}</a>`;
+    }
+
+    rematch_invoice(invoiceNo, onDone) {
+        const self = this;
+        frappe.call({
+            method: TAX_INV_API.rematch,
+            args: { invoice_no: invoiceNo },
+            callback: () => {
+                frappe.show_alert({ message: __('匹配状态已刷新'), indicator: 'blue' });
+                self.load_data();
+                if (typeof onDone === 'function') onDone();
+            },
         });
-        html += '</div>';
-        d.$wrapper.find('.modal-body').html(html);
-        d.$wrapper.find('.tax-action-item').each((idx, el) => {
-            $(el).on('click', (e) => {
-                e.preventDefault();
-                d.hide();
-                menu[idx].action();
-            });
-        });
-        d.show();
     }
 
     can_delete_invalid_buyer_invoice(inv) {
@@ -668,7 +966,7 @@ class TaxInvoiceCenter {
         );
     }
 
-    open_delete_invalid_buyer_invoice_dialog(inv) {
+    open_delete_invalid_buyer_invoice_dialog(inv, onDone) {
         const self = this;
         frappe.prompt([
             {
@@ -676,51 +974,44 @@ class TaxInvoiceCenter {
                 fieldname: 'confirmed_invoice_no',
                 fieldtype: 'Data',
                 reqd: 1,
-                description: __('请完整输入 ') + inv.invoice_no
+                description: __('请输入 ') + inv.invoice_no,
             },
             {
-                label: __('删除原因'),
+                label: __('归档原因'),
                 fieldname: 'deletion_reason',
                 fieldtype: 'Small Text',
                 reqd: 1,
-                default: __('购买方不属于本公司，删除错误导入记录')
-            }
+                default: __('购买方不属于当前主体，归档错误导入记录'),
+            },
         ], (values) => {
             if ((values.confirmed_invoice_no || '').trim() !== inv.invoice_no) {
-                frappe.msgprint({
-                    title: __('未删除'),
-                    indicator: 'red',
-                    message: __('确认发票号码不一致。')
-                });
+                frappe.msgprint({ title: __('未归档'), indicator: 'red', message: __('确认发票号码不一致。') });
                 return;
             }
             frappe.confirm(
-                __('将归档此购买方错误发票并保留原始附件；如存在红冲对冲关联，系统会先解除关联。原因和操作人会写入审计记录。确认继续？'),
+                __('将归档此购买方异常发票并保留原件审计日志。确认继续？'),
                 () => {
                     frappe.call({
-                        method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.delete_invalid_buyer_tax_invoice',
+                        method: TAX_INV_API.delete_invalid_buyer,
                         args: {
                             invoice_no: inv.invoice_no,
                             confirmed_invoice_no: values.confirmed_invoice_no,
-                            deletion_reason: values.deletion_reason
+                            deletion_reason: values.deletion_reason,
                         },
                         callback: (r) => {
                             if (r.message && r.message.ok) {
-                                frappe.show_alert({
-                                    message: __('购买方错误发票已归档，原始附件已保留'),
-                                    indicator: 'green'
-                                });
-                                self.expanded_invoices.delete(inv.invoice_no);
+                                frappe.show_alert({ message: __('购买方异常发票已归档'), indicator: 'green' });
                                 self.load_data();
+                                if (typeof onDone === 'function') onDone();
                             }
-                        }
+                        },
                     });
                 }
             );
-        }, __('归档购买方错误发票'), __('确认归档'));
+        }, __('归档购买方异常发票'), __('确认归档'));
     }
 
-    open_abandon_dialog(invoice_no) {
+    open_abandon_dialog(invoiceNo, onDone) {
         const self = this;
         frappe.prompt([
             {
@@ -729,135 +1020,55 @@ class TaxInvoiceCenter {
                 fieldtype: 'Select',
                 options: '开错发票\n不属于本公司\n重复发票\n已红冲/无需录入\n其他',
                 reqd: 1,
-                default: '开错发票'
+                default: '开错发票',
             },
             {
-                label: __('废弃补充说明'),
+                label: __('补充说明'),
                 fieldname: 'note',
-                fieldtype: 'Small Text'
-            }
+                fieldtype: 'Small Text',
+            },
         ], (values) => {
             frappe.call({
-                method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.abandon_tax_invoice',
-                args: { invoice_no: invoice_no, reason: values.reason, note: values.note },
+                method: TAX_INV_API.abandon,
+                args: { invoice_no: invoiceNo, reason: values.reason, note: values.note },
                 callback: (r) => {
                     if (r.message && r.message.ok) {
-                        frappe.show_alert({ message: __('发票已标记为废弃'), indicator: 'orange' });
+                        frappe.show_alert({ message: __('发票已标记废弃'), indicator: 'orange' });
                         self.load_data();
+                        if (typeof onDone === 'function') onDone();
                     }
-                }
+                },
             });
-        }, __('标记发票已废弃 (无需录入)'), __('确认废弃'));
+        }, __('标记发票已废弃'), __('确认废弃'));
     }
 
-    open_upload_dialog() {
+    async execute_batch_upload(files) {
+        const fileList = Array.from(files || []).filter((f) => /\.(pdf|zip|xml|ofd)$/i.test(f.name || ''));
+        if (!fileList.length) {
+            frappe.show_alert({ message: __('请选择 PDF、ZIP、XML 或 OFD 格式发票文件'), indicator: 'orange' });
+            return;
+        }
+        if (this._uploading) return;
+        this._uploading = true;
+
         const self = this;
-        let selectedFiles = [];
+        const $btnUpload = this.$wrapper.find('#btn-upload');
+        const $strip = this.$wrapper.find('#tax-inline-upload-strip');
+        const $bar = this.$wrapper.find('#upload-bar');
+        const $step = this.$wrapper.find('#upload-step-text');
+        const $pct = this.$wrapper.find('#upload-pct-text');
+        const $closeBtn = this.$wrapper.find('#tax-upload-strip-close');
+        const $results = this.$wrapper.find('#tax-upload-results');
 
-        const dlg = new frappe.ui.Dialog({
-            title: __('上传税局发票 (PDF / ZIP / XML / OFD)'),
-            static: true,
-            fields: [
-                {
-                    fieldtype: 'HTML',
-                    fieldname: 'drop_html',
-                    options: `
-                        <div class="tax-dropzone-container">
-                            <label for="inp-tax-file" class="tax-dropzone" id="upload-dropzone">
-                                <div class="drop-main-title" id="drop-main-title">
-                                    点击选择发票文件，或将文件拖拽至此处
-                                </div>
-                                <div class="drop-sub-title" id="drop-sub-title">
-                                    支持单个/批量 PDF、XML、OFD 或税务系统导出的 ZIP 压缩包 (支持多选)
-                                </div>
-                                <button type="button" class="btn btn-sm btn-primary tax-drop-btn" id="btn-browse-file">
-                                    浏览电脑文件...
-                                </button>
-                                <div class="tax-drop-tip">
-                                    提示：若 ZIP 内包含 XML 与 PDF，系统将自动使用 XML 高精度解析明细，并长期保留 PDF 原始单据。
-                                </div>
-                                <input type="file" id="inp-tax-file" class="tax-file-input" accept=".pdf,.zip,.xml,.ofd" multiple />
-                            </label>
-                        </div>
-                        <div id="selected-files-summary" class="tax-selected-files-summary tax-hidden">
-                            <!-- 已选文件摘要 -->
-                        </div>
-                        <div class="tax-progress-wrap tax-hidden" id="upload-progress-wrap">
-                            <div class="tax-progress-bar" id="upload-bar"></div>
-                        </div>
-                        <div class="tax-progress-msg tax-hidden" id="upload-msg">
-                            <span id="upload-step-text">正在上传文件...</span>
-                            <span id="upload-pct-text">0%</span>
-                        </div>
-                    `
-                }
-            ],
-            primary_action_label: __('开始解析并导入'),
-            primary_action: () => {
-                if (!selectedFiles.length) {
-                    frappe.msgprint(__('请先选择要上传的 PDF、ZIP 或 XML 发票文件'));
-                    return;
-                }
-                self.execute_batch_upload(selectedFiles, dlg);
-            }
-        });
-
-        // 监听文件选择变更
-        dlg.$wrapper.find('#inp-tax-file').on('change', function() {
-            if (this.files && this.files.length) {
-                selectedFiles = Array.from(this.files);
-                self.update_selected_files_ui(selectedFiles, dlg);
-            }
-        });
-
-        // 拖拽高亮效果
-        const $dropzone = dlg.$wrapper.find('#upload-dropzone');
-        $dropzone.on('dragover dragenter', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            $(this).addClass('dragover');
-        });
-        $dropzone.on('dragleave dragend drop', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            $(this).removeClass('dragover');
-        });
-        $dropzone.on('drop', function(e) {
-            const dt = e.originalEvent.dataTransfer;
-            if (dt && dt.files && dt.files.length) {
-                selectedFiles = Array.from(dt.files);
-                self.update_selected_files_ui(selectedFiles, dlg);
-            }
-        });
-
-        dlg.show();
-    }
-
-    update_selected_files_ui(files, dlg) {
-        const totalSize = files.reduce((acc, f) => acc + f.size, 0);
-        const totalSizeKb = (totalSize / 1024).toFixed(1);
-        const fileNames = files.map(f => f.name).slice(0, 3).join(', ') + (files.length > 3 ? ` 等共 ${files.length} 个文件` : '');
-
-        dlg.$wrapper.find('#drop-main-title').text(`已选中 ${files.length} 个发票文件 (${totalSizeKb} KB)`);
-        dlg.$wrapper.find('#drop-sub-title').text(fileNames);
-        dlg.$wrapper.find('#selected-files-summary').removeClass('tax-hidden').show().html(`
-            <strong>准备导入清单:</strong>
-            <ul class="tax-selected-list">
-                ${files.map(f => `<li>${frappe.utils.escape_html(f.name)} <span class="tax-file-size">(${(f.size/1024).toFixed(1)} KB)</span></li>`).join('')}
-            </ul>
-        `);
-    }
-
-    async execute_batch_upload(files, dlg) {
-        const self = this;
-        const $pWrap = dlg.$wrapper.find('#upload-progress-wrap');
-        const $pMsg = dlg.$wrapper.find('#upload-msg');
-        const $bar = dlg.$wrapper.find('#upload-bar');
-        const $step = dlg.$wrapper.find('#upload-step-text');
-        const $pct = dlg.$wrapper.find('#upload-pct-text');
-
-        $pWrap.removeClass('tax-hidden').show();
-        $pMsg.removeClass('tax-hidden').show();
+        $btnUpload.prop('disabled', true).text('导入中...');
+        $strip
+            .removeClass('tax-hidden is-done-ok is-done-warn is-done-err');
+        $closeBtn.addClass('tax-hidden');
+        $results.addClass('tax-hidden').empty();
+        $bar.removeClass('tax-hidden').attr('value', 0);
+        $pct.text('0%');
+        $step.text(`正在准备导入 ${fileList.length} 个文件...`);
+        this.sync_scrollbars();
 
         let successCount = 0;
         let duplicateCount = 0;
@@ -865,166 +1076,94 @@ class TaxInvoiceCenter {
         let failCount = 0;
         const resultSummaries = [];
 
-        for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            const currentPct = Math.round(((i + 1) / files.length) * 100);
-            $step.text(`正在解析并导入 (${i + 1}/${files.length}): ${file.name}...`);
-            $bar.css('width', `${currentPct}%`);
-            $pct.text(`${currentPct}%`);
+        try {
+            for (let i = 0; i < fileList.length; i += 1) {
+                const file = fileList[i];
+                const currentPct = Math.round(((i + 1) / fileList.length) * 100);
+                $step.text(`正在导入 (${i + 1}/${fileList.length}): ${file.name}`);
+                $bar.attr('value', currentPct);
+                $pct.text(`${currentPct}%`);
 
-            const formData = new FormData();
-            formData.append('file', file, file.name);
+                const formData = new FormData();
+                formData.append('file', file, file.name);
 
-            try {
-                const res = await new Promise((resolve, reject) => {
-                    $.ajax({
-                        url: '/api/method/ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.upload_tax_invoice_file',
-                        type: 'POST',
-                        data: formData,
-                        processData: false,
-                        contentType: false,
-                        headers: { 'X-Frappe-CSRF-Token': frappe.csrf_token },
-                        success: resolve,
-                        error: (xhr) => {
-                            let msg = '网络或服务器错误';
-                            try {
-                                const j = JSON.parse(xhr.responseText);
-                                if (j.exception) msg = j.exception;
-                            } catch(e){}
-                            reject(new Error(msg));
-                        }
-                    });
-                });
-
-                const msgData = res.message || {};
-                if (msgData.ok) {
-                    const c = msgData.created_count || 0;
-                    const d = msgData.duplicate_count || 0;
-                    const r = msgData.review_count || 0;
-                    successCount += c;
-                    duplicateCount += d;
-                    reviewCount += r;
-                    resultSummaries.push({
-                        file: file.name,
-                        ok: true,
-                        msg: `成功导入: 新增 ${c} 份, 略过重复 ${d} 份, 需复核 ${r} 份`
-                    });
-                } else {
-                    failCount += 1;
-                    const errMsg = msgData.current_message || msgData.error || '未识别到有效发票';
-                    resultSummaries.push({
-                        file: file.name,
-                        ok: false,
-                        msg: errMsg,
-                        error_log: msgData.error_log
-                    });
-                }
-            } catch (err) {
-                failCount += 1;
-                resultSummaries.push({
-                    file: file.name,
-                    ok: false,
-                    msg: err.message || '上传异常'
-                });
-            }
-        }
-
-        $step.text(`处理结束: 成功新增 ${successCount} 张，略过重复 ${duplicateCount} 张${failCount > 0 ? `，失败 ${failCount} 个文件` : ''}`);
-
-        dlg.hide();
-        self.load_data();
-
-        let detailsHtml = '<div class="tax-result-list">';
-        resultSummaries.forEach(s => {
-            if (s.ok) {
-                detailsHtml += `
-                    <div class="tax-result-card-ok">
-                        <strong>${frappe.utils.escape_html(s.file)}</strong><br>
-                        <span>${frappe.utils.escape_html(s.msg)}</span>
-                    </div>
-                `;
-            } else {
-                detailsHtml += `
-                    <div class="tax-result-card-err">
-                        <strong>${frappe.utils.escape_html(s.file)}</strong><br>
-                        <span>原因: ${frappe.utils.escape_html(s.msg)}</span>
-                        ${s.error_log ? `<pre class="tax-result-err-log">${frappe.utils.escape_html(s.error_log)}</pre>` : ''}
-                    </div>
-                `;
-            }
-        });
-        detailsHtml += '</div>';
-
-        if (failCount > 0 && successCount === 0 && duplicateCount === 0) {
-            frappe.msgprint({
-                title: __('税局发票导入失败'),
-                indicator: 'red',
-                message: `
-                    <div class="tax-msg-intro">
-                        未能成功解析出任何有效发票，请确认上传的是从数电平台导出的包含 <b>XML</b> 或 <b>PDF</b> 的发票压缩包/文件。
-                    </div>
-                    ${detailsHtml}
-                `
-            });
-        } else {
-            frappe.msgprint({
-                title: failCount > 0 ? __('税局发票部分导入完成') : __('税局发票导入成功'),
-                indicator: failCount > 0 ? 'orange' : 'green',
-                message: `
-                    <div class="tax-msg-intro">
-                        共处理 <b>${files.length}</b> 个文件，新增入库 <b>${successCount}</b> 张发票，略过重复 <b>${duplicateCount}</b> 张，需复核 <b>${reviewCount}</b> 张。
-                    </div>
-                    ${detailsHtml}
-                `
-            });
-        }
-    }
-
-    poll_batch_progress(batchName, dlg) {
-        const self = this;
-        const $bar = dlg.$wrapper.find('#upload-bar');
-        const $step = dlg.$wrapper.find('#upload-step-text');
-        const $pct = dlg.$wrapper.find('#upload-pct-text');
-
-        const interval = setInterval(() => {
-            frappe.call({
-                method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_import_batch_status',
-                args: { batch_name: batchName },
-                callback: (r) => {
-                    if (!r.message) return;
-                    const b = r.message;
-                    const pct = b.progress_percent || 0;
-                    $bar.css('width', `${pct}%`);
-                    $pct.text(`${pct}%`);
-                    $step.text(b.current_message || '正在后台解析...');
-
-                    if (b.status === '已完成' || b.status === '部分失败' || b.status === '失败') {
-                        clearInterval(interval);
-                        dlg.hide();
-                        frappe.msgprint({
-                            title: b.status === '已完成' ? __('导入完成') : __('导入结束'),
-                            indicator: b.status === '已完成' ? 'green' : 'orange',
-                            message: `
-                                <div><strong>批次编号:</strong> ${b.batch_name}</div>
-                                <div><strong>识别发票:</strong> ${b.candidate_count} 份</div>
-                                <div><strong>新增入库:</strong> ${b.created_count} 份</div>
-                                <div><strong>重复略过:</strong> ${b.duplicate_count} 份</div>
-                                <div><strong>需复核:</strong> ${b.review_count} 份</div>
-                                <div><strong>失败:</strong> ${b.failed_count} 份</div>
-                                ${b.error_log ? `<pre class="tax-result-err-log">${frappe.utils.escape_html(b.error_log)}</pre>` : ''}
-                            `
+                try {
+                    const res = await new Promise((resolve, reject) => {
+                        $.ajax({
+                            url: TAX_INV_API.upload,
+                            type: 'POST',
+                            data: formData,
+                            processData: false,
+                            contentType: false,
+                            headers: { 'X-Frappe-CSRF-Token': frappe.csrf_token },
+                            success: resolve,
+                            error: (xhr) => {
+                                let msg = '网络或服务端错误';
+                                try {
+                                    const j = JSON.parse(xhr.responseText);
+                                    if (j.exception) msg = j.exception;
+                                } catch (e) { /* ignore */ }
+                                reject(new Error(msg));
+                            },
                         });
-                        self.load_data();
+                    });
+
+                    const msgData = res.message || {};
+                    if (msgData.ok) {
+                        const c = msgData.created_count || 0;
+                        const d = msgData.duplicate_count || 0;
+                        const r = msgData.review_count || 0;
+                        successCount += c;
+                        duplicateCount += d;
+                        reviewCount += r;
+                        resultSummaries.push({ file: file.name, ok: true, msg: `新增 ${c} 张，略过 ${d} 张，待复核 ${r} 张` });
+                    } else {
+                        failCount += 1;
+                        resultSummaries.push({
+                            file: file.name,
+                            ok: false,
+                            msg: msgData.current_message || msgData.error || '未识别到有效发票',
+                            error_log: msgData.error_log,
+                        });
                     }
+                } catch (err) {
+                    failCount += 1;
+                    resultSummaries.push({ file: file.name, ok: false, msg: err.message || '上传失败' });
                 }
-            });
-        }, 1200);
+            }
+        } finally {
+            this._uploading = false;
+            $btnUpload.prop('disabled', false).text('上传发票');
+            self.load_data();
+        }
+
+        const stateCls = (failCount > 0 && successCount === 0 && duplicateCount === 0)
+            ? 'is-done-err'
+            : ((failCount > 0 || reviewCount > 0) ? 'is-done-warn' : 'is-done-ok');
+        const summaryText = failCount === 0
+            ? `导入完成：共处理 ${fileList.length} 个文件 · 新增 ${successCount} 张 · 略过 ${duplicateCount} 张 · 待复核 ${reviewCount} 张`
+            : `导入完成（含异常）：共处理 ${fileList.length} 个文件 · 新增 ${successCount} 张 · 略过 ${duplicateCount} 张 · 待复核 ${reviewCount} 张 · 失败 ${failCount} 个`;
+
+        const esc = frappe.utils.escape_html;
+        const detailsHtml = resultSummaries.map((s) => (
+            s.ok
+                ? `<div class="tax-result-card-ok"><span class="tax-result-file">${esc(s.file)}</span><span class="tax-result-msg">${esc(s.msg)}</span></div>`
+                : `<div class="tax-result-card-err"><span class="tax-result-file">${esc(s.file)}</span><span class="tax-result-msg">${esc(s.msg)}</span>${s.error_log ? `<pre class="tax-result-err-log">${esc(s.error_log)}</pre>` : ''}</div>`
+        )).join('');
+
+        $strip.removeClass('tax-hidden').addClass(stateCls);
+        $step.text(summaryText);
+        $bar.attr('value', 100);
+        $pct.text(`${fileList.length}/${fileList.length}`);
+        $closeBtn.removeClass('tax-hidden');
+        $results.html(detailsHtml).removeClass('tax-hidden');
+        this.sync_scrollbars();
     }
 
     open_settings_dialog() {
         const self = this;
         frappe.call({
-            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_settings',
+            method: TAX_INV_API.get_settings,
             callback: (r) => {
                 const s = r.message || {};
                 const dlg = new frappe.ui.Dialog({
@@ -1032,140 +1171,138 @@ class TaxInvoiceCenter {
                     static: true,
                     fields: [
                         {
-                            label: __('启用原始 PDF 留存审计提示（不删除原件）'),
+                            label: __('启用 PDF 留存审计（仅审计不删原件）'),
                             fieldname: 'auto_cleanup_enabled',
                             fieldtype: 'Check',
-                            default: s.auto_cleanup_enabled
+                            default: s.auto_cleanup_enabled,
                         },
                         {
-                            label: __('开票超期预警天数（天）'),
+                            label: __('超期未录入预警天数'),
                             fieldname: 'overdue_days_threshold',
                             fieldtype: 'Int',
                             default: s.overdue_days_threshold || 180,
-                            description: __('开票日期距今超过此天数的待录入发票将触发超期审计预警')
                         },
                         {
-                            label: __('买方纳税人识别号白名单（每行一个）'),
+                            label: __('买方税号白名单（每行一个）'),
                             fieldname: 'buyer_tax_id_whitelist',
                             fieldtype: 'Small Text',
                             default: (s.buyer_tax_id_whitelist || []).join('\n'),
-                            description: __('导入发票时若购买方税号不在白名单内将标记为需复核')
                         },
                         {
                             fieldtype: 'HTML',
                             fieldname: 'cleanup_html',
                             options: `
                                 <div class="tax-cleanup-panel">
-                                    <button type="button" class="tax-btn tax-btn-secondary" id="btn-run-cleanup-now">执行留存审计检查</button>
-                                    <div class="tax-cleanup-note">原始 PDF 凭证受留存保护，系统不会通过此页面删除原件。</div>
+                                    <button type="button" class="btn btn-sm btn-default" id="btn-run-cleanup-now">执行留存审计检查</button>
+                                    <div class="tax-cleanup-note">原始 PDF 凭证受永久留存保护。</div>
                                 </div>
-                            `
-                        }
+                            `,
+                        },
                     ],
                     primary_action_label: __('保存设置'),
+                    secondary_action_label: __('取消'),
                     primary_action: (values) => {
                         frappe.call({
-                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.save_settings',
+                            method: TAX_INV_API.save_settings,
                             args: { settings_data: values },
                             callback: () => {
-                                frappe.show_alert({ message: __('发票设置已保存'), indicator: 'green' });
+                                frappe.show_alert({ message: __('设置已保存'), indicator: 'green' });
                                 dlg.hide();
-                            }
+                            },
                         });
-                    }
+                    },
                 });
 
                 dlg.$wrapper.find('#btn-run-cleanup-now').on('click', () => {
-                    frappe.confirm(__('确定立即执行原始 PDF 留存审计检查？'), () => {
+                    frappe.confirm(__('确认执行原始 PDF 留存审计检查？'), () => {
                         frappe.call({
-                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.run_cleanup_now',
-                            callback: (r) => {
-                                const msg = r.message || {};
+                            method: TAX_INV_API.run_cleanup,
+                            callback: (res) => {
                                 frappe.msgprint({
                                     title: __('审计检查结果'),
                                     indicator: 'blue',
-                                    message: msg.message || __('检查完成')
+                                    message: (res.message && res.message.message) || __('检查完成'),
                                 });
                                 self.load_data();
-                            }
+                            },
                         });
                     });
                 });
 
                 dlg.show();
-            }
+            },
         });
     }
 
     get_batch_failure_reason(batch) {
         const errorLog = batch.error_log || '';
-        if (!batch.failed_count) return '—';
+        if (!batch.failed_count) return '-';
         if (/\[Tax Invoice,[^\]]+\]:\s*issue_date/.test(errorLog)) {
             return `缺少开票日期（${batch.failed_count} 张）`;
         }
-        const firstError = errorLog.split('\n').find(line => line.includes('解析失败') || line.includes('处理异常'));
-        return firstError ? firstError.replace(/^发票\s+/, '') : '请查看该批次错误日志';
+        const firstError = errorLog.split('\n').find((line) => line.includes('解析失败') || line.includes('处理异常'));
+        return firstError ? firstError.replace(/^发票\s+/, '') : '请查看批次错误日志';
     }
 
     open_batch_history_dialog() {
+        const esc = frappe.utils.escape_html;
         frappe.call({
-            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_recent_batches',
+            method: TAX_INV_API.batches,
             callback: (r) => {
                 const batches = r.message || [];
                 const dlg = new frappe.ui.Dialog({
                     title: __('最近导入批次记录'),
                     size: 'large',
-                    static: true
+                    static: true,
+                    secondary_action_label: __('关闭'),
+                    secondary_action: () => dlg.hide(),
                 });
-                let html = `
-                    <div class="tax-batch-history-table-wrap">
-                        <table class="tax-table">
+                const rowsHtml = batches.length ? batches.map((b) => {
+                    const statusCls = b.batch_status === '已完成'
+                        ? 'ashan-status-green'
+                        : (b.batch_status === '失败' ? 'ashan-status-red' : 'ashan-status-amber');
+                    return `
+                        <tr>
+                            <td><strong>${esc(b.name)}</strong></td>
+                            <td>${esc(b.source_filename || '-')}</td>
+                            <td>${esc(b.uploaded_by || '-')}</td>
+                            <td class="ashan-cell-center"><span class="ashan-status-badge ${statusCls}">${esc(b.batch_status)}</span></td>
+                            <td class="ashan-money-cell tax-count-created">${cint(b.created_count)}</td>
+                            <td class="ashan-money-cell tax-count-duplicate">${cint(b.duplicate_count)}</td>
+                            <td class="ashan-money-cell tax-count-review">${cint(b.review_count)}</td>
+                            <td class="ashan-money-cell tax-count-failed">${cint(b.failed_count)}</td>
+                            <td><span class="tax-import-failure-reason">${esc(this.get_batch_failure_reason(b))}</span></td>
+                            <td class="tax-batch-msg">${esc(b.current_message || '-')}</td>
+                        </tr>
+                    `;
+                }).join('') : '<tr><td colspan="10" class="ashan-empty-cell">暂无批次记录</td></tr>';
+
+                dlg.$wrapper.find('.modal-body').html(`
+                    <div class="ashan-table-wrapper tax-batch-history-table-wrap">
+                        <table class="ashan-data-table">
                             <thead>
                                 <tr>
                                     <th>批次编号</th>
                                     <th>文件名</th>
                                     <th>上传人</th>
-                                    <th>状态</th>
-                                    <th class="col-amount">新增</th>
-                                    <th class="col-amount">略过</th>
-                                    <th class="col-amount">复核</th>
-                                    <th class="col-amount">失败</th>
+                                    <th class="ashan-cell-center">状态</th>
+                                    <th class="ashan-th-right">新增</th>
+                                    <th class="ashan-th-right">略过</th>
+                                    <th class="ashan-th-right">复核</th>
+                                    <th class="ashan-th-right">失败</th>
                                     <th>失败原因</th>
                                     <th>处理信息</th>
                                 </tr>
                             </thead>
-                            <tbody>
-                `;
-                if (!batches.length) {
-                    html += '<tr><td colspan="10" class="tax-table-empty">暂无批次记录</td></tr>';
-                } else {
-                    batches.forEach(b => {
-                        const failureReason = this.get_batch_failure_reason(b);
-                        html += `
-                            <tr>
-                                <td><strong>${b.name}</strong></td>
-                                <td title="${frappe.utils.escape_html(b.source_filename || '')}">${frappe.utils.escape_html(b.source_filename || '—')}</td>
-                                <td>${b.uploaded_by || '—'}</td>
-                                <td><span class="tax-badge ${b.batch_status === '已完成' ? 'badge-entered' : (b.batch_status === '失败' ? 'badge-red' : 'badge-pending')}">${b.batch_status}</span></td>
-                                <td class="col-amount tax-num-cell tax-count-created">${b.created_count}</td>
-                                <td class="col-amount tax-num-cell tax-count-duplicate">${b.duplicate_count}</td>
-                                <td class="col-amount tax-num-cell tax-count-review">${b.review_count}</td>
-                                <td class="col-amount tax-num-cell tax-count-failed">${b.failed_count}</td>
-                                <td><span class="tax-import-failure-reason">${frappe.utils.escape_html(failureReason)}</span></td>
-                                <td class="tax-batch-msg">${frappe.utils.escape_html(b.current_message || '—')}</td>
-                            </tr>
-                        `;
-                    });
-                }
-                html += `</tbody></table></div>`;
-                dlg.$wrapper.find('.modal-body').html(html);
+                            <tbody>${rowsHtml}</tbody>
+                        </table>
+                    </div>
+                `);
                 dlg.show();
-            }
+                if (window.AshanUI && typeof AshanUI.bindHoverTooltip === 'function') {
+                    AshanUI.bindHoverTooltip(dlg.$wrapper);
+                }
+            },
         });
     }
-}
-
-function format_currency(v) {
-    if (v === undefined || v === null || isNaN(v)) return '0.00';
-    return Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }

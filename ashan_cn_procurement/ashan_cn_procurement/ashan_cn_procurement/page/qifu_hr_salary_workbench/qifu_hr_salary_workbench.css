@@ -51,7 +51,6 @@
     border: 1px solid #cbd5e1;
     border-radius: 6px;
     cursor: pointer;
-    transition: all 0.15s;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -336,7 +335,7 @@
 .qifu-table thead th {
     position: sticky !important;
     top: 0 !important;
-    z-index: 10 !important;
+    z-index: 20 !important;
     height: var(--ashan-table-header-height, 38px) !important;
     min-height: var(--ashan-table-header-height, 38px) !important;
     background: var(--ashan-table-header-bg, #f8fafc) !important;
@@ -358,14 +357,14 @@
 .qifu-table thead tr:first-child th {
     position: sticky !important;
     top: 0 !important;
-    z-index: 12 !important;
+    z-index: 22 !important;
 }
 
 /* 双层表头第二行 (具体字段) */
 .qifu-table thead tr:nth-child(2) th {
     position: sticky !important;
-    top: 27px !important;
-    z-index: 11 !important;
+    top: var(--ashan-table-header-height, 38px) !important;
+    z-index: 21 !important;
     background: #f8fafc;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
@@ -506,7 +505,7 @@
 .qifu-table th.qifu-col-sticky-1 {
     position: sticky !important;
     left: 0px !important;
-    top: 27px !important;
+    top: var(--ashan-table-header-height, 38px) !important;
     z-index: 98 !important;
     width: 46px !important;
     min-width: 46px !important;
@@ -519,7 +518,7 @@
 .qifu-table th.qifu-col-sticky-2 {
     position: sticky !important;
     left: 46px !important;
-    top: 27px !important;
+    top: var(--ashan-table-header-height, 38px) !important;
     z-index: 98 !important;
     width: 75px !important;
     min-width: 75px !important;
@@ -532,7 +531,7 @@
 .qifu-table th.qifu-col-sticky-3 {
     position: sticky !important;
     left: 121px !important;
-    top: 27px !important;
+    top: var(--ashan-table-header-height, 38px) !important;
     z-index: 98 !important;
     width: 140px !important;
     min-width: 140px !important;
@@ -558,7 +557,7 @@
 .qifu-table td.qifu-col-sticky-1 {
     position: sticky !important;
     left: 0px !important;
-    z-index: 15 !important;
+    z-index: 5 !important;
     width: 46px !important;
     min-width: 46px !important;
     max-width: 46px !important;
@@ -570,7 +569,7 @@
 .qifu-table td.qifu-col-sticky-2 {
     position: sticky !important;
     left: 46px !important;
-    z-index: 15 !important;
+    z-index: 5 !important;
     width: 75px !important;
     min-width: 75px !important;
     max-width: 75px !important;
@@ -582,7 +581,7 @@
 .qifu-table td.qifu-col-sticky-3 {
     position: sticky !important;
     left: 121px !important;
-    z-index: 15 !important;
+    z-index: 5 !important;
     width: 140px !important;
     min-width: 140px !important;
     max-width: 140px !important;
@@ -603,7 +602,7 @@
 .qifu-table tfoot td {
     position: sticky !important;
     bottom: 0 !important;
-    z-index: 9 !important;
+    z-index: 12 !important;
     background: #f8fafc !important;
     border-top: 2px solid #cbd5e1 !important;
     font-weight: 700;
@@ -614,7 +613,7 @@
     position: sticky !important;
     left: 0px !important;
     bottom: 0px !important;
-    z-index: 99 !important;
+    z-index: 18 !important;
     width: 261px !important;
     min-width: 261px !important;
     max-width: 261px !important;
@@ -713,501 +712,18 @@
 #table-tab5-tax-sheet.qifu-tax-simple-table th.qifu-col-sticky-1,
 #table-tab5-tax-sheet.qifu-tax-simple-table td.qifu-col-sticky-1 { font-variant-numeric: tabular-nums; }
 
-/* ASHAN-UNIFIED-V2: migrated from qifu template inline CSS */
-/* 隐藏 Frappe 原生重复的灰黑 Page Head 标题 */
-        .page-head {
-            display: none !important;
-        }
-        .page-body {
-            padding-top: 10px !important;
-        }
-        .qifu-wb-wrapper {
-            padding: 0 0 20px 0;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-        }
-        /* 尊贵深邃深蓝渐变主 Header */
-        .qifu-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 45%, #2563eb 100%);
-            color: #ffffff !important;
-            padding: 22px 28px;
-            border-radius: 14px;
-            margin-bottom: 18px;
-            box-shadow: 0 10px 25px -5px rgba(30, 58, 138, 0.3), 0 8px 10px -6px rgba(30, 58, 138, 0.2);
-            border: 1px solid rgba(255, 255, 255, 0.15);
-        }
-        .qifu-title {
-            font-size: 21px;
-            font-weight: 800;
-            letter-spacing: -0.3px;
-            color: #ffffff !important;
-            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .qifu-subtitle {
-            font-size: 13px;
-            color: #e0e7ff !important;
-            opacity: 0.95;
-            margin-top: 6px;
-            letter-spacing: 0.2px;
-            line-height: 1.5;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-        }
-        .qifu-header-controls {
-            display: flex;
-            gap: 12px;
-            align-items: center;
-            background: #f8fafc;
-            padding: 6px 12px;
-            border-radius: 8px;
-            border: 1px solid #e2e8f0;
-        }
-        .qifu-header-controls label {
-            font-size: 13px;
-            font-weight: 700;
-            color: #0f172a !important;
-            margin: 0;
-            text-shadow: none;
-        }
-        .qifu-month-input {
-            width: 145px !important;
-            display: inline-block;
-            font-weight: 600 !important;
-            color: #0f172a !important;
-            background: #ffffff !important;
-            border: 1px solid #cbd5e1 !important;
-            border-radius: 6px !important;
-            box-shadow: none !important;
-        }
-        .qifu-btn-refresh-header {
-            background: #eff6ff !important;
-            color: #2563eb !important;
-            border: 1px solid #bfdbfe !important;
-            font-weight: 700 !important;
-            border-radius: 6px !important;
-            padding: 5px 12px !important;
-            transition: all 0.15s ease !important;
-            text-shadow: none;
-        }
-        .qifu-period-lock-badge {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-width: 190px;
-            height: 30px;
-            padding: 0 10px;
-            font-size: 11.5px;
-            font-weight: 600;
-            color: #475569;
-            background: #ffffff;
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
-            white-space: nowrap;
-            box-sizing: border-box;
-            letter-spacing: 0.2px;
-            text-shadow: none;
-        }
-        #btn-qifu-header-lock,
-        .qifu-btn-lock-fixed {
-            min-width: 175px;
-            height: 30px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 12.5px;
-            font-weight: 600;
-            text-align: center;
-            white-space: nowrap;
-            box-sizing: border-box;
-            border-radius: 6px;
-            padding: 0 12px;
-        }
-        .qifu-btn-refresh-header:hover {
-            background: #2563eb !important;
-            color: #ffffff !important;
-            border-color: #2563eb !important;
-            text-shadow: none !important;
-            box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2) !important;
-        }
-        .qifu-nav-tabs {
-            display: flex;
-            gap: 2px;
-            border-bottom: 2px solid #e2e8f0;
-            margin-bottom: 12px;
-            padding-bottom: 0px;
-            overflow-x: auto;
-            flex-wrap: nowrap;
-            align-items: flex-end;
-        }
-        .qifu-tab-btn {
-            background: transparent;
-            border: none;
-            border-bottom: 3px solid transparent;
-            padding: 7px 13px;
-            font-size: 12.5px;
-            font-weight: 600;
-            color: #475569;
-            cursor: pointer;
-            border-radius: 6px 6px 0 0;
-            transition: color 0.1s ease, background-color 0.1s ease, border-color 0.1s ease;
-            white-space: nowrap;
-            margin-bottom: -2px;
-            position: relative;
-            transform: none !important;
-            box-shadow: none !important;
-            flex-shrink: 0;
-        }
-        .qifu-tab-btn:hover {
-            color: #1e40af;
-            background: #f8fafc;
-            transform: none !important;
-        }
-        .qifu-tab-btn.active {
-            color: #1d4ed8;
-            background: #eff6ff;
-            font-weight: 600;
-            border-bottom: 3px solid #2563eb;
-            transform: none !important;
-        }
-        .qifu-tab-role {
-            display:inline-flex; align-items:center; margin-left:5px; padding:1px 5px; border-radius:999px;
-            font-size:9px; line-height:1.35; font-weight:800; vertical-align:1px; letter-spacing:.1px;
-        }
-        .qifu-tab-role.input { background:#e0f2fe; color:#075985; }
-        .qifu-tab-role.result { background:#dcfce7; color:#166534; }
-        .qifu-tab-role.audit { background:#fef3c7; color:#92400e; }
-        .qifu-tab-btn.active .qifu-tab-role { box-shadow:inset 0 0 0 1px rgba(37,99,235,.08); }
-        .qifu-kpi-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-            gap: 14px;
-            margin-bottom: 18px;
-        }
-        .qifu-kpi-card {
-            background: #fff;
-            padding: 16px 18px;
-            border-radius: 10px;
-            border: 1px solid #e2e8f0;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-            transition: transform 0.15s ease;
-        }
-        .qifu-kpi-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 6px -1px rgba(0,0,0,0.08);
-        }
-        .qifu-toolbar {
-            background: #fff;
-            padding: 12px 16px;
-            border-radius: 8px;
-            border: 1px solid #e2e8f0;
-            margin-bottom: 14px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-        .qifu-toolbar-left, .qifu-toolbar-right {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
+/* ASHAN-UNIFIED-V2: scoped modal scroll helper (global overrides & legacy gradients removed) */
+.qifu-modal-table-scroll {
+    width: 100%;
+    height: min(76vh, 680px);
+    min-height: 360px;
+    overflow-x: auto;
+    overflow-y: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+}
 
-        /* ============================================================ */
-        /*  表格吸顶冻结表头与左侧前三列冻结标准样式 (Supreme Frozen Table) */
-        /* ============================================================ */
-        .qifu-table-box {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 8px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.02);
-            overflow-x: auto !important;
-            overflow-y: auto !important;
-            position: relative;
-            max-height: calc(100vh - 270px);
-            margin-bottom: 0px;
-        }
-        .qifu-table-box::-webkit-scrollbar {
-            height: 12px;
-            width: 12px;
-        }
-        .qifu-table-box::-webkit-scrollbar-track {
-            background: #f1f5f9;
-            border-radius: 6px;
-        }
-        .qifu-table-box::-webkit-scrollbar-thumb {
-            background: #94a3b8;
-            border-radius: 6px;
-            border: 2px solid #f1f5f9;
-        }
-        .qifu-table-box::-webkit-scrollbar-thumb:hover {
-            background: #64748b;
-        }
-
-        .qifu-table {
-            width: 100%;
-            border-collapse: separate !important;
-            border-spacing: 0 !important;
-            font-size: 12px;
-        }
-
-        /* 单层表头吸顶 */
-        .qifu-table thead th {
-            position: sticky !important;
-            top: 0 !important;
-            z-index: 10 !important;
-            background: #f8fafc;
-            color: #334155;
-            font-weight: 700;
-            padding: 9px 12px;
-            border-top: 1px solid #e2e8f0;
-            border-bottom: 2px solid #cbd5e1 !important;
-            border-right: 1px solid #f1f5f9;
-            white-space: nowrap;
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-        }
-
-        /* 双层表头第一行 (大类分组) */
-        .qifu-table thead tr:first-child th {
-            position: sticky !important;
-            top: 0 !important;
-            z-index: 12 !important;
-        }
-
-        /* 双层表头第二行 (具体字段) */
-        .qifu-table thead tr:nth-child(2) th {
-            position: sticky !important;
-            top: 31px !important;
-            z-index: 11 !important;
-            background: #f8fafc;
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-        }
-
-        /* 单元格样式 */
-        .qifu-table td {
-            padding: 8px 12px;
-            border-bottom: 1px solid #f1f5f9;
-            border-right: 1px solid rgba(0,0,0,0.03);
-            color: #1e293b;
-            vertical-align: middle;
-            white-space: nowrap;
-            background: #ffffff;
-        }
-        .qifu-table tr:hover td {
-            background: #f8fafc !important;
-        }
-
-        /* ==========================================
-           精准语义化左侧冻结类体系 (适用于 Tab 2-6 标准宽表与 68 列大宽表)
-           ========================================== */
-
-        /* 双层表头第1行大类分组左侧冻结 (宽度 = 46 + 75 + 140 = 261px) */
-        .qifu-table th.qifu-th-group-sticky {
-            position: sticky !important;
-            left: 0px !important;
-            top: 0px !important;
-            z-index: 99 !important;
-            width: 261px !important;
-            min-width: 261px !important;
-            max-width: 261px !important;
-            border-right: 1px solid #cbd5e1 !important;
-            box-shadow: 2px 0 5px rgba(0, 0, 0, 0.06) !important;
-        }
-
-        /* 双层表头第2行 或 单层表头前3列冻结 */
-        /* 1. 表头第1列: 序号 (46px) */
-        .qifu-table th.qifu-col-sticky-1 {
-            position: sticky !important;
-            left: 0px !important;
-            top: 27px !important;
-            z-index: 98 !important;
-            width: 46px !important;
-            min-width: 46px !important;
-            max-width: 46px !important;
-            background: #f8fafc !important;
-            text-align: center !important;
-        }
-
-        /* 2. 表头第2列: 工号 (75px) */
-        .qifu-table th.qifu-col-sticky-2 {
-            position: sticky !important;
-            left: 46px !important;
-            top: 27px !important;
-            z-index: 98 !important;
-            width: 75px !important;
-            min-width: 75px !important;
-            max-width: 75px !important;
-            background: #f8fafc !important;
-            text-align: center !important;
-        }
-
-        /* 3. 表头第3列: 姓名 (140px) */
-        .qifu-table th.qifu-col-sticky-3 {
-            position: sticky !important;
-            left: 121px !important;
-            top: 27px !important;
-            z-index: 98 !important;
-            width: 140px !important;
-            min-width: 140px !important;
-            max-width: 140px !important;
-            background: #f8fafc !important;
-            text-align: left !important;
-            border-right: 1px solid #cbd5e1 !important;
-            box-shadow: 2px 0 5px rgba(0, 0, 0, 0.06) !important;
-        }
-
-        /* 单层表头（Tab 2, Tab 5精简版, Tab 6）的 th 在第一行，top 为 0 */
-        .qifu-table thead tr:only-child th.qifu-col-sticky-1,
-        .qifu-table thead tr:only-child th.qifu-col-sticky-2,
-        .qifu-table thead tr:only-child th.qifu-col-sticky-3,
-        .qifu-table thead tr:first-child:last-child th.qifu-col-sticky-1,
-        .qifu-table thead tr:first-child:last-child th.qifu-col-sticky-2,
-        .qifu-table thead tr:first-child:last-child th.qifu-col-sticky-3 {
-            top: 0px !important;
-            z-index: 99 !important;
-        }
-
-        /* 数据行第1列: 序号 (46px) */
-        .qifu-table td.qifu-col-sticky-1 {
-            position: sticky !important;
-            left: 0px !important;
-            z-index: 15 !important;
-            width: 46px !important;
-            min-width: 46px !important;
-            max-width: 46px !important;
-            background: #ffffff !important;
-            text-align: center !important;
-        }
-
-        /* 数据行第2列: 工号 (75px) */
-        .qifu-table td.qifu-col-sticky-2 {
-            position: sticky !important;
-            left: 46px !important;
-            z-index: 15 !important;
-            width: 75px !important;
-            min-width: 75px !important;
-            max-width: 75px !important;
-            background: #ffffff !important;
-            text-align: center !important;
-        }
-
-        /* 数据行第3列: 姓名 (140px) */
-        .qifu-table td.qifu-col-sticky-3 {
-            position: sticky !important;
-            left: 121px !important;
-            z-index: 15 !important;
-            width: 140px !important;
-            min-width: 140px !important;
-            max-width: 140px !important;
-            background: #ffffff !important;
-            text-align: left !important;
-            border-right: 1px solid #cbd5e1 !important;
-            box-shadow: 2px 0 5px rgba(0, 0, 0, 0.06) !important;
-        }
-
-        /* 数据行 Hover 高亮 */
-        .qifu-table tr:hover td.qifu-col-sticky-1,
-        .qifu-table tr:hover td.qifu-col-sticky-2,
-        .qifu-table tr:hover td.qifu-col-sticky-3 {
-            background: #f8fafc !important;
-        }
-
-        /* 表尾合计行吸底与左侧锁定 (宽度 = 261px) */
-        .qifu-table tfoot td {
-            position: sticky !important;
-            bottom: 0 !important;
-            z-index: 9 !important;
-            background: #f8fafc !important;
-            border-top: 2px solid #cbd5e1 !important;
-            font-weight: 700;
-            box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.05);
-        }
-
-        .qifu-table tfoot td.qifu-col-sticky-foot {
-            position: sticky !important;
-            left: 0px !important;
-            bottom: 0px !important;
-            z-index: 99 !important;
-            width: 261px !important;
-            min-width: 261px !important;
-            max-width: 261px !important;
-            background: #f8fafc !important;
-            font-weight: 700 !important;
-            text-align: center !important;
-            border-right: 1px solid #cbd5e1 !important;
-            box-shadow: 2px 0 5px rgba(0, 0, 0, 0.06) !important;
-            color: #334155 !important;
-        }
-
-        .qifu-money-cell {
-            text-align: right !important;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
-            font-variant-numeric: tabular-nums;
-        }
-        .qifu-status-badge {
-            display: inline-block;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 11.5px;
-            font-weight: 600;
-        }
-        .qifu-status-locked {
-            background: #dcfce7;
-            color: #15803d;
-        }
-        .qifu-status-draft {
-            background: #fef3c7;
-            color: #b45309;
-        }
-        .qifu-upload-dropzone {
-            border: 2px dashed #2563eb;
-            background: #eff6ff;
-            border-radius: 12px;
-            padding: 22px;
-            text-align: center;
-            position: relative;
-            cursor: pointer;
-            transition: all 0.2s ease;
-        }
-        .qifu-upload-dropzone:hover {
-            background: #dbeafe;
-            border-color: #1d4ed8;
-        }
-        .qifu-upload-dropzone input[type="file"] {
-            position: absolute;
-            top: 0; left: 0; width: 100%; height: 100%;
-            opacity: 0;
-            cursor: pointer;
-        }
-
-        /* 动态超大报表预览模态框 */
-        .modal.fade .modal-dialog {
-            width: 92vw !important;
-            max-width: 1720px !important;
-            min-width: 1000px !important;
-            margin: 20px auto !important;
-        }
-        .modal-body {
-            padding: 16px 20px !important;
-        }
-        .qifu-modal-table-scroll {
-            width: 100%;
-            height: calc(80vh - 120px) !important;
-            min-height: 480px !important;
-            max-height: 750px !important;
-            overflow-x: auto !important;
-            overflow-y: auto !important;
-            border: 1px solid #cbd5e1;
-            border-radius: 8px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-        }
-
-        /* 统一服务器计算中心 */
+/* 统一服务器计算中心 */
         .qifu-calc-center {
             display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;
             background:#ffffff; border:1px solid #e2e8f0; border-radius:6px;
@@ -1497,7 +1013,7 @@
     background: #ffffff;
     border: 1px solid #dbe3ef;
     border-radius: 8px;
-    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+    box-shadow: 0 4px 8px rgba(15, 23, 42, 0.1);
 }
 .qifu-more-menu.is-open {
     display: grid;
@@ -1726,4 +1242,117 @@
     color: #92400e;
     font-size: 12.5px;
     line-height: 1.6;
+}
+
+.qifu-table-box[data-qifu-viewport-fit="1"] {
+    height: var(--qifu-active-table-height, calc(100vh - 270px));
+    max-height: var(--qifu-active-table-height, calc(100vh - 270px));
+    overflow-y: auto;
+    overflow-x: auto;
+    margin-bottom: 0;
+}
+
+.qifu-tax-68-table {
+    min-width: 6200px;
+}
+
+.qifu-history-15-table {
+    min-width: 1780px;
+}
+
+.qifu-policy-compact-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.qifu-policy-compact-items {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: #334155;
+}
+
+.qifu-policy-group-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1e40af;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+}
+
+.qifu-policy-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+}
+
+.qifu-btn-danger-outline {
+    color: #dc2626;
+    border-color: #fecaca;
+    background: #ffffff;
+}
+
+.qifu-btn-danger-outline:hover {
+    color: #b91c1c;
+    background: #fef2f2;
+    border-color: #fca5a5;
+}
+
+.qifu-title-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #0369a1;
+    background: #f0f9ff;
+    border: 1px solid #bae6fd;
+}
+
+.qifu-foot-cell {
+    background: #f8fafc;
+    font-weight: 700;
+}
+
+.qifu-remark-cell {
+    font-size: 12px;
+    color: #64748b;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.qifu-nowrap {
+    white-space: nowrap;
+}
+
+.ashan-qifu-workbench .tab-status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.ashan-qifu-workbench .tab-status-dot.status-ok {
+    background: #16a34a;
+}
+
+.ashan-qifu-workbench .tab-status-dot.status-warn {
+    background: #f59e0b;
+}
+
+.ashan-qifu-workbench .tab-status-dot.status-err {
+    background: #dc2626;
 }

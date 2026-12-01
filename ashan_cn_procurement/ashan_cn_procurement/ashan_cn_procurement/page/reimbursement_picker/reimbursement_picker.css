@@ -518,7 +518,7 @@
     background: var(--ashan-table-header-bg, #f8fafc);
     position: sticky;
     top: 0;
-    z-index: 10;
+    z-index: 20;
     border-bottom: 2px solid var(--ashan-color-slate-300, #cbd5e1);
     border-right: 1px solid var(--ashan-color-slate-300, #cbd5e1);
     text-align: left;
@@ -537,18 +537,18 @@
 
 .picker-col-sticky-1 {
     left: 0;
-    width: 40px;
-    min-width: 40px;
-    max-width: 40px;
+    width: 44px;
+    min-width: 44px;
+    max-width: 44px;
     text-align: center;
-    padding: 0 2px !important;
+    padding: 0 !important;
 }
 
 .picker-col-sticky-2 {
-    left: 40px;
-    width: 38px;
-    min-width: 38px;
-    max-width: 38px;
+    left: 44px;
+    width: 40px;
+    min-width: 40px;
+    max-width: 40px;
     text-align: center;
     padding: 0 !important;
 }
@@ -573,9 +573,8 @@
 }
 
 .picker-data-table thead th.picker-col-sticky-1,
-.picker-data-table thead th.picker-col-sticky-2,
-.picker-data-table thead th.picker-col-sticky-3 {
-    z-index: 15;
+.picker-data-table thead th.picker-col-sticky-2 {
+    z-index: 25;
     background: #f8fafc;
 }
 
@@ -639,7 +638,7 @@
     background: #f8fafc;
     position: sticky;
     bottom: 0;
-    z-index: 11;
+    z-index: 12;
     border-top: 1.5px solid #cbd5e1;
     font-weight: 700;
     color: #0f172a;
@@ -984,11 +983,44 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: #ffffff;
+    border: 1px solid var(--ashan-slate-200, #e2e8f0);
     border-radius: 8px;
-    padding: 12px 18px;
-    margin-top: 10px;
+    padding: 10px 18px;
+    margin-top: 2px;
+}
+
+.reim-draft-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--ashan-slate-200, #e2e8f0);
+    background: var(--ashan-slate-50, #f8fafc);
+    color: var(--ashan-slate-600, #475569);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.reim-draft-status-pill.is-saved {
+    border-color: var(--ashan-color-green-200, #86efac);
+    background: var(--ashan-color-green-50, #f0fdf4);
+    color: var(--ashan-color-green-700, #15803d);
+}
+
+.reim-draft-status-pill.is-dirty {
+    border-color: var(--ashan-color-amber-200, #fcd34d);
+    background: var(--ashan-color-amber-50, #fffbeb);
+    color: var(--ashan-color-amber-700, #b45309);
+}
+
+.reim-draft-status-pill.is-saving {
+    border-color: var(--ashan-color-blue-200, #bfdbfe);
+    background: var(--ashan-color-blue-50, #eff6ff);
+    color: var(--ashan-color-blue-700, #1d4ed8);
 }
 
 .reim-v2-summary-left {
@@ -1012,8 +1044,9 @@
 
 .reim-v2-summary-stats {
     display: flex;
-    align-items: baseline;
-    gap: 16px;
+    align-items: center;
+    gap: 24px;
+    flex-wrap: wrap;
 }
 
 .reim-v2-stat-item {
@@ -1024,22 +1057,23 @@
 }
 
 .reim-v2-stat-label {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
-    color: #64748b;
-    text-transform: uppercase;
+    color: var(--ashan-slate-500, #64748b);
 }
 
 .reim-v2-stat-val {
     font-size: 14px;
-    font-weight: 800;
-    color: #0f172a;
-    font-family: monospace;
+    font-weight: 700;
+    color: var(--ashan-slate-900, #0f172a);
+    font-family: var(--ashan-font-mono, monospace);
+    font-variant-numeric: tabular-nums;
 }
 
 .reim-v2-stat-val.primary {
-    font-size: 20px;
-    color: #1d4ed8;
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--ashan-blue, #1d4ed8);
 }
 
 /* Status Badges */
@@ -1087,6 +1121,7 @@
 
 .picker-selected-summary.reim-v2-hidden,
 .picker-btn-secondary.reim-v2-hidden,
+.ashan-po-form-group.reim-v2-hidden,
 .reim-v2-hidden {
     display: none;
 }
@@ -1142,12 +1177,12 @@
 
 .reim-inv-fields-grid {
     display: grid;
-    grid-template-columns: auto 1.5fr 1.2fr 135px;
+    grid-template-columns: auto minmax(260px, 1.8fr) minmax(190px, 1.15fr) 144px;
     gap: 12px;
-    align-items: center;
+    align-items: start;
     padding: 10px 14px;
     background: #ffffff;
-    border-bottom: 1px dashed #e2e8f0;
+    border-bottom: 1px solid #e2e8f0;
 }
 
 .reim-inv-table-wrap {
@@ -1727,4 +1762,240 @@
     margin-top: 4px;
     display: none;
     font-weight: 600;
+}
+
+/* Tax Invoice Suffix Suggest & Lock Banner */
+.reim-tax-suggest-dropdown {
+    min-width: 430px;
+    max-width: min(560px, 88vw);
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.reim-tax-suggest-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 12px;
+    border-bottom: 1px solid #f1f5f9;
+    cursor: pointer;
+}
+
+.reim-tax-suggest-item:hover,
+.reim-tax-suggest-item.is-focused {
+    background: #eff6ff;
+}
+
+.reim-tax-suggest-item.is-focused {
+    box-shadow: inset 3px 0 0 #2563eb;
+}
+
+.reim-tax-company-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    white-space: nowrap;
+}
+
+.reim-tax-company-tag.is-other-comp {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border-color: #bfdbfe;
+}
+
+.reim-tax-suggest-item.is-disabled {
+    background: #f8fafc;
+    opacity: 0.72;
+    cursor: not-allowed;
+}
+
+.reim-tax-suggest-item.is-disabled:hover {
+    background: #f8fafc;
+}
+
+.reim-tax-suggest-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.reim-tax-suggest-no {
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 12.5px;
+    color: #334155;
+    letter-spacing: 0.01em;
+}
+
+.reim-tax-no-prefix {
+    color: #64748b;
+}
+
+.reim-tax-no-tail {
+    color: #1d4ed8;
+    font-weight: 800;
+    background: #dbeafe;
+    padding: 0 2px;
+    border-radius: 2px;
+}
+
+.reim-tax-suggest-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.reim-tax-suggest-amt {
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+}
+
+.reim-tax-status-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.reim-tax-status-tag.is-available {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+}
+
+.reim-tax-status-tag.is-blocked {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+}
+
+.reim-tax-status-tag.is-red {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
+.reim-tax-suggest-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: #64748b;
+}
+
+.reim-tax-suggest-seller {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.reim-tax-suggest-hint {
+    padding: 8px 12px;
+    font-size: 12px;
+    color: #64748b;
+    background: #f8fafc;
+}
+
+.reim-tax-lock-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 7px 14px;
+    background: #f0fdf4;
+    border-bottom: 1px solid #bbf7d0;
+    color: #166534;
+    font-size: 12px;
+}
+
+.reim-tax-lock-banner:empty {
+    display: none;
+}
+
+.reim-tax-lock-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.reim-tax-lock-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.reim-btn-save-card-draft {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 4px;
+    color: #1d4ed8;
+    cursor: pointer;
+}
+
+.reim-btn-save-card-draft:hover {
+    background: #dbeafe;
+    border-color: #93c5fd;
+}
+
+.reim-btn-unlink-tax,
+.reim-tax-pdf-link {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border-radius: 4px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+}
+
+.reim-btn-unlink-tax:hover,
+.reim-tax-pdf-link:hover {
+    border-color: #94a3b8;
+    background: #f8fafc;
+    color: #0f172a;
+}
+
+.reim-inv-card.is-tax-locked {
+    border-color: #86efac;
+}
+
+.reim-segment-btn.is-locked {
+    cursor: not-allowed;
+    opacity: 0.72;
+}
+
+.reim-cell-input.is-tax-locked,
+.reim-v2-input-control.is-tax-locked {
+    background-color: #f1f5f9;
+    color: #475569;
+    border-color: #e2e8f0;
+}
+
+.ashan-btn-add-row.is-hidden {
+    display: none;
 }
