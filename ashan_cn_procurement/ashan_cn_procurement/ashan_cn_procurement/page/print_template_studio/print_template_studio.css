@@ -1,0 +1,1181 @@
+/* Ashan Print Template Studio - Modular 3-Panel WYSIWYG Designer (3rd-gen Intel compliant) */
+
+.ashan-print-studio-page {
+    padding: 10px 14px 12px;
+    background: #f1f5f9;
+    min-height: calc(100vh - 58px);
+    color: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.ashan-print-studio-page .pts-hidden {
+    display: none !important;
+}
+
+/* Top Bar */
+.ashan-print-studio-page .pts-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+}
+
+.ashan-print-studio-page .pts-topbar-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ashan-print-studio-page .pts-title-box h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: #0f172a;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-meta-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ashan-print-studio-page .pts-select,
+.ashan-print-studio-page .pts-input {
+    height: 28px;
+    padding: 2px 7px;
+    font-size: 12px;
+    color: #0f172a;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    min-width: 0;
+}
+
+.ashan-print-studio-page .pts-select-title {
+    min-width: 170px;
+}
+
+.ashan-print-studio-page .pts-topbar-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.ashan-print-studio-page .pts-btn {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #1e293b;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-btn:hover:not(:disabled) {
+    background: #f8fafc;
+    border-color: #94a3b8;
+}
+
+.ashan-print-studio-page .pts-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.ashan-print-studio-page .pts-btn.is-primary {
+    background: #2563eb;
+    border-color: #1d4ed8;
+    color: #ffffff;
+}
+
+.ashan-print-studio-page .pts-btn.is-primary:hover:not(:disabled) {
+    background: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-btn.is-danger {
+    color: #b91c1c;
+    border-color: #fecaca;
+    background: #fef2f2;
+}
+
+.ashan-print-studio-page .pts-btn.is-active {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #475569;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-status-pill.is-dirty {
+    background: #fffbeb;
+    border-color: #fcd34d;
+    color: #b45309;
+}
+
+.ashan-print-studio-page .pts-status-pill.is-readonly {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #b91c1c;
+}
+
+/* Format Ribbon */
+.ashan-print-studio-page .pts-ribbon {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+}
+
+.ashan-print-studio-page .pts-ribbon-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding-right: 8px;
+    border-right: 1px solid #e2e8f0;
+}
+
+.ashan-print-studio-page .pts-ribbon-group:last-child {
+    border-right: none;
+    padding-right: 0;
+}
+
+.ashan-print-studio-page .pts-group-lbl {
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748b;
+    margin-right: 2px;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-tool-btn {
+    height: 25px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #1e293b;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-tool-btn:hover:not(:disabled) {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+}
+
+.ashan-print-studio-page .pts-tool-btn.is-on {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
+}
+
+.ashan-print-studio-page .pts-tool-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.ashan-print-studio-page .pts-font-select {
+    height: 25px;
+    padding: 0 5px;
+    font-size: 11.5px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #0f172a;
+}
+
+.ashan-print-studio-page .pts-select-font-family {
+    min-width: 84px;
+}
+
+/* Modular 3-Column Studio Workspace */
+.ashan-print-studio-page .pts-workspace {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 10px;
+    height: calc(100vh - 176px);
+    min-height: 520px;
+}
+
+/* Left Modular Fields Drawer */
+.ashan-print-studio-page .pts-modules-pane {
+    width: 210px;
+    flex-shrink: 0;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 10px;
+    overflow-y: auto;
+}
+
+/* Center Physical Paper Slate Desk */
+.ashan-print-studio-page .pts-canvas-pane {
+    flex: 1 1 0%;
+    min-width: 0;
+    background: #cbd5e1;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.ashan-print-studio-page .pts-canvas-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 12px;
+    background: #f8fafc;
+    border-bottom: 1px solid #cbd5e1;
+    font-size: 11.5px;
+    color: #334155;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
+.ashan-print-studio-page .pts-paper-occupancy-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #ecfdf5;
+    color: #047857;
+    border: 1px solid #a7f3d0;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-paper-occupancy-pill.is-over {
+    background: #fef2f2;
+    color: #b91c1c;
+    border-color: #fecaca;
+}
+
+.ashan-print-studio-page .pts-desk-scroll {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: auto;
+    padding: 28px 20px 24px 70px;
+    display: flex;
+    justify-content: flex-start;
+    align-items: flex-start;
+}
+
+.ashan-print-studio-page .pts-paper-zoom-wrap {
+    transform-origin: top left;
+}
+
+/* True Physical White Paper Card with Explicit 4-Edge Boundary */
+.ashan-print-studio-page .pts-physical-paper {
+    position: relative;
+    background: #ffffff;
+    border: 1.5px solid #475569;
+    box-sizing: border-box;
+    user-select: none;
+}
+
+.ashan-print-studio-page .pts-paper-corner-badge {
+    position: absolute;
+    left: 0;
+    top: -21px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1e293b;
+    background: #e2e8f0;
+    border: 1px solid #94a3b8;
+    border-radius: 3px;
+    padding: 1px 7px;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-paper-margin-box {
+    position: absolute;
+    border: 1.5px dashed #2563eb;
+    pointer-events: none;
+    z-index: 6;
+    box-sizing: border-box;
+}
+
+.ashan-print-studio-page .pts-paper-margin-box.is-over {
+    border-color: #dc2626;
+}
+
+.ashan-print-studio-page .pts-margin-edge-tag {
+    position: absolute;
+    right: 4px;
+    bottom: -17px;
+    padding: 0 5px;
+    font-size: 10px;
+    font-weight: 700;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #93c5fd;
+    border-radius: 2px;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-paper-margin-box.is-over .pts-margin-edge-tag {
+    background: #fef2f2;
+    color: #b91c1c;
+    border-color: #fca5a5;
+}
+
+.ashan-print-studio-page .pts-paper-content-slot {
+    position: relative;
+    z-index: 4;
+}
+
+.ashan-print-studio-page .pts-ruler-grid-wrap {
+    position: relative;
+    margin-left: -54px;
+}
+
+.ashan-print-studio-page table.pts-editor-table {
+    border-collapse: collapse;
+    table-layout: fixed;
+    margin: 0;
+    background: transparent;
+}
+
+.ashan-print-studio-page .pts-corner-th {
+    width: 54px;
+    height: 22px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #64748b;
+    text-align: center;
+    cursor: pointer;
+}
+
+.ashan-print-studio-page .pts-col-ruler-th {
+    position: relative;
+    height: 22px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #334155;
+    text-align: center;
+    cursor: pointer;
+    padding: 0 3px;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-col-ruler-th.is-col-sel {
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-col-resizer {
+    position: absolute;
+    top: 0;
+    right: -3px;
+    width: 7px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 8;
+}
+
+.ashan-print-studio-page .pts-col-resizer:hover {
+    background: #2563eb;
+}
+
+.ashan-print-studio-page .pts-row-ruler-td {
+    position: relative;
+    width: 54px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #334155;
+    text-align: center;
+    cursor: pointer;
+    padding: 0 2px;
+    vertical-align: middle;
+}
+
+.ashan-print-studio-page .pts-row-ruler-td.is-row-sel {
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-row-ruler-td.is-detail-row {
+    background: #f1f5f9;
+    border-left: 3px solid #2563eb;
+}
+
+.ashan-print-studio-page .pts-row-resizer {
+    position: absolute;
+    left: 0;
+    bottom: -3px;
+    width: 100%;
+    height: 7px;
+    cursor: row-resize;
+    z-index: 8;
+}
+
+.ashan-print-studio-page .pts-row-resizer:hover {
+    background: #2563eb;
+}
+
+.ashan-print-studio-page .pts-row-tag {
+    display: block;
+    font-size: 9px;
+    color: #1d4ed8;
+    line-height: 1.05;
+}
+
+.ashan-print-studio-page .pts-row-tag.is-page-cond {
+    color: #b45309;
+    font-weight: 700;
+}
+
+.ashan-print-studio-page td.pts-cell {
+    position: relative;
+    cursor: cell;
+    font-variant-emoji: text;
+}
+
+.ashan-print-studio-page td.pts-cell.is-sel {
+    box-shadow: inset 0 0 0 2px #2563eb;
+    background-color: #eff6ff !important;
+}
+
+.ashan-print-studio-page td.pts-cell.is-anchor {
+    box-shadow: inset 0 0 0 2px #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-inline-editor {
+    width: 100%;
+    height: 100%;
+    min-height: 20px;
+    border: 1px solid #1d4ed8;
+    background: #ffffff;
+    color: #000000;
+    font-family: "SimSun", "Songti SC", serif;
+    font-size: 12px;
+    padding: 1px 3px;
+    box-sizing: border-box;
+    outline: none;
+}
+
+/* Visual Header & Footer Band Bars inside Paper Slot */
+.ashan-print-studio-page .pts-header-editor-bar,
+.ashan-print-studio-page .pts-footer-editor-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 6px;
+    font-family: "SimSun", "Songti SC", serif;
+    color: #000000;
+    box-sizing: border-box;
+}
+
+.ashan-print-studio-page .pts-header-editor-bar {
+    margin-bottom: 4px;
+}
+
+.ashan-print-studio-page .pts-footer-editor-bar {
+    margin-top: 6px;
+}
+
+.ashan-print-studio-page .pts-band-slot {
+    min-height: 20px;
+    padding: 1px 5px;
+    border: 1px dashed #cbd5e1;
+    border-radius: 3px;
+    background: #ffffff;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ashan-print-studio-page .pts-band-slot[data-slot="left"] { justify-content: flex-start; }
+.ashan-print-studio-page .pts-band-slot[data-slot="center"] { justify-content: center; text-align: center; }
+.ashan-print-studio-page .pts-band-slot[data-slot="right"] { justify-content: flex-end; text-align: right; }
+
+.ashan-print-studio-page .pts-band-slot:hover {
+    border-color: #60a5fa;
+    background: #f8fafc;
+}
+
+.ashan-print-studio-page .pts-band-slot.is-active {
+    border: 1.5px solid #1d4ed8;
+    background: #eff6ff;
+}
+
+.ashan-print-studio-page .pts-band-placeholder {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 10.5px;
+    font-weight: 400;
+    color: #94a3b8;
+}
+
+/* Live Preview Sheet Container */
+.ashan-print-studio-page .pts-live-preview-wrap {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+}
+
+/* Right Property Inspector (Fixed width, never wraps on desktop) */
+.ashan-print-studio-page .pts-inspector-pane {
+    width: 274px;
+    flex-shrink: 0;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 10px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ashan-print-studio-page .pts-card-sec {
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    padding: 8px 9px;
+    background: #ffffff;
+}
+
+.ashan-print-studio-page .pts-sec-title {
+    margin: 0 0 7px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #0f172a;
+    border-bottom: 1px solid #e2e8f0;
+    padding-bottom: 4px;
+}
+
+.ashan-print-studio-page .pts-kv-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 6px;
+    font-size: 11.5px;
+}
+
+.ashan-print-studio-page .pts-kv-row:last-child {
+    margin-bottom: 0;
+}
+
+.ashan-print-studio-page .pts-kv-lbl {
+    width: 58px;
+    flex-shrink: 0;
+    font-weight: 600;
+    color: #475569;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-num-input {
+    width: 64px;
+    height: 25px;
+    padding: 2px 5px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-print-studio-page .pts-margin-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px 6px;
+    margin-top: 4px;
+}
+
+.ashan-print-studio-page .pts-margin-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #475569;
+}
+
+.ashan-print-studio-page .pts-margin-item input {
+    width: 50px;
+    height: 23px;
+    padding: 1px 4px;
+    border: 1px solid #cbd5e1;
+    border-radius: 3px;
+    font-size: 11.5px;
+}
+
+.ashan-print-studio-page .pts-textarea {
+    width: 100%;
+    min-height: 48px;
+    padding: 4px 6px;
+    font-size: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    font-family: "SimSun", "Songti SC", monospace;
+    resize: vertical;
+}
+
+.ashan-print-studio-page .pts-field-group-lbl {
+    font-size: 11px;
+    font-weight: 700;
+    color: #475569;
+    margin: 7px 0 4px;
+}
+
+.ashan-print-studio-page .pts-field-group-lbl:first-child {
+    margin-top: 0;
+}
+
+.ashan-print-studio-page .pts-field-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ashan-print-studio-page .pts-field-chip {
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 3px;
+    color: #1e293b;
+    cursor: pointer;
+    text-align: left;
+}
+
+.ashan-print-studio-page .pts-field-chip:hover {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-field-chip.is-detail {
+    border-color: #93c5fd;
+    background: #f0f9ff;
+}
+
+.ashan-print-studio-page .pts-field-chip.is-band {
+    border-color: #cbd5e1;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+@media (max-width: 960px) {
+    .ashan-print-studio-page .pts-workspace {
+        flex-direction: column;
+        height: auto;
+    }
+    .ashan-print-studio-page .pts-modules-pane,
+    .ashan-print-studio-page .pts-inspector-pane {
+        width: 100%;
+    }
+}
+
+/* Scoped Version History & Inline Preview Modal (inside Frappe Dialog body) */
+.pts-ver-modal-root {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #0f172a;
+}
+
+.pts-ver-modal-root .pts-hidden {
+    display: none;
+}
+
+.pts-ver-modal-root .pts-ver-summary-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+}
+
+.pts-ver-modal-root .pts-ver-dirty-banner {
+    padding: 7px 12px;
+    margin-bottom: 10px;
+    background: #fffbeb;
+    border: 1px solid #f59e0b;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #92400e;
+}
+
+.pts-ver-modal-root .pts-ver-table-wrap {
+    max-height: calc(74vh - 140px);
+    overflow: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    background: #ffffff;
+}
+
+.pts-ver-modal-root table.pts-ver-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.pts-ver-modal-root table.pts-ver-table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    border-bottom: 1px solid #cbd5e1;
+    border-right: 1px solid #e2e8f0;
+    padding: 7px 8px;
+    font-weight: 700;
+    color: #1e293b;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.pts-ver-modal-root table.pts-ver-table td {
+    border-bottom: 1px solid #e2e8f0;
+    border-right: 1px solid #f1f5f9;
+    padding: 7px 8px;
+    vertical-align: middle;
+    color: #0f172a;
+}
+
+.pts-ver-modal-root table.pts-ver-table tr:hover td {
+    background: #f8fafc;
+}
+
+.pts-ver-modal-root .pts-ver-num-col {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.pts-ver-modal-root .pts-ver-badge-cur {
+    display: inline-block;
+    margin-left: 5px;
+    padding: 1px 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #047857;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 3px;
+}
+
+.pts-ver-modal-root .pts-ver-time-col {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: #475569;
+}
+
+.pts-ver-modal-root .pts-ver-act-cell {
+    white-space: nowrap;
+}
+
+.pts-ver-modal-root .pts-ver-act-btn {
+    height: 24px;
+    padding: 0 8px;
+    margin-right: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #1e293b;
+    cursor: pointer;
+}
+
+.pts-ver-modal-root .pts-ver-act-btn:hover:not(:disabled) {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1d4ed8;
+}
+
+.pts-ver-modal-root .pts-ver-act-btn.is-rollback {
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+.pts-ver-modal-root .pts-ver-act-btn.is-rollback:hover:not(:disabled) {
+    background: #fef2f2;
+    border-color: #dc2626;
+    color: #b91c1c;
+}
+
+.pts-ver-modal-root .pts-ver-preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+}
+
+.pts-ver-modal-root .pts-ver-preview-meta {
+    font-size: 12px;
+    font-weight: 600;
+    color: #1e293b;
+}
+
+.pts-ver-modal-root .pts-ver-preview-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.pts-ver-modal-root .pts-ver-btn {
+    height: 28px;
+    padding: 0 11px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #1e293b;
+    cursor: pointer;
+}
+
+.pts-ver-modal-root .pts-ver-btn.is-primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
+}
+
+.pts-ver-modal-root .pts-ver-btn.is-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.pts-ver-modal-root .pts-ver-preview-stage {
+    max-height: calc(74vh - 140px);
+    overflow: auto;
+    padding: 14px;
+    background: #cbd5e1;
+    border: 1px solid #94a3b8;
+    border-radius: 5px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+}
+
+.pts-ver-modal-root .pts-ver-empty {
+    padding: 28px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: #64748b;
+}
+
+/* =========================================================
+ * Print Title Rows, Mode Switch, Console & Extended Tools
+ * ========================================================= */
+.ashan-print-studio-page .pts-mode-switch {
+    display: inline-flex;
+    align-items: center;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+    margin-left: 8px;
+}
+
+.ashan-print-studio-page .pts-mode-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    line-height: 1.3;
+}
+
+.ashan-print-studio-page .pts-mode-btn.is-active {
+    background: #ffffff;
+    color: #1d4ed8;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.ashan-print-studio-page .pts-row-ruler-td.is-print-title {
+    background: #eff6ff;
+    border-left: 3px solid #0284c7;
+}
+
+.ashan-print-studio-page .pts-row-tag.is-print-title {
+    color: #0369a1;
+    font-weight: 700;
+}
+
+#ashan-print-studio-root td.pts-cell.is-sel {
+    box-shadow: inset 0 0 0 2px #2563eb;
+    background-color: #eff6ff !important;
+}
+
+.ashan-print-studio-page .pts-ed-widget-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    border: 1px solid #93c5fd;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.ashan-print-studio-page .pts-ed-img-preview {
+    max-width: 100%;
+    max-height: 28px;
+    object-fit: contain;
+    vertical-align: middle;
+}
+
+.ashan-print-studio-page .pts-color-select {
+    min-width: 68px;
+}
+
+.ashan-print-studio-page .pts-format-select,
+.ashan-print-studio-page .pts-widget-select {
+    min-width: 84px;
+}
+
+/* Console Management View */
+.ashan-print-studio-page .pts-console-view {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 20px;
+    background: #f8fafc;
+}
+
+.ashan-print-studio-page .pts-console-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    margin-bottom: 14px;
+}
+
+.ashan-print-studio-page .pts-console-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.ashan-print-studio-page .pts-console-chip {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+.ashan-print-studio-page .pts-console-chip.is-active {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
+}
+
+.ashan-print-studio-page .pts-console-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.ashan-print-studio-page .pts-console-search {
+    width: 220px;
+    height: 30px;
+    padding: 4px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    font-size: 12.5px;
+    color: #0f172a;
+    background: #ffffff;
+}
+
+.ashan-print-studio-page .pts-console-table-wrap {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    overflow-x: auto;
+}
+
+.ashan-print-studio-page .pts-console-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    color: #0f172a;
+}
+
+.ashan-print-studio-page .pts-console-table th {
+    background: #f1f5f9;
+    color: #334155;
+    font-weight: 700;
+    font-size: 12px;
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid #cbd5e1;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-console-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid #e2e8f0;
+    vertical-align: middle;
+}
+
+.ashan-print-studio-page .pts-console-table tr:hover td {
+    background: #f8fafc;
+}
+
+.ashan-print-studio-page .pts-console-name-main {
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.ashan-print-studio-page .pts-console-name-sub {
+    font-size: 11px;
+    color: #64748b;
+    font-family: Consolas, Monaco, monospace;
+    margin-top: 2px;
+}
+
+.ashan-print-studio-page .pts-console-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ashan-print-studio-page .pts-status-dot {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+}
+
+.ashan-print-studio-page .pts-status-dot.is-default {
+    border-color: #93c5fd;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-status-dot.is-inactive {
+    border-color: #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+}
+
+/* Canvas Context Menu (positioned via dynamic CSS rule) */
+.ashan-print-studio-page .pts-ctx-menu {
+    position: fixed;
+    z-index: 1200;
+    min-width: 168px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.ashan-print-studio-page .pts-ctx-menu.pts-hidden {
+    display: none;
+}
+
+.ashan-print-studio-page .pts-ctx-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: #0f172a;
+    font-size: 12px;
+    text-align: left;
+    padding: 6px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.ashan-print-studio-page .pts-ctx-item:hover {
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.ashan-print-studio-page .pts-ctx-sep {
+    height: 1px;
+    background: #e2e8f0;
+    margin: 3px 6px;
+}
+
+
