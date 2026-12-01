@@ -348,3 +348,36 @@ def filter_rows_by_company(rows: Iterable[dict], company_field: str = "company",
     if allowed_companies is None:
         return list(rows)
     return [row for row in rows if str(row.get(company_field) or "").strip() in allowed_companies]
+
+
+BILL_FOLDING_ROLES = {"System Manager", "Accounts Manager"}
+
+
+def can_manage_bill_folding(user: str | None = None) -> bool:
+    """Return whether a user may view and toggle Reimbursement Request bill folding."""
+    user = _current_user(user)
+    if _has_system_access(user):
+        return True
+    return bool(BILL_FOLDING_ROLES & set(frappe.get_roles(user)))
+
+
+def apply_bill_folding_if_requested(
+    doc,
+    collapse_in_bill: int | bool = 0,
+    fold_remark: str | None = None,
+    require_fold_remark: bool = False,
+    user: str | None = None,
+) -> None:
+    """Apply bill-folding flag on a Reimbursement Request for authorized managers."""
+    if not int(collapse_in_bill or 0):
+        return
+    if not can_manage_bill_folding(user):
+        frappe.throw("权限不足：仅管理员或财务管理员可设置账单折叠。", frappe.PermissionError)
+    clean_fold_remark = str(fold_remark or "").strip()
+    meta = frappe.get_meta(doc.doctype)
+    if meta.has_field("custom_collapse_in_bill"):
+        doc.custom_collapse_in_bill = 1
+    if clean_fold_remark and meta.has_field("custom_fold_remark"):
+        doc.custom_fold_remark = clean_fold_remark
+
+

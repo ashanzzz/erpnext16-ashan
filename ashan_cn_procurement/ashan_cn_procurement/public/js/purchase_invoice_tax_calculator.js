@@ -127,24 +127,47 @@ ashan.tax.clean_grid_headers = function(frm) {
 };
 
 // 发票类型与发票号联动控制
+ashan.tax.NO_INVOICE_SUPPLIER = "无票供应商";
+
 ashan.tax.handle_invoice_type = function(frm) {
     if (!frm || !frm.fields_dict) return;
     const inv_type = (frm.doc.custom_invoice_type || "").trim();
 
     if (inv_type === "无发票") {
+        if (frm.doc.supplier && frm.doc.supplier !== ashan.tax.NO_INVOICE_SUPPLIER) {
+            frm._prev_supplier_before_no_inv = frm.doc.supplier;
+        }
+        if (frm.doc.supplier !== ashan.tax.NO_INVOICE_SUPPLIER) {
+            frm.set_value("supplier", ashan.tax.NO_INVOICE_SUPPLIER);
+        }
+        frm.set_df_property("supplier", "read_only", 1);
         if (frm.doc.bill_no) {
             frm.set_value("bill_no", "");
         }
         frm.set_df_property("bill_no", "read_only", 1);
         frm.set_df_property("bill_no", "reqd", 0);
         frm.set_df_property("bill_date", "reqd", 0);
-        frm.set_df_property("bill_no", "description", "<span style='color:#64748b; font-size:12px;'>发票类型为【无发票】，无需填写发票号</span>");
+        frm.set_df_property("bill_no", "description", __("发票类型为【无发票】，供应商已锁定为「无票供应商」，无需填写发票号"));
+        (frm.doc.items || []).forEach(function(row) {
+            if (flt(row.custom_tax_rate) !== 0 || flt(row.custom_tax_amount) !== 0) {
+                frappe.model.set_value(row.doctype, row.name, {
+                    custom_tax_rate: 0,
+                    custom_tax_amount: 0
+                });
+            }
+        });
+        ashan.tax.sync_taxes_and_totals(frm);
     } else if (inv_type === "专用发票" || inv_type === "普通发票") {
+        frm.set_df_property("supplier", "read_only", 0);
+        if (frm.doc.supplier === ashan.tax.NO_INVOICE_SUPPLIER && frm._prev_supplier_before_no_inv) {
+            frm.set_value("supplier", frm._prev_supplier_before_no_inv);
+        }
         frm.set_df_property("bill_no", "read_only", 0);
         frm.set_df_property("bill_no", "reqd", 1);
         frm.set_df_property("bill_date", "reqd", 1);
-        frm.set_df_property("bill_no", "description", "<span style='color:#2563eb; font-size:12px;'>* 必须填写发票号（系统自动防重校验）</span>");
+        frm.set_df_property("bill_no", "description", __("必须填写发票号（系统自动防重校验）"));
     } else {
+        frm.set_df_property("supplier", "read_only", 0);
         frm.set_df_property("bill_no", "read_only", 0);
         frm.set_df_property("bill_no", "reqd", 0);
         frm.set_df_property("bill_date", "reqd", 0);
@@ -565,8 +588,11 @@ frappe.ui.form.on("Purchase Invoice Item", {
     },
     item_code: function(frm, cdt, cdn) {
         const row = locals[cdt][cdn];
+        const isNoInv = (frm.doc.custom_invoice_type || "").trim() === "无发票";
         let updates = {};
-        if (row.custom_tax_rate === undefined || row.custom_tax_rate === null || row.custom_tax_rate === "") {
+        if (isNoInv) {
+            updates.custom_tax_rate = 0;
+        } else if (row.custom_tax_rate === undefined || row.custom_tax_rate === null || row.custom_tax_rate === "") {
             updates.custom_tax_rate = 13;
         }
         if (!flt(row.qty)) {
@@ -628,11 +654,37 @@ frappe.ui.form.on("Purchase Invoice Item", {
     },
 
     items_add: function(frm, cdt, cdn) {
+        const isNoInv = (frm.doc.custom_invoice_type || "").trim() === "无发票";
         frappe.model.set_value(cdt, cdn, {
-            custom_tax_rate: 13,
+            custom_tax_rate: isNoInv ? 0 : 13,
             qty: 1
         });
         ashan.tax.clean_grid_headers(frm);
+    }
+});
+
+frappe.ui.form.on("Purchase Receipt", {
+    refresh: function(frm) {
+        if (!frm || frm.is_new() || frm.doc.docstatus !== 1) return;
+        const hasUnbilled = (frm.doc.items || []).some((it) => (flt(it.amount) - flt(it.billed_amt)) > 0.01);
+        if (!hasUnbilled || cint(frm.doc.custom_no_invoice_supplier) === 1) return;
+        frm.add_custom_button(__("勾选无票供应商并生票"), function() {
+            frappe.confirm(
+                __("确认将该入库单【{0}】勾选为无票供应商，并自动生成入库日期（{1}）相同、供应商为「无票供应商」的无票采购发票？", [frm.doc.name, frm.doc.posting_date]),
+                function() {
+                    frappe.call({
+                        method: "ashan_cn_procurement.services.procurement_picker_service.update_quick_purchase_receipt",
+                        args: { name: frm.doc.name, no_invoice_supplier: 1 },
+                        callback: function(r) {
+                            if (r.message && r.message.success) {
+                                frappe.show_alert({ message: r.message.message, indicator: "green" }, 5);
+                                frm.reload_doc();
+                            }
+                        }
+                    });
+                }
+            );
+        });
     }
 });
 

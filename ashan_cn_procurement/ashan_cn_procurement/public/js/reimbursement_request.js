@@ -9,12 +9,14 @@
     const FILTER_OPTIONS_METHOD = "ashan_cn_procurement.reimbursement.api.get_unpaid_purchase_invoice_filter_options";
     const PICKER_ROWS_METHOD = "ashan_cn_procurement.reimbursement.api.get_unpaid_purchase_invoice_picker_rows";
     const BUTTON_LABEL = __("获取未付款发票");
+    const PRINT_BUTTON_LABEL = __("打印整算凭证");
     const MODE_STORAGE_KEY = "ashan_cn_procurement.reimbursement_picker_mode";
 
     frappe.ui.form.on("Reimbursement Request", {
         refresh(frm) {
             lock_invoice_item_grid(frm);
             add_unpaid_invoice_action(frm);
+            add_print_voucher_action(frm);
             add_quick_pay_action(frm);
         },
     });
@@ -24,9 +26,22 @@
     frappe.router.on("change", () => {
         window.setTimeout(() => {
             add_unpaid_invoice_action(window.cur_frm);
+            add_print_voucher_action(window.cur_frm);
             add_quick_pay_action(window.cur_frm);
         }, 150);
     });
+
+    function add_print_voucher_action(frm) {
+        if (!frm || frm.doctype !== "Reimbursement Request" || !frm.page || frm.is_new()) return;
+        frm.remove_custom_button(PRINT_BUTTON_LABEL);
+        frm.add_custom_button(PRINT_BUTTON_LABEL, () => {
+            if (window.AshanUI && typeof AshanUI.openReimbursementPrintPreview === "function") {
+                AshanUI.openReimbursementPrintPreview(frm.doc.name, {
+                    onPrinted: () => frm.reload_doc(),
+                });
+            }
+        });
+    }
 
     function add_unpaid_invoice_action(frm) {
         if (!frm || frm.doctype !== "Reimbursement Request" || !frm.page) return;
@@ -66,6 +81,7 @@
         let refreshTimer;
         let latestRequest = 0;
         const pendingSources = new Map();
+        const invoiceRequestedAmounts = new Map();
         const confirmedImportedSources = new Set();
         const invoiceTypeOptions = ["<option value=\"\">全部类型</option>"]
             .concat(invoiceTypes.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`))
@@ -148,6 +164,7 @@
         });
         $root.on("click", ".rr-picker-clear", () => {
             pendingSources.clear();
+            invoiceRequestedAmounts.clear();
             render_rows();
         });
         $root.on("change", ".rr-picker-select-all", function () {
@@ -160,11 +177,58 @@
             render_rows();
         });
         $root.on("click", ".rr-picker-row", function (event) {
-            if ($(event.target).closest("input, button, select, a, label").length) return;
+            if ($(event.target).closest("input, button, select, a, label, .ashan-quota-occupied-link").length) return;
             const row = rows.find((candidate) => candidate.name === String($(this).data("key")));
             if (!row) return;
             select_row_sources(row, !is_row_fully_selected(row));
             render_rows();
+        });
+        $root.on("click", ".ashan-quota-occupied-link", function (event) {
+            event.stopPropagation();
+            const key = String($(this).data("key"));
+            const row = rows.find((candidate) => candidate.name === key);
+            if (!row) return;
+            const snap = {
+                pi_name: mode === "invoice" ? row.name : row.source_pi,
+                bill_no: row.bill_no,
+                grand_total: row.grand_total,
+                occupied_amount: row.occupied_amount,
+                available_amount: row.available_amount,
+                is_overclaimed: row.is_overclaimed,
+                occupancies: row.occupancies || [],
+            };
+            AshanUI.showInvoiceQuotaOccupancyModal(snap);
+        });
+        $root.on("input change", ".rr-picker-split-input", function (event) {
+            event.stopPropagation();
+            const key = String($(this).data("key"));
+            const row = rows.find((candidate) => candidate.name === key);
+            if (!row) return;
+            const maxAvail = Number(row.available_amount) || 0;
+            let val = flt($(this).val());
+            if (val > maxAvail + 0.01) {
+                val = maxAvail;
+                $(this).val(val.toFixed(2));
+                frappe.show_alert({ message: __("本次金额不能超过剩余可用额度 {0}", [format_yuan(maxAvail)]), indicator: "orange" }, 3);
+            }
+            if (val > 0) {
+                if (mode === "invoice") {
+                    invoiceRequestedAmounts.set(row.name, val);
+                    select_row_sources(row, true);
+                } else {
+                    pendingSources.set(row.source_pi_item, val);
+                }
+            } else {
+                if (mode === "invoice") {
+                    invoiceRequestedAmounts.delete(row.name);
+                }
+                select_row_sources(row, false);
+            }
+            const $tr = $(this).closest("tr");
+            const isSel = is_row_fully_selected(row);
+            $tr.toggleClass("is-selected", isSel);
+            $tr.find(".rr-picker-row-check").prop("checked", isSel);
+            render_summary();
         });
 
         function get_filters() {
@@ -184,9 +248,19 @@
         }
 
         function select_row_sources(row, shouldSelect) {
+            if (mode === "invoice") {
+                if (!shouldSelect) {
+                    invoiceRequestedAmounts.delete(row.name);
+                } else if (!invoiceRequestedAmounts.has(row.name)) {
+                    invoiceRequestedAmounts.set(row.name, Number(row.available_amount) || 0);
+                }
+            }
             source_amounts_for_row(row).forEach(({ name, amount }) => {
-                if (shouldSelect) pendingSources.set(name, amount);
-                else pendingSources.delete(name);
+                if (shouldSelect) {
+                    if (!pendingSources.has(name)) pendingSources.set(name, amount);
+                } else {
+                    pendingSources.delete(name);
+                }
             });
         }
 
@@ -200,6 +274,13 @@
         function is_row_fully_selected(row) {
             const sources = source_amounts_for_row(row);
             return sources.length > 0 && sources.every(({ name }) => pendingSources.has(name));
+        }
+
+        function get_row_requested_amount(row) {
+            if (mode === "invoice") {
+                return invoiceRequestedAmounts.has(row.name) ? invoiceRequestedAmounts.get(row.name) : (Number(row.available_amount) || 0);
+            }
+            return pendingSources.has(row.source_pi_item) ? pendingSources.get(row.source_pi_item) : (Number(row.available_amount) || 0);
         }
 
         function refresh_rows() {
@@ -231,7 +312,7 @@
             imported.forEach((name) => pendingSources.delete(name));
             $root.find(".rr-picker-mode").removeClass("active").filter(`[data-mode="${mode}"]`).addClass("active");
             $root.find(".rr-picker-head").html(render_header());
-            const columnCount = mode === "item" ? 10 : 8;
+            const columnCount = mode === "item" ? 13 : 11;
             const content = rows.length ? rows.map((row) => render_row(row)).join("") :
                 `<tr><td colspan="${columnCount}" class="rr-picker-empty">没有符合条件的可导入来源。</td></tr>`;
             $root.find(".rr-picker-body").html(content);
@@ -244,9 +325,9 @@
 
         function render_header() {
             if (mode === "item") {
-                return `<tr><th style="width:42px"><input type="checkbox" class="rr-picker-select-all" title="全选当前结果"></th><th>单据日期</th><th>发票号</th><th>发票日期</th><th>供应商</th><th>物料名称</th><th>规格</th><th class="rr-picker-amount">数量</th><th>单位</th><th class="rr-picker-amount">可导入待付金额</th></tr>`;
+                return `<tr><th class="col-w-check"><input type="checkbox" class="rr-picker-select-all" title="全选当前结果"></th><th>单据日期</th><th>发票号</th><th>发票日期</th><th>供应商</th><th>物料名称</th><th>规格</th><th class="rr-picker-amount">数量</th><th>单位</th><th class="rr-picker-amount">发票总额</th><th class="rr-picker-amount">已占额度</th><th class="rr-picker-amount">剩余可用</th><th class="rr-picker-amount">本次金额</th></tr>`;
             }
-            return `<tr><th style="width:42px"><input type="checkbox" class="rr-picker-select-all" title="全选当前结果"></th><th>单据日期</th><th>发票号</th><th>发票日期</th><th>发票类型</th><th>供应商</th><th>可导入物料</th><th class="rr-picker-amount">可导入待付金额</th></tr>`;
+            return `<tr><th class="col-w-check"><input type="checkbox" class="rr-picker-select-all" title="全选当前结果"></th><th>单据日期</th><th>发票号</th><th>发票日期</th><th>发票类型</th><th>供应商</th><th>可导入物料</th><th class="rr-picker-amount">发票总额</th><th class="rr-picker-amount">已占额度</th><th class="rr-picker-amount">剩余可用</th><th class="rr-picker-amount">本次金额</th></tr>`;
         }
 
         function render_row(row) {
@@ -255,19 +336,51 @@
             const selected = selectedCount > 0;
             const checked = selectedCount === sources.length && sources.length > 0;
             const check = `<input type="checkbox" class="rr-picker-row-check" data-key="${escapeHtml(row.name)}" data-partial="${selected && !checked}" ${checked ? "checked" : ""}>`;
+            const occAmt = Number(row.occupied_amount) || 0;
+            const occHtml = occAmt > 0
+                ? `<span class="ashan-quota-occupied-link" data-key="${escapeHtml(row.name)}" title="点击查看已占用单据明细">${format_yuan(occAmt)} (${(row.occupancies || []).length}单)</span>`
+                : format_yuan(0);
+            const splitVal = get_row_requested_amount(row);
+            const splitInput = `<input type="number" class="ashan-quota-split-input rr-picker-split-input" data-key="${escapeHtml(row.name)}" value="${flt(splitVal).toFixed(2)}" min="0.01" max="${flt(row.available_amount).toFixed(2)}" step="0.01">`;
             if (mode === "item") {
-                return `<tr class="rr-picker-row ${selected ? "is-selected" : ""}" data-key="${escapeHtml(row.name)}"><td>${check}</td><td>${escapeHtml(row.posting_date || "")}</td><td>${escapeHtml(row.bill_no || row.source_pi)}</td><td>${escapeHtml(row.bill_date || "")}</td><td>${escapeHtml(row.supplier || "")}</td><td>${escapeHtml(row.item_name || "")}</td><td class="rr-picker-item-summary">${escapeHtml(row.description || "")}</td><td class="rr-picker-amount">${format_number(row.qty)}</td><td>${escapeHtml(row.uom || "")}</td><td class="rr-picker-amount">${format_yuan(row.available_amount)}</td></tr>`;
+                return `<tr class="rr-picker-row ${selected ? "is-selected" : ""}" data-key="${escapeHtml(row.name)}"><td>${check}</td><td>${escapeHtml(row.posting_date || "")}</td><td>${escapeHtml(row.bill_no || row.source_pi)}</td><td>${escapeHtml(row.bill_date || "")}</td><td>${escapeHtml(row.supplier || "")}</td><td>${escapeHtml(row.item_name || "")}</td><td class="rr-picker-item-summary">${escapeHtml(row.description || "")}</td><td class="rr-picker-amount">${format_number(row.qty)}</td><td>${escapeHtml(row.uom || "")}</td><td class="rr-picker-amount">${format_yuan(row.grand_total)}</td><td class="rr-picker-amount">${occHtml}</td><td class="rr-picker-amount">${format_yuan(row.available_amount)}</td><td class="rr-picker-amount">${splitInput}</td></tr>`;
             }
-            return `<tr class="rr-picker-row ${selected ? "is-selected" : ""}" data-key="${escapeHtml(row.name)}"><td>${check}</td><td>${escapeHtml(row.posting_date || "")}</td><td>${escapeHtml(row.bill_no || row.name)}</td><td>${escapeHtml(row.bill_date || "")}</td><td>${escapeHtml(row.custom_invoice_type || "")}</td><td>${escapeHtml(row.supplier || "")}</td><td class="rr-picker-item-summary">${escapeHtml(row.item_summary || "—")}</td><td class="rr-picker-amount">${format_yuan(row.available_amount)}</td></tr>`;
+            return `<tr class="rr-picker-row ${selected ? "is-selected" : ""}" data-key="${escapeHtml(row.name)}"><td>${check}</td><td>${escapeHtml(row.posting_date || "")}</td><td>${escapeHtml(row.bill_no || row.name)}</td><td>${escapeHtml(row.bill_date || "")}</td><td>${escapeHtml(row.custom_invoice_type || "")}</td><td>${escapeHtml(row.supplier || "")}</td><td class="rr-picker-item-summary">${escapeHtml(row.item_summary || "—")}</td><td class="rr-picker-amount">${format_yuan(row.grand_total)}</td><td class="rr-picker-amount">${occHtml}</td><td class="rr-picker-amount">${format_yuan(row.available_amount)}</td><td class="rr-picker-amount">${splitInput}</td></tr>`;
         }
 
         function render_summary() {
-            const amount = [...pendingSources.values()].reduce((total, value) => total + value, 0);
+            let amount = 0;
+            if (mode === "invoice") {
+                rows.forEach((row) => {
+                    if (is_row_fully_selected(row)) {
+                        amount += Number(get_row_requested_amount(row)) || 0;
+                    }
+                });
+            } else {
+                amount = [...pendingSources.values()].reduce((total, value) => total + value, 0);
+            }
             $root.find(".rr-picker-count").text(pendingSources.size);
             $root.find(".rr-picker-total").text(format_yuan(amount));
         }
 
+        function get_requested_amounts_payload() {
+            const payload = {};
+            if (mode === "invoice") {
+                rows.forEach((row) => {
+                    if (is_row_fully_selected(row)) {
+                        payload[row.name] = Number(get_row_requested_amount(row)) || 0;
+                    }
+                });
+            } else {
+                pendingSources.forEach((amt, itemName) => {
+                    payload[itemName] = Number(amt) || 0;
+                });
+            }
+            return payload;
+        }
+
         refresh_rows();
+        dialog._get_requested_amounts_payload = get_requested_amounts_payload;
     }
 
     function import_selected_sources(frm, pendingSources, confirmedImportedSources, dialog) {
@@ -278,6 +391,9 @@
         }
         const isNew = frm.is_new();
         const existingSources = (frm.doc.invoice_items || []).map((row) => row.source_pi_item).filter(Boolean);
+        const requestedAmounts = typeof dialog._get_requested_amounts_payload === "function"
+            ? dialog._get_requested_amounts_payload()
+            : {};
         frappe.call({
             method: isNew ? PREVIEW_METHOD : IMPORT_METHOD,
             args: {
@@ -286,6 +402,7 @@
                     excluded_purchase_invoice_item_names: existingSources,
                 } : { reimbursement_request_name: frm.doc.name }),
                 purchase_invoice_item_names: sourceItemNames,
+                requested_amounts: requestedAmounts,
             },
             freeze: true,
             freeze_message: __("正在核验并导入来源明细…"),
@@ -311,6 +428,11 @@
                     message: __("已导入 {0} 行，可报销合计 {1}。", [result.imported_count || 0, format_yuan(result.imported_amount || 0)]),
                     indicator: "green",
                 }, 6);
+            },
+            error(err) {
+                if (window.AshanUI && typeof AshanUI.tryShowQuotaErrorModal === "function") {
+                    AshanUI.tryShowQuotaErrorModal(err);
+                }
             },
         });
     }
@@ -364,7 +486,8 @@
 
     function add_quick_pay_action(frm) {
         if (!frm || frm.doctype !== "Reimbursement Request" || !frm.page) return;
-        if (frm.doc.docstatus !== 1 || frm.doc.payment_status === "Paid" || !frm.doc.company) return;
+        const isPaid = frm.doc.payment_status === "Paid" || frm.doc.payment_status === "已付款" || flt(frm.doc.outstanding_amount) <= 0.0001;
+        if (frm.doc.docstatus !== 1 || isPaid || !frm.doc.company) return;
 
         const group_label = __("创建付款（快捷）");
         frm.remove_custom_button(group_label);
@@ -419,12 +542,14 @@
                                 message: __("付款成功！已生成付款单：{0}", [(res.payment_entries || []).join(", ")]),
                                 indicator: "green",
                             }, 8);
+                            window.AshanUI?.refreshSidebarBadges?.();
                             frm.reload_doc();
                         } else if (res.status === "partial") {
                             frappe.show_alert({
                                 message: __("部分成功：{0}", [(res.payment_entries || []).join(", ")]),
                                 indicator: "orange",
                             }, 8);
+                            window.AshanUI?.refreshSidebarBadges?.();
                             frm.reload_doc();
                         } else {
                             frappe.msgprint({

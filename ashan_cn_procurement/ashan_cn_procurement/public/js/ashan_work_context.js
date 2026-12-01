@@ -16,14 +16,24 @@
         return window.frappe?.datetime?.get_today?.() || new Date().toISOString().slice(0, 10);
     }
 
+    function normalizeDateString(value) {
+        const raw = String(value || "").trim();
+        if (/^\d{8}$/.test(raw)) {
+            return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+        }
+        return raw;
+    }
+
     function normalizeContext(value) {
         const raw = value || {};
         const dateMode = raw.date_mode === DATE_MODE_FIXED ? DATE_MODE_FIXED : DATE_MODE_SYSTEM;
-        const fixedWorkDate = String(
+        const rawDate = normalizeDateString(
             raw.fixed_work_date || (dateMode === DATE_MODE_FIXED ? raw.work_date : "")
-        ).slice(0, 10);
+        );
+        const fixedWorkDate = rawDate.slice(0, 10);
         return {
             company: String(raw.company || "").trim(),
+            last_operated_company: String(raw.last_operated_company || "").trim(),
             date_mode: dateMode,
             work_date: dateMode === DATE_MODE_FIXED ? (fixedWorkDate || getToday()) : getToday(),
             fixed_work_date: dateMode === DATE_MODE_FIXED ? fixedWorkDate : "",
@@ -126,11 +136,101 @@
     function getContext() {
         return {
             company: context.company,
+            last_operated_company: getLastOperatedCompany(),
             date_mode: context.date_mode,
             work_date: getEffectiveWorkDate(),
             fixed_work_date: context.fixed_work_date,
             companies: [...context.companies],
         };
+    }
+
+    function getLastCompanyStorageKey() {
+        const user = String(window.frappe?.session?.user || "guest").trim() || "guest";
+        return `ashan_last_operated_company:${user}`;
+    }
+
+    function extractCompanyNames(candidateCompanies) {
+        const source = Array.isArray(candidateCompanies) && candidateCompanies.length
+            ? candidateCompanies
+            : context.companies;
+        const names = [];
+        (source || []).forEach((item) => {
+            const name = typeof item === "string"
+                ? item.trim()
+                : String(item?.name || item?.company || "").trim();
+            if (name && name !== "All" && name !== ALL_COMPANY_LABEL && !names.includes(name)) {
+                names.push(name);
+            }
+        });
+        return names;
+    }
+
+    function getLastOperatedCompany() {
+        const serverVal = String(context.last_operated_company || "").trim();
+        if (serverVal) return serverVal;
+        try {
+            return String(window.localStorage?.getItem(getLastCompanyStorageKey()) || "").trim();
+        } catch (e) {
+            return "";
+        }
+    }
+
+    function resolveDefaultCompany(candidateCompanies) {
+        const accessible = extractCompanyNames(candidateCompanies);
+        if (accessible.length === 1) {
+            return accessible[0];
+        }
+        const selected = String(context.company || "").trim();
+        if (selected && selected !== "All" && selected !== ALL_COMPANY_LABEL) {
+            if (!accessible.length || accessible.includes(selected)) {
+                return selected;
+            }
+        }
+        const lastComp = getLastOperatedCompany();
+        if (lastComp && (!accessible.length || accessible.includes(lastComp))) {
+            return lastComp;
+        }
+        return "";
+    }
+
+    function recordLastOperatedCompany(companyName) {
+        const clean = String(companyName || "").trim();
+        if (!clean || clean === "All" || clean === ALL_COMPANY_LABEL) {
+            return Promise.resolve(context);
+        }
+        if (context.companies.length && !context.companies.includes(clean)) {
+            return Promise.resolve(context);
+        }
+        context = Object.assign({}, context, { last_operated_company: clean });
+        if (window.frappe?.boot) {
+            frappe.boot.ashan_work_context = context;
+        }
+        try {
+            window.localStorage?.setItem(getLastCompanyStorageKey(), clean);
+        } catch (e) {}
+        if (!window.frappe?.call) {
+            return Promise.resolve(context);
+        }
+        return new Promise((resolve) => {
+            frappe.call({
+                method: "ashan_cn_procurement.services.work_context_service.save_work_context",
+                type: "POST",
+                args: { last_operated_company: clean },
+                freeze: false,
+                callback(response) {
+                    if (response?.message) {
+                        context = normalizeContext(response.message);
+                        if (window.frappe?.boot) {
+                            frappe.boot.ashan_work_context = context;
+                        }
+                    }
+                    resolve(context);
+                },
+                error() {
+                    resolve(context);
+                },
+            });
+        });
     }
 
     function workContextLabel() {
@@ -369,6 +469,12 @@
         const selectedCompany = (companyName === ALL_COMPANY_LABEL || companyName === "全部公司") ? "" : String(companyName || "").trim();
         if (selectedCompany === context.company) return Promise.resolve(context);
 
+        const previousCompany = context.company;
+        // Optimistic immediate UI & listener notification so pages and badges start updating in 0ms
+        // in parallel with persisting the user default on the server.
+        context = Object.assign({}, context, { company: selectedCompany });
+        emitContextChange();
+
         return new Promise((resolve, reject) => {
             frappe.call({
                 method: "ashan_cn_procurement.services.work_context_service.save_work_context",
@@ -383,17 +489,25 @@
                 callback(response) {
                     if (response?.message) {
                         context = normalizeContext(response.message);
-                        emitContextChange();
+                        if (window.frappe?.boot) {
+                            frappe.boot.ashan_work_context = context;
+                        }
                         frappe.show_alert({
                             message: __("默认公司已切换为：" + (context.company || ALL_COMPANY_LABEL)),
                             indicator: "green",
-                        }, 3);
+                        }, 2);
                         resolve(context);
                     } else {
                         resolve(context);
                     }
                 },
                 error(err) {
+                    context = Object.assign({}, context, { company: previousCompany });
+                    emitContextChange();
+                    frappe.show_alert({
+                        message: __("切换默认公司失败，已恢复原公司设置"),
+                        indicator: "red",
+                    }, 3);
                     reject(err);
                 }
             });
@@ -401,10 +515,22 @@
     }
 
     function setWorkDate(dateString) {
-        const newDate = String(dateString || "").trim();
+        const newDate = normalizeDateString(dateString);
         if (!newDate) return Promise.resolve(context);
         const isToday = newDate === getToday();
         const dateMode = isToday ? DATE_MODE_SYSTEM : DATE_MODE_FIXED;
+
+        const prevWorkDate = context.work_date;
+        const prevFixedWorkDate = context.fixed_work_date;
+        const prevDateMode = context.date_mode;
+
+        // Optimistic immediate UI & listener notification so all callers read effective date in 0ms
+        context = Object.assign({}, context, {
+            date_mode: dateMode,
+            work_date: newDate,
+            fixed_work_date: dateMode === DATE_MODE_FIXED ? newDate : "",
+        });
+        emitContextChange();
 
         return new Promise((resolve, reject) => {
             frappe.call({
@@ -431,6 +557,16 @@
                     }
                 },
                 error(err) {
+                    context = Object.assign({}, context, {
+                        date_mode: prevDateMode,
+                        work_date: prevWorkDate,
+                        fixed_work_date: prevFixedWorkDate,
+                    });
+                    emitContextChange();
+                    frappe.show_alert({
+                        message: __("设置业务日期失败，已恢复原设置"),
+                        indicator: "red",
+                    }, 3);
                     reject(err);
                 }
             });
@@ -444,6 +580,9 @@
 
     window.AshanWorkContext = {
         getCompany: () => context.company,
+        getLastOperatedCompany,
+        resolveDefaultCompany,
+        recordLastOperatedCompany,
         getWorkDate: getEffectiveWorkDate,
         getCompanies: () => [...context.companies],
         setCompany,

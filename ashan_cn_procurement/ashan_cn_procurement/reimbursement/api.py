@@ -8,8 +8,11 @@ from ashan_cn_procurement.reimbursement.service import (
     get_unpaid_purchase_invoice_picker_rows as get_unpaid_purchase_invoice_picker_row_data,
     import_purchase_invoice_items,
     normalize_names,
+    recompute_reimbursement_payment_status,
     search_unpaid_purchase_invoices as search_unpaid_purchase_invoice_rows,
 )
+from ashan_cn_procurement.services.authorization_service import assert_company_access
+from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
 
 
 @frappe.whitelist()
@@ -18,6 +21,7 @@ def preview_unpaid_purchase_invoice_items(
     purchase_invoice_names: str | Iterable[str] | None = None,
     purchase_invoice_item_names: str | Iterable[str] | None = None,
     excluded_purchase_invoice_item_names: str | Iterable[str] | None = None,
+    requested_amounts: str | dict | None = None,
 ) -> dict:
     """Read-only preview used before a new reimbursement request is saved."""
     candidates = get_purchase_invoice_item_candidates(
@@ -25,6 +29,7 @@ def preview_unpaid_purchase_invoice_items(
         purchase_invoice_names,
         purchase_invoice_item_names,
         existing_sources=set(normalize_names(excluded_purchase_invoice_item_names)),
+        requested_amounts=requested_amounts,
     )
     return {
         "items": [candidate["row"] for candidate in candidates],
@@ -39,12 +44,14 @@ def import_unpaid_purchase_invoices(
     reimbursement_request_name: str,
     purchase_invoice_names: str | Iterable[str] | None = None,
     purchase_invoice_item_names: str | Iterable[str] | None = None,
+    requested_amounts: str | dict | None = None,
 ) -> dict:
     """Server-authoritative import for the Reimbursement Request form."""
     return import_purchase_invoice_items(
         reimbursement_request_name,
         purchase_invoice_names,
         purchase_invoice_item_names,
+        requested_amounts=requested_amounts,
     )
 
 
@@ -118,39 +125,37 @@ def get_quick_pay_accounts(company: str) -> dict:
 
     accounts = frappe.get_all(
         "Account",
-        filters={"company": company, "account_type": ["in", ["Cash", "Bank"]], "is_group": 0},
+        filters={
+            "company": company,
+            "account_type": ["in", ["Cash", "Bank"]],
+            "is_group": 0,
+            "disabled": 0,
+        },
         fields=["name", "account_name", "account_type"],
         order_by="account_type desc, name asc",
     )
 
     rows = []
     for a in accounts:
-        label = a.account_name
-        if "孟祥山" in a.name:
-            label = f"{a.account_name} (孟祥山出资)"
-        elif "无票" in a.name:
-            label = f"{a.account_name} (无票支出)"
-        elif "其他" in a.name:
-            label = f"{a.account_name} (其他员工垫付)"
-        elif "农行" in a.name or a.account_type == "Bank":
-            label = f"{a.account_name} (对公银行账户)"
+        acc_name = (a.account_name or a.name or "").strip()
         rows.append({
             "paid_from_account": a.name,
-            "label": label,
+            "account_name": acc_name,
+            "label": acc_name,
             "account_type": a.account_type,
         })
 
     def sort_key(x):
-        n = x["paid_from_account"]
+        n = x["account_name"]
         if "孟祥山" in n:
-            return 1
+            return (1, n)
         if "其他" in n:
-            return 2
+            return (2, n)
         if "无票" in n:
-            return 3
-        if "农行" in n or x["account_type"] == "Bank":
-            return 4
-        return 5
+            return (3, n)
+        if x["account_type"] == "Bank" or "银行" in n:
+            return (4, n)
+        return (5, n)
 
     rows.sort(key=sort_key)
     return {"accounts": rows}
@@ -164,7 +169,12 @@ def quick_pay_submit(doc_name: str, paid_from_account: str) -> dict:
     if not paid_from_account:
         frappe.throw(frappe._("缺少参数：paid_from_account"))
 
+    assert_doctype_permission("Reimbursement Request", "read")
+    assert_doctype_permission("Payment Entry", "create")
+    assert_doctype_permission("Payment Entry", "submit")
+
     rr_doc = frappe.get_doc("Reimbursement Request", doc_name)
+    assert_company_access(rr_doc.company)
     if int(rr_doc.docstatus or 0) != 1:
         frappe.throw(frappe._("仅支持已提交(docstatus=1)的报销单"))
 
@@ -175,14 +185,20 @@ def quick_pay_submit(doc_name: str, paid_from_account: str) -> dict:
     if not payable_account:
         payable_account = frappe.db.get_value("Account", {"company": company, "account_type": "Payable", "is_group": 0}, "name")
 
-    mode_of_payment = frappe.db.get_value(
-        "Mode of Payment Account",
-        {"company": company, "default_account": paid_from_account},
-        "parent",
-    )
+    acc_name, acc_type = frappe.db.get_value(
+        "Account", paid_from_account, ["account_name", "account_type"]
+    ) or (None, None)
+    mode_of_payment = None
+    if acc_name and frappe.db.exists("Mode of Payment", {"name": acc_name, "enabled": 1}):
+        mode_of_payment = acc_name
     if not mode_of_payment:
-        acc_type = frappe.db.get_value("Account", paid_from_account, "account_type")
-        mode_of_payment = "银行-农行" if acc_type == "Bank" else "现金-孟祥山"
+        mode_of_payment = frappe.db.get_value(
+            "Mode of Payment Account",
+            {"company": company, "default_account": paid_from_account},
+            "parent",
+        )
+    if not mode_of_payment:
+        mode_of_payment = "银行" if acc_type == "Bank" else "现金-孟祥山"
 
     pi_amount_map: dict[str, float] = {}
     for it in rr_doc.invoice_items:
@@ -234,29 +250,14 @@ def quick_pay_submit(doc_name: str, paid_from_account: str) -> dict:
                 "outstanding_amount": outstanding,
                 "allocated_amount": pay_amt,
             })
-            # AI-GOVERNANCE-EXCEPTION: System payment entry generation for verified invoices
-            pe.insert(ignore_permissions=True)
+            pe.flags.ignore_permissions = False
+            pe.insert()
             pe.submit()
             created_pes.append(pe.name)
         except Exception as e:
             errors.append(f"发票 {pi_name} 付款失败: {str(e)}")
 
-    # Update Reimbursement Request payment status
-    total_paid = 0.0
-    for it in rr_doc.invoice_items:
-        if it.source_pi:
-            pi_out = frappe.db.get_value("Purchase Invoice", it.source_pi, "outstanding_amount") or 0.0
-            if pi_out <= 0.0001:
-                total_paid += frappe.utils.flt(it.amount)
-
-    rem_outstanding = max(0.0, frappe.utils.flt(rr_doc.total_amount) - total_paid)
-    new_status = "Paid" if rem_outstanding <= 0.01 else ("Partial" if total_paid > 0 else "Unpaid")
-
-    frappe.db.set_value("Reimbursement Request", doc_name, {
-        "paid_amount": total_paid,
-        "outstanding_amount": rem_outstanding,
-        "payment_status": new_status,
-    }, update_modified=False)
+    recompute_reimbursement_payment_status([doc_name])
 
     return {
         "status": "success" if created_pes and not errors else ("partial" if created_pes else "failed"),
