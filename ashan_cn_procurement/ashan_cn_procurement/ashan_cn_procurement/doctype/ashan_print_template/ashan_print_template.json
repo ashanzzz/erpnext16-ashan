@@ -1,0 +1,158 @@
+{
+  "name": "Ashan Print Template",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "module": "Ashan CN Procurement",
+  "custom": 0,
+  "istable": 0,
+  "issingle": 0,
+  "track_changes": 1,
+  "autoname": "field:template_code",
+  "title_field": "template_title",
+  "fields": [
+    {
+      "fieldname": "template_code",
+      "fieldtype": "Data",
+      "label": "模板编码",
+      "unique": 1,
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1
+    },
+    {
+      "fieldname": "template_title",
+      "fieldtype": "Data",
+      "label": "模板名称",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1
+    },
+    {
+      "fieldname": "target_doctype",
+      "fieldtype": "Select",
+      "label": "适用单据类型",
+      "options": "Reimbursement Request\nPurchase Order\nPurchase Receipt\nPurchase Invoice\nMaterial Request\nStock Entry\nPayroll Jizhong\nPayroll Qifu",
+      "default": "Reimbursement Request",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1
+    },
+    {
+      "fieldname": "company",
+      "fieldtype": "Link",
+      "label": "适用公司 (留空全公司通用)",
+      "options": "Company",
+      "in_list_view": 1,
+      "in_standard_filter": 1
+    },
+    {
+      "fieldname": "is_default",
+      "fieldtype": "Check",
+      "label": "设为默认模板",
+      "default": "0",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "is_active",
+      "fieldtype": "Check",
+      "label": "启用",
+      "default": "1",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "pagination_mode",
+      "fieldtype": "Select",
+      "label": "明细超行分页模式",
+      "options": "expand\nfixed_page\ncard_per_page",
+      "default": "expand"
+    },
+    {
+      "fieldname": "paper_size",
+      "fieldtype": "Select",
+      "label": "纸张规格",
+      "options": "A4\nA5\nDL\n241-1\nCustom",
+      "default": "A4"
+    },
+    {
+      "fieldname": "orientation",
+      "fieldtype": "Select",
+      "label": "打印方向",
+      "options": "landscape\nportrait",
+      "default": "landscape"
+    },
+    {
+      "fieldname": "current_version",
+      "fieldtype": "Int",
+      "label": "当前版本号",
+      "default": "1",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "last_change_summary",
+      "fieldtype": "Data",
+      "label": "最近变更摘要",
+      "read_only": 1
+    },
+    {
+      "fieldname": "schema_json",
+      "fieldtype": "Long Text",
+      "label": "画布结构定义 (JSON)",
+      "reqd": 1
+    },
+    {
+      "fieldname": "factory_schema_json",
+      "fieldtype": "Long Text",
+      "label": "出厂默认备份 (JSON)",
+      "read_only": 1
+    },
+    {
+      "fieldname": "remarks",
+      "fieldtype": "Small Text",
+      "label": "模板说明"
+    }
+  ],
+  "permissions": [
+    {
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "export": 1,
+      "print": 1,
+      "read": 1,
+      "report": 1,
+      "role": "System Manager",
+      "select": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "export": 1,
+      "print": 1,
+      "read": 1,
+      "report": 1,
+      "role": "Accounts Manager",
+      "select": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "create": 0,
+      "delete": 0,
+      "email": 0,
+      "export": 0,
+      "print": 1,
+      "read": 1,
+      "report": 0,
+      "role": "All",
+      "select": 1,
+      "share": 0,
+      "write": 0
+    }
+  ],
+  "sort_field": "modified",
+  "sort_order": "DESC"
+}

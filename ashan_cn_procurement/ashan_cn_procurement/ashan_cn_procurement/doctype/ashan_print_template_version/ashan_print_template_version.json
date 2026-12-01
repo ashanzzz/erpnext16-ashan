@@ -1,0 +1,155 @@
+{
+  "name": "Ashan Print Template Version",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "module": "Ashan CN Procurement",
+  "custom": 0,
+  "istable": 0,
+  "issingle": 0,
+  "autoname": "hash",
+  "fields": [
+    {
+      "fieldname": "template",
+      "fieldtype": "Link",
+      "label": "所属打印模板",
+      "options": "Ashan Print Template",
+      "reqd": 1,
+      "search_index": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "version_no",
+      "fieldtype": "Int",
+      "label": "版本号",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "source_action",
+      "fieldtype": "Select",
+      "label": "来源动作",
+      "options": "初始基线\n新建模板\n保存修改\n导入覆盖\n恢复出厂\n回滚版本",
+      "default": "保存修改",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "modified_by_user",
+      "fieldtype": "Link",
+      "label": "修改人账号",
+      "options": "User",
+      "reqd": 1
+    },
+    {
+      "fieldname": "modified_by_name",
+      "fieldtype": "Data",
+      "label": "修改人",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "saved_at",
+      "fieldtype": "Datetime",
+      "label": "保存时间",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "template_title",
+      "fieldtype": "Data",
+      "label": "模板名称"
+    },
+    {
+      "fieldname": "target_doctype",
+      "fieldtype": "Data",
+      "label": "适用单据类型"
+    },
+    {
+      "fieldname": "company",
+      "fieldtype": "Data",
+      "label": "适用公司"
+    },
+    {
+      "fieldname": "paper_size",
+      "fieldtype": "Data",
+      "label": "纸张规格"
+    },
+    {
+      "fieldname": "orientation",
+      "fieldtype": "Data",
+      "label": "打印方向"
+    },
+    {
+      "fieldname": "pagination_mode",
+      "fieldtype": "Data",
+      "label": "明细分页模式"
+    },
+    {
+      "fieldname": "schema_hash",
+      "fieldtype": "Data",
+      "label": "结构指纹",
+      "reqd": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "change_summary",
+      "fieldtype": "Data",
+      "label": "变更摘要",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "change_note",
+      "fieldtype": "Small Text",
+      "label": "修改备注"
+    },
+    {
+      "fieldname": "schema_json",
+      "fieldtype": "Long Text",
+      "label": "画布结构快照 (JSON)",
+      "reqd": 1
+    }
+  ],
+  "permissions": [
+    {
+      "create": 1,
+      "delete": 1,
+      "email": 0,
+      "export": 1,
+      "print": 1,
+      "read": 1,
+      "report": 1,
+      "role": "System Manager",
+      "select": 1,
+      "share": 0,
+      "write": 1
+    },
+    {
+      "create": 1,
+      "delete": 1,
+      "email": 0,
+      "export": 1,
+      "print": 1,
+      "read": 1,
+      "report": 1,
+      "role": "Accounts Manager",
+      "select": 1,
+      "share": 0,
+      "write": 1
+    },
+    {
+      "create": 0,
+      "delete": 0,
+      "email": 0,
+      "export": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "role": "All",
+      "select": 1,
+      "share": 0,
+      "write": 0
+    }
+  ],
+  "sort_field": "version_no",
+  "sort_order": "DESC"
+}

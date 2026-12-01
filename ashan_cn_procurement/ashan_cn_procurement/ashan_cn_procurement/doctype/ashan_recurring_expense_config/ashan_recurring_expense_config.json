@@ -30,8 +30,8 @@
       "fieldname": "account_category",
       "fieldtype": "Select",
       "label": "归属账户/流向",
-      "options": "银行-农行\n现金-孟祥山\n现金-无票\n现金-其他\n孟祥山大账\n四大固定支出",
-      "default": "现金-无票",
+      "options": "银行\n现金-孟祥山\n现金-其他\n无票支出\n孟祥山大账\n四大固定支出",
+      "default": "无票支出",
       "reqd": 1,
       "in_list_view": 1
     },
