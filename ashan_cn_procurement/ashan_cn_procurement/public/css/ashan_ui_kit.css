@@ -375,7 +375,9 @@ body[data-theme="dark"] {
 .col-w-supplier   { width: 205px; min-width: 180px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-company    { width: 205px; min-width: 180px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-company-badge,
-.col-w-company-short { width: 72px !important; min-width: 72px !important; max-width: 76px !important; text-align: center !important; white-space: nowrap !important; }
+.col-w-company-short { width: 78px !important; min-width: 76px !important; max-width: 84px !important; text-align: center !important; white-space: nowrap !important; }
+.col-w-tax-inv-type { width: 104px !important; min-width: 96px !important; max-width: 116px !important; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.col-w-pdf-link     { width: 76px !important; min-width: 72px !important; max-width: 84px !important; text-align: center !important; white-space: nowrap !important; }
 .col-w-fluid,
 .col-w-expand,
 .col-w-fill       { width: 250px !important; min-width: 220px !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
@@ -456,6 +458,50 @@ body[data-theme="dark"] {
     width: max-content !important;
     min-width: 100% !important;
     table-layout: fixed !important;
+}
+
+.ashan-table-wrapper > .ashan-data-table.ashan-canonical-table-fit,
+.picker-main-table-scroll > .picker-data-table.ashan-canonical-table-fit,
+.si-table-wrapper > .picker-data-table.ashan-canonical-table-fit,
+.si-table-wrapper > .si-data-table.ashan-canonical-table-fit {
+    width: 100% !important;
+}
+
+.ashan-canonical-table-fit thead th.col-w-fluid,
+.ashan-canonical-table-fit thead th.col-w-expand,
+.ashan-canonical-table-fit thead th.col-w-fill,
+.ashan-canonical-table-fit tbody td.col-w-fluid,
+.ashan-canonical-table-fit tbody td.col-w-expand,
+.ashan-canonical-table-fit tbody td.col-w-fill {
+    width: auto !important;
+    max-width: none !important;
+}
+
+.ashan-data-table td .picker-company-badge,
+.picker-data-table td .picker-company-badge {
+    display: inline;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ashan-color-slate-700, #334155);
+}
+
+.ashan-data-table td .picker-company-badge-qifu,
+.picker-data-table td .picker-company-badge-qifu {
+    color: #1d4ed8;
+}
+
+.ashan-data-table td .picker-company-badge-jizhong,
+.picker-data-table td .picker-company-badge-jizhong {
+    color: #15803d;
+}
+
+.picker-data-table tfoot td.picker-col-sticky-foot {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* 统一表头 (Thead Th)：固定高度、字体大小、加粗、上下垂直居中 */
@@ -1295,6 +1341,79 @@ th.picker-col-sticky-2 {
     color: #1d4ed8;
 }
 
+/* 账期选择浮层：多月范围扩展模式 (Opt-in allowRange) */
+.ashan-period-display-btn.is-range-mode {
+    background: #eff6ff;
+    border-color: #93c5fd;
+    color: #1e40af;
+}
+
+.ashan-period-popover.has-range-mode {
+    width: 298px;
+}
+
+.ashan-period-range-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+.ashan-period-range-preset-btn {
+    padding: 3px 8px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #475569;
+    cursor: pointer;
+}
+
+.ashan-period-range-preset-btn:hover {
+    background: #eff6ff;
+    border-color: #bfdbfe;
+    color: #1d4ed8;
+}
+
+.ashan-period-range-preset-btn.is-active {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+
+.ashan-period-range-hint {
+    margin-bottom: 7px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    font-size: 11px;
+    color: #475569;
+    text-align: center;
+}
+
+.ashan-popover-month-btn.in-range {
+    background: #eff6ff;
+    border-color: #bfdbfe;
+    color: #1d4ed8;
+}
+
+.ashan-popover-month-btn.range-start,
+.ashan-popover-month-btn.range-end {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+
+.ashan-popover-month-btn.in-range-preview:not(.range-start):not(.range-end) {
+    background: #dbeafe;
+    border-color: #93c5fd;
+    color: #1e40af;
+}
+
 
 /* ==========================================================================
    3. 统一公司/实体切换选项卡 (Entity Tab Capsule)
@@ -1850,15 +1969,8 @@ th.picker-col-sticky-2 {
 .si-table-card,
 .picker-table-wrapper.si-table-card,
 .picker-table-wrapper,
-.tax-table-container,
 .sl-table-wrapper,
-.oil-data-table-wrapper,
-.toll-table-wrapper,
-.sec-table-wrapper,
-.env-table-container,
-.mcc-table-wrapper,
-.meal-table-card,
-.emp-table-wrapper {
+.meal-table-card {
     background: #ffffff;
     border: 1px solid var(--ashan-border, #e2e8f0);
     border-radius: var(--ashan-radius-md, 8px);
@@ -1874,14 +1986,34 @@ th.picker-col-sticky-2 {
 .picker-main-table-scroll.si-table-wrapper,
 .picker-main-table-scroll,
 .sl-table-scroll-container,
-.meal-table-wrap {
+.meal-table-wrap,
+.contract-table-wrap,
+.tax-table-container,
+.mcc-table-wrapper,
+.oil-data-table-wrapper,
+.toll-table-wrapper,
+.sec-table-wrapper,
+.env-table-container,
+.emp-table-wrapper {
     width: 100%;
+    background: #ffffff;
     overflow-x: auto;
     overflow-y: auto;
     max-height: calc(100vh - 290px);
     position: relative;
     border-top-left-radius: var(--ashan-radius-md, 8px);
     border-top-right-radius: var(--ashan-radius-md, 8px);
+}
+
+.tax-table-container,
+.mcc-table-wrapper,
+.oil-data-table-wrapper,
+.sec-table-wrapper,
+.env-table-container,
+.emp-table-wrapper {
+    border: 1px solid var(--ashan-border, #e2e8f0);
+    border-radius: var(--ashan-radius-md, 8px);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
 }
 
 /* 底部原生横向滚动条高质感微定制 */
@@ -1935,6 +2067,7 @@ th.picker-col-sticky-2 {
 .ashan-data-table thead th,
 .si-data-table thead th,
 .picker-data-table thead th,
+.contract-main-table thead th,
 .tax-table thead th,
 .sl-table thead th,
 .oil-data-table thead th,
@@ -1956,8 +2089,80 @@ th.picker-col-sticky-2 {
     white-space: nowrap;
     position: sticky;
     top: 0;
-    z-index: 10;
+    z-index: 20;
     box-sizing: border-box;
+}
+
+/* 统一全系统表格层叠基座 (Monotonic Z-Index Scale):
+   tbody(0) < tbody-sticky(5) < tfoot(12) < tfoot-sticky(15) < thead(20) < thead-sticky(25) */
+.ashan-data-table tfoot td,
+.si-data-table tfoot td,
+.picker-data-table tfoot td,
+.contract-main-table tfoot td,
+.sl-table tfoot td,
+.tax-table tfoot td,
+.mcc-table tfoot td,
+.oil-data-table tfoot td,
+.toll-excel-table tfoot td,
+.meal-table tfoot td {
+    position: sticky;
+    bottom: 0;
+    z-index: 12;
+    background-color: var(--ashan-table-footer-bg, #f8fafc);
+}
+
+.ashan-data-table td[data-ashan-sticky-col="1"],
+.picker-data-table td[data-ashan-sticky-col="1"],
+.si-data-table td[data-ashan-sticky-col="1"],
+.contract-main-table td[data-ashan-sticky-col="1"],
+.sl-table td[data-ashan-sticky-col="1"],
+.mcc-table td[data-ashan-sticky-col="1"] {
+    position: sticky;
+    z-index: 5;
+    background-color: var(--ashan-table-row-bg, #ffffff);
+}
+
+.ashan-data-table tbody tr:hover td[data-ashan-sticky-col="1"],
+.picker-data-table tbody tr:hover td[data-ashan-sticky-col="1"],
+.si-data-table tbody tr:hover td[data-ashan-sticky-col="1"],
+.contract-main-table tbody tr:hover td[data-ashan-sticky-col="1"] {
+    background-color: var(--ashan-table-row-bg-hover, #f8fafc);
+}
+
+.ashan-data-table tbody tr.row-selected td[data-ashan-sticky-col="1"],
+.ashan-data-table tbody tr.si-row-checked td[data-ashan-sticky-col="1"],
+.picker-data-table tbody tr.row-selected td[data-ashan-sticky-col="1"],
+.picker-data-table tbody tr.si-row-checked td[data-ashan-sticky-col="1"] {
+    background-color: #eff6ff;
+}
+
+.ashan-data-table tbody tr.ashan-row-draft td[data-ashan-sticky-col="1"],
+.ashan-data-table tbody tr.si-row-draft td[data-ashan-sticky-col="1"],
+.picker-data-table tbody tr.ashan-row-draft td[data-ashan-sticky-col="1"],
+.picker-data-table tbody tr.si-row-draft td[data-ashan-sticky-col="1"] {
+    background-color: #fffdf5;
+}
+
+.ashan-data-table tfoot td[data-ashan-sticky-col="1"],
+.picker-data-table tfoot td[data-ashan-sticky-col="1"],
+.si-data-table tfoot td[data-ashan-sticky-col="1"],
+.contract-main-table tfoot td[data-ashan-sticky-col="1"] {
+    position: sticky;
+    bottom: 0;
+    z-index: 15;
+    background-color: var(--ashan-table-footer-bg, #f8fafc);
+}
+
+.ashan-data-table thead th[data-ashan-sticky-col="1"],
+.picker-data-table thead th[data-ashan-sticky-col="1"],
+.si-data-table thead th[data-ashan-sticky-col="1"],
+.contract-main-table thead th[data-ashan-sticky-col="1"],
+.sl-table thead th[data-ashan-sticky-col="1"],
+.mcc-table thead th[data-ashan-sticky-col="1"] {
+    position: sticky;
+    top: 0;
+    z-index: 25;
+    background-color: var(--ashan-table-header-bg, #f8fafc);
 }
 
 .ashan-data-table tbody td,
@@ -3039,9 +3244,268 @@ th.picker-col-sticky-2 {
     color: var(--ashan-color-text-main, #334155);
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding-bottom: 8px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-bottom: 10px;
     border-bottom: 1px dashed var(--ashan-color-border, #e2e8f0);
+}
+
+.ashan-flow-header-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.ashan-flow-origin-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1d4ed8;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.ashan-flow-pay-summary {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    color: #334155;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-flow-pay-summary.is-settled {
+    background: #f0fdf4;
+    border-color: #bbf7d0;
+    color: #15803d;
+}
+
+.ashan-flow-pay-summary.is-unpaid {
+    background: #fffbeb;
+    border-color: #fde68a;
+    color: #b45309;
+}
+
+.ashan-flow-timeline {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-left: 18px;
+    margin-left: 6px;
+    border-left: 2px solid #e2e8f0;
+}
+
+.ashan-flow-step {
+    position: relative;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 8px 12px;
+    background: #ffffff;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.ashan-flow-step.is-clickable {
+    cursor: pointer;
+}
+
+.ashan-flow-step.is-clickable:hover {
+    border-color: #94a3b8;
+    background: #f8fafc;
+}
+
+.ashan-flow-step.is-current {
+    border-color: #0f766e;
+    background: #f0fdfa;
+}
+
+.ashan-flow-step-dot {
+    position: absolute;
+    left: -24px;
+    top: 13px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #64748b;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 1px #cbd5e1;
+}
+
+.ashan-flow-step-dot.is-current {
+    background: #0f766e;
+    box-shadow: 0 0 0 1px #0f766e;
+}
+
+.ashan-flow-step-dot.is-settled {
+    background: #16a34a;
+    box-shadow: 0 0 0 1px #86efac;
+}
+
+.ashan-flow-step-dot.is-submitted {
+    background: #2563eb;
+    box-shadow: 0 0 0 1px #93c5fd;
+}
+
+.ashan-flow-step-dot.is-draft {
+    background: #d97706;
+    box-shadow: 0 0 0 1px #fcd34d;
+}
+
+.ashan-flow-step-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ashan-flow-step-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ashan-flow-step-type {
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+}
+
+.ashan-flow-step-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    font-family: monospace;
+    color: #0f172a;
+}
+
+.ashan-flow-step.is-clickable .ashan-flow-step-name {
+    color: #0f766e;
+}
+
+.ashan-flow-current-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #ccfbf1;
+    color: #0f766e;
+}
+
+.ashan-flow-step-dates {
+    font-size: 11.5px;
+    color: #64748b;
+    font-family: monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-flow-step-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    color: #475569;
+}
+
+.ashan-flow-step-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.ashan-flow-step-amounts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.ashan-flow-step-outstanding {
+    font-size: 11.5px;
+    color: #b45309;
+    font-weight: 600;
+}
+
+.ashan-flow-cancelled-wrap {
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px dashed #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ashan-flow-cancelled-toggle {
+    align-self: flex-start;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #475569;
+    cursor: pointer;
+}
+
+.ashan-flow-cancelled-toggle:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.ashan-flow-cancelled-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ashan-flow-step.is-cancelled {
+    background: #f8fafc;
+    border-style: dashed;
+    border-color: #cbd5e1;
+    opacity: 0.85;
+}
+
+.ashan-flow-step-name.is-cancelled {
+    text-decoration: line-through;
+    color: #64748b;
+}
+
+.ashan-flow-replaced-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.ashan-pe-remarks-note {
+    margin-top: 10px;
+    padding: 8px 10px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    font-size: 12px;
+    color: #475569;
 }
 
 .picker-detail-table-wrap {
@@ -3335,17 +3799,34 @@ th.picker-col-sticky-2 {
 
 /* ===========================================================================
    全系统表格表头排序交互规范 (Universal Table Header Sort Styles)
+   绝不覆盖 position: sticky！只负责指针、防选中与悬停反馈。
    =========================================================================== */
-.ashan-domain-workbench table thead th:not(.col-w-check):not(.col-w-action):not(.jz-col-check):not(.jz-col-action):not(.qifu-col-action):not([class*="sticky"]),
+.ashan-domain-workbench table thead th:not(.col-w-check):not(.col-w-action):not(.picker-col-checkbox-th):not(.si-i-check):not(.si-action-col):not(.jz-col-check):not(.jz-col-action):not(.qifu-col-action):not([class*="sticky"]),
+.ashan-data-table thead th:not(.col-w-check):not(.col-w-action):not(.picker-col-checkbox-th):not(.si-i-check):not(.si-action-col),
+.picker-data-table thead th:not(.col-w-check):not(.col-w-action):not(.picker-col-checkbox-th),
+.si-data-table thead th:not(.si-i-check):not(.si-action-col),
+.contract-main-table thead th:not(.col-w-action),
+.sl-table thead th:not(.col-w-action),
+.tax-table thead th:not(.col-action),
+.mcc-table thead th,
+.oil-data-table thead th,
+.toll-excel-table thead th,
 .qifu-table thead th:not(.col-w-check):not(.qifu-col-action):not([class*="sticky"]),
 .jz-table thead th:not(.jz-col-check):not(.jz-col-action):not([class*="sticky"]) {
     cursor: pointer !important;
     user-select: none !important;
-    position: relative;
-    transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.ashan-domain-workbench table thead th:not(.col-w-check):not(.col-w-action):not(.jz-col-check):not(.jz-col-action):not(.qifu-col-action):hover,
+.ashan-domain-workbench table thead th:not(.col-w-check):not(.col-w-action):not(.picker-col-checkbox-th):not(.si-i-check):not(.si-action-col):not(.jz-col-check):not(.jz-col-action):not(.qifu-col-action):hover,
+.ashan-data-table thead th:not(.col-w-check):not(.col-w-action):not(.picker-col-checkbox-th):not(.si-i-check):not(.si-action-col):hover,
+.picker-data-table thead th:not(.col-w-check):not(.col-w-action):not(.picker-col-checkbox-th):hover,
+.si-data-table thead th:not(.si-i-check):not(.si-action-col):hover,
+.contract-main-table thead th:not(.col-w-action):hover,
+.sl-table thead th:not(.col-w-action):hover,
+.tax-table thead th:not(.col-action):hover,
+.mcc-table thead th:hover,
+.oil-data-table thead th:hover,
+.toll-excel-table thead th:hover,
 .qifu-table thead th:not(.col-w-check):not(.qifu-col-action):hover,
 .jz-table thead th:not(.jz-col-check):not(.jz-col-action):hover {
     background-color: var(--ashan-action-soft, #f0f7ff) !important;
@@ -3772,15 +4253,29 @@ table tbody tr.qifu-row-invalid {
 }
 
 .ashan-po-item-table .col-w-remarks {
-    min-width: 140px;
+    min-width: 175px;
     width: auto;
 }
 .ashan-po-item-table .col-w-spec {
-    min-width: 120px;
+    min-width: 96px;
+    width: 100px;
+}
+.ashan-po-item-table .col-w-uom {
+    width: 58px;
+    min-width: 54px;
+}
+.ashan-po-item-table .col-w-qty {
+    width: 72px;
+    min-width: 68px;
+}
+.ashan-po-item-table .col-w-tax-rate {
+    width: 66px;
+    min-width: 62px;
 }
 .ashan-po-item-table .col-w-name,
 .ashan-po-item-table .col-w-item-name {
-    min-width: 140px;
+    min-width: 185px;
+    width: 195px;
 }
 .ashan-po-item-table .col-w-action {
     width: 68px;
@@ -5261,19 +5756,25 @@ td.ashan-empty-cell {
 .ashan-layout-managed td.col-w-check {
     position: sticky !important;
     left: 44px !important;
-    width: 44px !important;
-    min-width: 44px !important;
-    max-width: 44px !important;
+    width: 40px !important;
+    min-width: 40px !important;
+    max-width: 40px !important;
     box-sizing: border-box !important;
     z-index: 5 !important;
     box-shadow: 2px 0 5px -1px rgba(0, 0, 0, 0.06) !important;
+}
+
+.ashan-layout-managed thead th {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 20 !important;
 }
 
 .ashan-layout-managed thead th[class*="sticky-1"],
 .ashan-layout-managed thead th[class*="sticky-2"],
 .ashan-layout-managed thead th.col-w-seq,
 .ashan-layout-managed thead th.col-w-check {
-    z-index: 20 !important;
+    z-index: 25 !important;
     top: 0 !important;
     background: var(--ashan-table-header-bg, #f8fafc) !important;
 }
@@ -6917,3 +7418,2127 @@ button.jz-hidden,
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* =========================================================================
+   AshanUI Payroll Workbench Unified Shell & Utility Layer (Qifu / Jizhong SSOT)
+   ========================================================================= */
+.ashan-qifu-workbench,
+.ashan-jizhong-workbench {
+    padding: 10px 16px 14px;
+    background-color: var(--ashan-color-slate-50, #f8fafc);
+    color: var(--ashan-color-slate-900, #0f172a);
+}
+
+.ashan-payroll-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: #ffffff;
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    margin-bottom: 10px;
+}
+
+.ashan-payroll-header-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ashan-payroll-title {
+    font-size: var(--ashan-font-size-page-title, 20px);
+    line-height: var(--ashan-line-height-page-title, 1.3);
+    font-weight: 800;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ashan-payroll-subtitle {
+    font-size: var(--ashan-font-size-meta, 12px);
+    line-height: 1.45;
+    color: #64748b;
+    margin-top: 2px;
+}
+
+.ashan-payroll-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ashan-period-lock-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 175px;
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    white-space: nowrap;
+    box-sizing: border-box;
+}
+
+.ashan-payroll-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.ashan-payroll-kpi-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.ashan-payroll-kpi-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    margin-bottom: 4px;
+}
+
+.ashan-payroll-kpi-val {
+    font-size: var(--ashan-font-size-kpi, 20px);
+    line-height: 1.2;
+    font-weight: 800;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-payroll-kpi-sub {
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 4px;
+    line-height: 1.45;
+}
+
+.ashan-payroll-section-title {
+    margin: 0;
+    font-size: var(--ashan-font-size-section-title, 16px);
+    line-height: 1.35;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.ashan-payroll-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #ffffff;
+    padding: 8px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    margin-bottom: 8px;
+}
+
+.ashan-payroll-toolbar-left,
+.ashan-payroll-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ashan-policy-compact-bar {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+}
+
+.ashan-sheet-header-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+}
+
+.ashan-sheet-header-inline {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.ashan-sheet-meta {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #475569;
+}
+
+.ashan-payroll-tax-group-row th {
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    text-align: center !important;
+    height: var(--ashan-table-header-height, 38px) !important;
+    padding: 6px 8px !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+}
+
+.ashan-payroll-dual-header thead tr:nth-child(2) th {
+    position: sticky !important;
+    top: var(--ashan-table-header-height, 38px) !important;
+    z-index: 21 !important;
+}
+
+/* Shared semantic colors & compact controls (zero inline style replacement) */
+.ashan-text-blue { color: #1d4ed8; }
+.ashan-text-green { color: #15803d; }
+.ashan-text-teal { color: #0f766e; }
+.ashan-text-amber { color: #b45309; }
+.ashan-text-red { color: #dc2626; }
+.ashan-text-slate { color: #334155; }
+.ashan-text-muted { color: #64748b; }
+.ashan-fw-600 { font-weight: 600; }
+.ashan-fw-700 { font-weight: 700; }
+.ashan-fw-800 { font-weight: 800; }
+.ashan-fs-12 { font-size: 12px; }
+.ashan-fs-13 { font-size: 13px; }
+.ashan-flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ashan-flex-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ashan-mb-2 { margin-bottom: 8px; }
+.ashan-mb-3 { margin-bottom: 12px; }
+.ashan-mt-2 { margin-top: 8px; }
+.ashan-cell-bg-blue { background-color: #eff6ff !important; }
+.ashan-cell-bg-amber { background-color: #fffbeb !important; color: #92400e !important; }
+.ashan-cell-bg-orange { background-color: #fff7ed !important; color: #9a3412 !important; }
+.ashan-cell-bg-green { background-color: #f0fdf4 !important; color: #166534 !important; }
+.ashan-cell-bg-red { background-color: #fef2f2 !important; color: #b91c1c !important; }
+.ashan-cell-bg-slate { background-color: #f8fafc !important; }
+.ashan-control-search { width: 210px; height: 32px; }
+.ashan-control-select-sm { width: 130px; height: 32px; }
+.ashan-control-select-md { width: 155px; height: 32px; }
+.ashan-dialog-scroll-box { max-height: 420px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 6px; }
+.ashan-dialog-note { border-radius: 6px; padding: 9px 12px; font-size: 12px; line-height: 1.6; margin-bottom: 10px; border: 1px solid #e2e8f0; background: #f8fafc; color: #334155; }
+.ashan-dialog-note--info { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
+.ashan-dialog-note--warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+.ashan-dialog-note--ok { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+.ashan-dialog-note-muted { font-size: 12px; color: #64748b; line-height: 1.6; margin-bottom: 8px; }
+.ashan-empty-cell { text-align: center !important; padding: 30px 12px !important; color: #94a3b8 !important; }
+.ashan-text-orange { color: #c2410c; }
+.ashan-fs-11 { font-size: 11px; }
+.ashan-link-drill { color: #2563eb; font-weight: 700; text-decoration: underline; cursor: pointer; }
+button.ashan-link-drill {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    line-height: inherit;
+    text-align: left;
+}
+.ashan-flow-bundle-wrap,
+.ashan-flow-siblings-wrap {
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px dashed #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.ashan-flow-bundle-head {
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+}
+.ashan-flow-bundle-table-wrap {
+    max-height: 300px;
+    overflow: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+}
+.ashan-flow-bundle-table {
+    margin: 0 !important;
+    font-size: 12px !important;
+}
+.ashan-flow-bundle-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 4px 8px !important;
+    font-size: 12px !important;
+}
+.ashan-flow-bundle-table tbody td {
+    height: 32px !important;
+    padding: 4px 8px !important;
+    font-size: 12px !important;
+}
+.ashan-tax-drawer-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 12px;
+}
+.ashan-tax-section-title,
+.ashan-tax-section-head {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ashan-color-slate-800, #1e293b);
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #f1f5f9;
+}
+.ashan-tax-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.ashan-tax-info-grid {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 6px 10px;
+    font-size: 12.5px;
+    align-items: baseline;
+}
+.ashan-tax-info-grid .k {
+    color: var(--ashan-color-slate-500, #64748b);
+    font-weight: 500;
+}
+.ashan-tax-info-grid .v {
+    color: var(--ashan-color-slate-950, #0f172a);
+    word-break: break-all;
+}
+.ashan-tax-remark-box {
+    background: var(--ashan-color-slate-50, #f8fafc);
+    border: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+.ashan-tax-items-table tr.row-vv-tax td {
+    background: var(--ashan-color-amber-50, #fffbeb);
+    color: var(--ashan-color-amber-700, #b45309);
+    font-weight: 600;
+}
+.ashan-tax-items-table tr.row-toll td {
+    background: var(--ashan-color-green-50, #f0fdf4);
+    color: var(--ashan-color-green-700, #15803d);
+}
+.ashan-tax-toll-extra {
+    font-size: 11px;
+    color: var(--ashan-color-green-700, #15803d);
+    margin-left: 4px;
+}
+.ashan-tax-pdf-section {
+    margin-top: 12px;
+}
+.ashan-pdf-preview-frame {
+    width: 100%;
+    height: calc(100vh - 155px);
+    min-height: 480px;
+    display: block;
+    border: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    border-radius: 6px;
+    background: #ffffff;
+}
+.ashan-row-warn td { background: #fffbeb !important; }
+.ashan-row-muted td { background: #fbfdff !important; color: #64748b !important; }
+.ashan-row-active td { background: #eff6ff !important; }
+.ashan-table-scroll-box { max-height: 420px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 6px; }
+.ashan-modal-table { margin: 0 !important; font-size: 12px !important; }
+.ashan-modal-table thead th { position: sticky; top: 0; background: #f8fafc; z-index: 2; }
+.ashan-retire-preview-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.7; }
+.ashan-retire-preview-head { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.ashan-retire-preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+
+/* Invoice Quota & Split Occupancy Controls */
+.ashan-quota-split-input {
+    width: 108px;
+    height: 28px;
+    padding: 2px 6px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #0f172a;
+}
+.ashan-quota-split-input:focus {
+    outline: none;
+    border-color: #2563eb;
+}
+.ashan-quota-occupied-link {
+    color: #2563eb;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+}
+.ashan-quota-occupied-link:hover {
+    color: #1d4ed8;
+}
+.ashan-quota-overclaimed-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+    cursor: pointer;
+    margin-left: 4px;
+}
+.ashan-quota-overclaimed-badge:hover {
+    background: #fee2e2;
+}
+.ashan-quota-hint-banner {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.ashan-quota-hint-banner.is-split-ready {
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e3a8a;
+}
+.ashan-quota-hint-banner.is-blocked {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+}
+.ashan-quota-hint-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.ashan-quota-doc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    margin: 0 2px;
+    border-radius: 4px;
+    border: 1px solid #fca5a5;
+    background: #ffffff;
+    color: #b91c1c;
+    font-family: monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    line-height: 1.45;
+}
+.ashan-quota-doc-chip:hover {
+    background: #fee2e2;
+    border-color: #ef4444;
+    text-decoration: underline;
+}
+.ashan-quota-hint-banner.is-split-ready .ashan-quota-doc-chip {
+    border-color: #93c5fd;
+    color: #1d4ed8;
+}
+.ashan-quota-hint-banner.is-split-ready .ashan-quota-doc-chip:hover {
+    background: #dbeafe;
+    border-color: #3b82f6;
+}
+.ashan-modal-above-drawer {
+    z-index: 1068;
+    background: rgba(15, 23, 42, 0.35);
+}
+.ashan-quota-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.ashan-quota-summary-cell {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+.ashan-quota-summary-label {
+    font-size: 11px;
+    color: #64748b;
+    margin-bottom: 2px;
+}
+.ashan-quota-summary-val {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ===========================================================================
+   Title Reminder Pill & Status Button Count Badge (Shared Kit)
+   =========================================================================== */
+.ashan-title-reminder-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.ashan-title-reminder-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    background: var(--ashan-surface, #ffffff);
+    color: var(--ashan-color-slate-700, #334155);
+    white-space: nowrap;
+}
+
+button.ashan-title-reminder-pill {
+    cursor: pointer;
+}
+
+.ashan-title-reminder-pill.is-amber {
+    background: var(--ashan-color-amber-50, #fffbeb);
+    border-color: var(--ashan-color-amber-200, #fcd34d);
+    color: var(--ashan-color-amber-700, #b45309);
+}
+
+button.ashan-title-reminder-pill.is-amber:hover {
+    border-color: var(--ashan-color-amber-700, #b45309);
+}
+
+.ashan-title-reminder-pill.is-done {
+    background: var(--ashan-color-green-50, #f0fdf4);
+    border-color: var(--ashan-color-green-200, #86efac);
+    color: var(--ashan-color-green-700, #15803d);
+}
+
+.ashan-title-reminder-sep {
+    opacity: 0.55;
+}
+
+.ashan-btn-count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    margin-left: 5px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    background: var(--ashan-color-slate-200, #e2e8f0);
+    color: var(--ashan-color-slate-700, #334155);
+}
+
+.ashan-btn-count-badge.is-amber {
+    background: var(--ashan-color-amber-50, #fffbeb);
+    border: 1px solid var(--ashan-color-amber-200, #fcd34d);
+    color: var(--ashan-color-amber-700, #b45309);
+}
+
+.picker-status-btn.active .ashan-btn-count-badge.is-amber,
+.ashan-status-btn.active .ashan-btn-count-badge.is-amber {
+    background: var(--ashan-color-amber-700, #b45309);
+    border-color: var(--ashan-color-amber-700, #b45309);
+    color: #ffffff;
+}
+
+.ashan-btn-count-badge.is-hidden {
+    display: none;
+}
+
+/* =========================================================================
+   Compact Option Pill Strip & Help Badge (Shared Kit - Low-Overhead Spec)
+   ========================================================================= */
+.ashan-option-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--ashan-color-slate-200, #e2e8f0);
+}
+
+.ashan-option-strip--flush {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+
+.ashan-option-strip--lead {
+    margin-top: 0;
+    margin-bottom: 12px;
+    padding-top: 0;
+    padding-bottom: 10px;
+    border-top: none;
+    border-bottom: 1px dashed var(--ashan-color-slate-200, #e2e8f0);
+}
+
+.ashan-option-strip-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--ashan-color-slate-200, #e2e8f0);
+    margin: 0 2px;
+    flex-shrink: 0;
+}
+
+.ashan-option-strip-hint {
+    font-size: 11.5px;
+    color: var(--ashan-color-slate-500, #64748b);
+    line-height: 1.4;
+}
+
+.ashan-option-strip-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ashan-color-slate-600, #475569);
+    margin-right: 2px;
+    white-space: nowrap;
+}
+
+.ashan-option-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 10px;
+    margin: 0;
+    border: 1px solid var(--ashan-color-slate-300, #cbd5e1);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--ashan-color-slate-700, #334155);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.ashan-option-pill:hover {
+    border-color: var(--ashan-color-blue-300, #93c5fd);
+    background: var(--ashan-color-slate-50, #f8fafc);
+}
+
+.ashan-option-pill input[type="checkbox"] {
+    margin: 0;
+    width: 14px;
+    height: 14px;
+    accent-color: var(--ashan-color-blue-600, #2563eb);
+    cursor: pointer;
+}
+
+.ashan-option-pill.is-checked {
+    border-color: var(--ashan-color-blue-300, #93c5fd);
+    background: var(--ashan-color-blue-50, #eff6ff);
+    color: var(--ashan-color-blue-800, #1e40af);
+}
+
+.ashan-option-pill.is-disabled {
+    opacity: 0.55;
+    background: var(--ashan-color-slate-100, #f1f5f9);
+    border-color: var(--ashan-color-slate-200, #e2e8f0);
+    color: var(--ashan-color-slate-500, #64748b);
+    cursor: not-allowed;
+}
+
+.ashan-option-pill.is-disabled input[type="checkbox"] {
+    cursor: not-allowed;
+}
+
+.ashan-option-pill-hint {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ashan-color-slate-500, #64748b);
+}
+
+.ashan-help-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 1px solid var(--ashan-color-blue-200, #bfdbfe);
+    background: #ffffff;
+    color: var(--ashan-color-blue-700, #1d4ed8);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: help;
+    flex-shrink: 0;
+    padding: 0;
+    vertical-align: middle;
+}
+
+.ashan-help-badge-icon {
+    width: 11px;
+    height: 11px;
+    display: block;
+    flex-shrink: 0;
+    pointer-events: none;
+}
+
+.ashan-option-pill.is-checked .ashan-help-badge {
+    border-color: var(--ashan-color-blue-200, #bfdbfe);
+    background: #ffffff;
+    color: var(--ashan-color-blue-700, #1d4ed8);
+}
+
+.ashan-fold-remark-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 240px;
+    min-width: 200px;
+    max-width: 380px;
+}
+
+.ashan-fold-remark-inline-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ashan-color-slate-600, #475569);
+    white-space: nowrap;
+}
+
+.ashan-fold-remark-input {
+    flex: 1;
+    min-width: 150px;
+    height: 30px;
+    padding: 4px 10px;
+    border: 1px solid var(--ashan-color-slate-300, #cbd5e1);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--ashan-color-slate-800, #1e293b);
+    font-size: 12.5px;
+    line-height: 1.3;
+}
+
+.ashan-fold-remark-input:focus {
+    outline: none;
+    border-color: var(--ashan-color-blue-500, #3b82f6);
+}
+
+.ashan-fold-remark-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ashan-color-slate-700, #334155);
+    background: var(--ashan-color-slate-50, #f8fafc);
+    border: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    border-radius: 6px;
+    padding: 4px 10px;
+    min-height: 30px;
+}
+
+.ashan-billing-fold-modal-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.ashan-help-badge:hover,
+.ashan-help-badge:focus-visible {
+    border-color: var(--ashan-color-blue-600, #2563eb);
+    background: var(--ashan-color-blue-50, #eff6ff);
+    color: var(--ashan-color-blue-700, #1d4ed8);
+    outline: none;
+}
+
+/* Field Label / Input with Inline Right Action (e.g. "供应商 *" + "添为新供应商") */
+.ashan-label-action-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 20px;
+}
+
+.ashan-label-action-row > label {
+    margin-bottom: 0;
+}
+
+.ashan-input-action-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.ashan-input-action-row > .picker-suggest-wrapper {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ashan-input-action-row > .picker-suggest-wrapper > input,
+.ashan-input-action-row > .picker-suggest-wrapper > select {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ashan-input-action-row > .ashan-inline-check-action {
+    height: 32px;
+    padding: 0 9px;
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.ashan-inline-check-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 1px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--ashan-color-slate-300, #cbd5e1);
+    background: #ffffff;
+    color: var(--ashan-color-slate-700, #334155);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.ashan-inline-check-action:hover {
+    border-color: var(--ashan-color-blue-300, #93c5fd);
+    background: var(--ashan-color-slate-50, #f8fafc);
+}
+
+.ashan-inline-check-action input[type="checkbox"] {
+    margin: 0;
+    width: 13px;
+    height: 13px;
+    accent-color: var(--ashan-color-blue-600, #2563eb);
+    cursor: pointer;
+}
+
+.ashan-inline-check-action.is-checked {
+    border-color: var(--ashan-color-blue-300, #93c5fd);
+    background: var(--ashan-color-blue-50, #eff6ff);
+    color: var(--ashan-color-blue-800, #1e40af);
+}
+
+.ashan-inline-check-action.is-hidden {
+    display: none;
+}
+
+/* Single-line Compact Mode Strip */
+.ashan-mode-note-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--ashan-color-blue-200, #bfdbfe);
+    background: var(--ashan-color-blue-50, #eff6ff);
+    color: var(--ashan-color-blue-800, #1e40af);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.ashan-mode-note-strip.is-neutral {
+    border-color: var(--ashan-color-slate-300, #cbd5e1);
+    background: var(--ashan-color-slate-50, #f8fafc);
+    color: var(--ashan-color-slate-700, #334155);
+}
+
+.ashan-mode-note-tag {
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.ashan-mode-note-sep {
+    opacity: 0.45;
+}
+
+/* =========================================================================
+   Reimbursement Detail Drawer Refactored Layout & Print Count Badges
+   ========================================================================= */
+.ashan-reim-audit-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-bottom: 10px;
+}
+
+.ashan-reim-print-meta-bar {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    color: #475569;
+}
+
+.ashan-print-count-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 700;
+    line-height: 1.4;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #475569;
+    white-space: nowrap;
+}
+
+.ashan-print-count-pill.is-printed {
+    border-color: #93c5fd;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.ashan-print-count-pill.is-reprint {
+    border-color: #fcd34d;
+    background: #fffbeb;
+    color: #b45309;
+}
+
+.ashan-reim-list-print-tag {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    border: 1px solid #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1.3;
+    vertical-align: middle;
+    white-space: nowrap;
+}
+
+.ashan-reim-overview-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.ashan-reim-overview-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
+    gap: 12px 18px;
+}
+
+.ashan-reim-overview-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.ashan-reim-overview-item.is-span-2 {
+    grid-column: span 2;
+}
+
+.ashan-reim-overview-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #64748b;
+    line-height: 1.3;
+}
+
+.ashan-reim-overview-val {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #0f172a;
+    line-height: 1.4;
+    word-break: break-word;
+}
+
+.ashan-reim-overview-val.is-mono {
+    font-family: var(--ashan-font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-reim-overview-val.is-primary {
+    color: #1d4ed8;
+    font-weight: 800;
+    font-size: 14.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-reim-overview-val.is-paid {
+    color: #15803d;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-reim-overview-val.is-outstanding {
+    color: #b45309;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-reim-finance-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(140px, 1fr));
+    gap: 12px 18px;
+    padding-top: 10px;
+    border-top: 1px dashed #e2e8f0;
+}
+
+.ashan-reim-inv-meta-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    padding: 9px 14px;
+    background: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: 12.5px;
+    color: #1e293b;
+}
+
+.ashan-reim-inv-meta-pair {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.ashan-reim-inv-meta-k {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #64748b;
+    white-space: nowrap;
+}
+
+.ashan-reim-inv-meta-v {
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.ashan-reim-inv-meta-v.is-mono {
+    font-family: var(--ashan-font-mono, monospace);
+}
+
+.ashan-reim-inv-header-total {
+    font-family: var(--ashan-font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #1d4ed8;
+}
+
+/* =========================================================================
+   Dedicated A4 Landscape Reimbursement Voucher Print Preview & 3 Templates
+   (3rd-Gen Intel Safe, Senior-Friendly Large Typography)
+   ========================================================================= */
+.ashan-print-preview-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1095;
+    background: rgba(15, 23, 42, 0.52);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+}
+
+.ashan-print-preview-modal {
+    width: min(1200px, 96vw);
+    max-height: 94vh;
+    background: #e2e8f0;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    box-shadow: 0 4px 8px rgba(15, 23, 42, 0.16);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.ashan-print-preview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 10px 18px;
+    background: #ffffff;
+    border-bottom: 1px solid #cbd5e1;
+    flex-shrink: 0;
+}
+
+.ashan-print-preview-title-wrap {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ashan-print-preview-header-right {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.ashan-print-tpl-select {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #0f172a;
+    background: #ffffff;
+}
+
+.ashan-print-preview-title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.ashan-print-preview-notice {
+    padding: 7px 18px;
+    font-size: 12px;
+    font-weight: 600;
+    border-bottom: 1px solid #cbd5e1;
+    background: #eff6ff;
+    color: #1e40af;
+    flex-shrink: 0;
+}
+
+.ashan-print-preview-notice.is-reprint {
+    background: #fffbeb;
+    color: #b45309;
+    border-bottom-color: #fde68a;
+}
+
+.ashan-print-preview-notice.is-watermark {
+    background: #f8fafc;
+    color: #475569;
+}
+
+.ashan-print-preview-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: auto;
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+}
+
+.ashan-print-preview-scroll > .ashan-reim-voucher-sheet {
+    flex-shrink: 0;
+}
+
+.ashan-print-preview-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    background: #ffffff;
+    border-top: 1px solid #cbd5e1;
+    flex-shrink: 0;
+}
+
+.ashan-print-preview-footer-hint {
+    font-size: 12px;
+    color: #475569;
+    font-weight: 600;
+}
+
+.ashan-print-preview-footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* Base A4 Landscape Voucher Sheet (Unified SimSun Excel Standard) */
+.ashan-reim-voucher-sheet {
+    position: relative;
+    width: 100%;
+    max-width: 1120px;
+    background: #ffffff;
+    border: 1px solid #94a3b8;
+    padding: 16px 20px;
+    color: #000000;
+    font-family: "SimSun", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+    font-variant-emoji: text;
+    font-size: 13px;
+    line-height: 1.25;
+    box-sizing: border-box;
+}
+
+@media print {
+    .ashan-reim-voucher-sheet {
+        border: none;
+        padding: 0;
+        margin: 0;
+        max-width: none;
+        width: 100%;
+    }
+}
+
+.ashan-voucher-watermark {
+    position: absolute;
+    top: 42%;
+    left: 50%;
+    transform: translate(-50%, -50%) rotate(-20deg);
+    font-size: 52px;
+    font-weight: 800;
+    letter-spacing: 8px;
+    color: rgba(0, 0, 0, 0.10);
+    border: 4px solid rgba(0, 0, 0, 0.12);
+    padding: 10px 26px;
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 2;
+}
+
+.ashan-voucher-watermark.is-cancelled {
+    color: rgba(0, 0, 0, 0.14);
+    border-color: rgba(0, 0, 0, 0.16);
+}
+
+.ashan-voucher-print-tag {
+    display: inline-block;
+    padding: 0 5px;
+    border: 1px solid #000000;
+    border-radius: 0;
+    font-size: 12px;
+    font-weight: 700;
+    color: #000000;
+    background: #ffffff;
+    white-space: nowrap;
+}
+
+.ashan-voucher-print-tag.is-reprint {
+    border-color: #000000;
+    color: #000000;
+}
+
+/* Excel Shrink-to-Fit Helpers */
+.ashan-fit-cell {
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.ashan-fit-txt {
+    display: inline-block;
+    white-space: inherit;
+    vertical-align: middle;
+}
+
+.ashan-fit-multiline {
+    max-height: 30px;
+    overflow: hidden;
+    line-height: 1.18;
+    word-break: break-word;
+}
+
+.ashan-fit-multiline.is-tall {
+    max-height: 50px;
+}
+
+.ashan-voucher-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.ashan-voucher-center {
+    text-align: center;
+    white-space: nowrap;
+}
+
+.ashan-voucher-footer-meta {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 12.5px;
+    color: #000000;
+}
+
+.ashan-voucher-footer-left {
+    text-align: left;
+    white-space: nowrap;
+}
+
+.ashan-voucher-footer-center {
+    text-align: center;
+    white-space: nowrap;
+}
+
+.ashan-voucher-footer-right {
+    text-align: right;
+    white-space: nowrap;
+}
+
+/* Column Widths (Excel Colgroup Precision) */
+.ashan-col-w2 { width: 2%; }
+.ashan-col-w2p25 { width: 2.25%; }
+.ashan-col-w2p75 { width: 2.75%; }
+.ashan-col-w3 { width: 3%; }
+.ashan-col-w3p5 { width: 3.5%; }
+.ashan-col-w4 { width: 4%; }
+.ashan-col-w4p25 { width: 4.25%; }
+.ashan-col-w4p5 { width: 4.5%; }
+.ashan-col-w5 { width: 5%; }
+.ashan-col-w5p5 { width: 5.5%; }
+.ashan-col-w5p75 { width: 5.75%; }
+.ashan-col-w6 { width: 6%; }
+.ashan-col-w6p75 { width: 6.75%; }
+.ashan-col-w7 { width: 7%; }
+.ashan-col-w7p5 { width: 7.5%; }
+.ashan-col-w8 { width: 8%; }
+.ashan-col-w8p5 { width: 8.5%; }
+.ashan-col-w9 { width: 9%; }
+.ashan-col-w10 { width: 10%; }
+.ashan-col-w10p25 { width: 10.25%; }
+.ashan-col-w10p5 { width: 10.5%; }
+.ashan-col-w11 { width: 11%; }
+.ashan-col-w11p5 { width: 11.5%; }
+.ashan-col-w12 { width: 12%; }
+.ashan-col-w14 { width: 14%; }
+.ashan-col-w15 { width: 15%; }
+.ashan-col-w16p5 { width: 16.5%; }
+.ashan-col-w17 { width: 17%; }
+.ashan-col-w18 { width: 18%; }
+.ashan-col-w20 { width: 20%; }
+.ashan-col-w20p5 { width: 20.5%; }
+.ashan-col-w22 { width: 22%; }
+.ashan-col-w24 { width: 24%; }
+.ashan-col-w33 { width: 33.3333%; }
+.ashan-col-w34 { width: 33.3334%; }
+
+/* Unified Flat Excel Grid Tables (Zero Nested Misalignment) */
+.ashan-excel-sheet-table,
+.ashan-excel-detail-table,
+.ashan-ringi-cashier-bar {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    border: 2px solid #000000;
+    margin: 0;
+}
+
+.ashan-excel-detail-table {
+    border-top: none;
+}
+
+.ashan-excel-detail-table.is-standalone {
+    border-top: 2px solid #000000;
+    margin-bottom: 8px;
+}
+
+.ashan-ringi-cashier-bar {
+    border-top: none;
+}
+
+.ashan-print-staging-frame {
+    position: fixed;
+    left: -9999px;
+    top: 0;
+    width: 1080px;
+    height: 750px;
+    border: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.ashan-excel-sheet-table th,
+.ashan-excel-sheet-table td,
+.ashan-excel-detail-table th,
+.ashan-excel-detail-table td,
+.ashan-ringi-cashier-bar th,
+.ashan-ringi-cashier-bar td {
+    border: 1px solid #000000;
+    padding: 0 5px;
+    vertical-align: middle;
+    color: #000000;
+    font-family: inherit;
+    font-size: 13px;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
+/* Strict Fixed Row Heights across Upper Form */
+tr.ashan-xl-h26 { height: 26px; }
+.ashan-xl-h26 th:not([rowspan]),
+.ashan-xl-h26 td:not([rowspan]) {
+    height: 26px;
+}
+
+tr.ashan-xl-h24 { height: 24px; }
+.ashan-xl-h24 th:not([rowspan]),
+.ashan-xl-h24 td:not([rowspan]) {
+    height: 24px;
+}
+
+tr.ashan-xl-h30 { height: 30px; }
+.ashan-xl-h30 th:not([rowspan]),
+.ashan-xl-h30 td:not([rowspan]) {
+    height: 30px;
+}
+
+tr.ashan-xl-h34 { height: 34px; }
+.ashan-xl-h34 th:not([rowspan]),
+.ashan-xl-h34 td:not([rowspan]) {
+    height: 34px;
+}
+
+tr.ashan-xl-h28 { height: 28px; }
+.ashan-xl-h28 th:not([rowspan]),
+.ashan-xl-h28 td:not([rowspan]) {
+    height: 28px;
+}
+
+.ashan-ringi-label {
+    background: #f8fafc;
+    font-weight: 700;
+    font-size: 13px;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.ashan-ringi-val {
+    font-size: 13px;
+    font-weight: 400;
+}
+
+.ashan-ringi-title-cell {
+    padding: 3px 8px !important;
+    text-align: left;
+}
+
+.ashan-ringi-title-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.15;
+}
+
+.ashan-ringi-company {
+    font-size: 13px;
+    font-weight: 700;
+    color: #000000;
+    line-height: 1.15;
+}
+
+.ashan-ringi-main-title {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    color: #000000;
+    line-height: 1.25;
+}
+
+.ashan-ringi-sub-meta {
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12.5px;
+    color: #000000;
+}
+
+.ashan-ringi-vertical {
+    writing-mode: vertical-lr;
+    text-orientation: upright;
+    text-align: center;
+    vertical-align: middle;
+    letter-spacing: 3px;
+    font-weight: 700;
+    font-size: 13px;
+    background: #f8fafc;
+    padding: 2px 0 !important;
+    white-space: nowrap;
+}
+
+.ashan-ringi-sign-head {
+    background: #f8fafc;
+    font-weight: 700;
+    font-size: 13px;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.ashan-ringi-sign-box {
+    text-align: center;
+    vertical-align: middle;
+}
+
+.ashan-ringi-sign-date {
+    text-align: center;
+    vertical-align: middle;
+    font-size: 12px;
+    color: #000000;
+    white-space: nowrap;
+}
+
+.ashan-ringi-thick-bottom {
+    border-bottom: 2px solid #000000 !important;
+}
+
+.ashan-ringi-paycell {
+    text-align: center;
+    font-size: 13px;
+    font-weight: 400;
+    color: #000000;
+    white-space: nowrap;
+    padding: 0 2px !important;
+}
+
+.ashan-ringi-paycell.is-checked {
+    font-weight: 700;
+    color: #000000;
+    background: #f1f5f9;
+}
+
+.ashan-ringi-amount-upper {
+    font-size: 13.5px;
+    font-weight: 700;
+}
+
+.ashan-ringi-amount-num {
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-ringi-subject-val {
+    font-size: 14px;
+    font-weight: 700;
+    padding: 0 8px !important;
+}
+
+.ashan-ringi-detail-head th {
+    background: #f8fafc;
+    font-weight: 700;
+    font-size: 13px;
+    text-align: center;
+    height: 30px;
+    border-top: none !important;
+    border-bottom: 1.5px solid #000000 !important;
+    white-space: nowrap;
+}
+
+.ashan-ringi-main-title-center {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 14px;
+    text-indent: 14px;
+    color: #000000;
+    text-align: center;
+    line-height: 1.25;
+}
+
+.ashan-ringi-payline {
+    text-align: center;
+    font-size: 13px;
+    font-weight: 400;
+    color: #000000;
+    white-space: nowrap;
+    letter-spacing: 0.5px;
+}
+
+.ashan-ringi-payopt-gap {
+    display: inline-block;
+    width: 28px;
+}
+
+.ashan-ringi-cashier-inline th {
+    background: #f8fafc;
+    font-weight: 700;
+    text-align: center;
+    height: 34px;
+}
+
+.ashan-ringi-cashier-inline td {
+    height: 34px;
+}
+
+.ashan-excel-detail-table.is-standalone .ashan-ringi-detail-head th {
+    border-top: 2px solid #000000 !important;
+}
+
+.ashan-ringi-detail-row td {
+    height: 28px;
+    font-size: 13px;
+    border-bottom: 1px dotted #64748b !important;
+}
+
+.ashan-ringi-detail-row.is-last td {
+    border-bottom: 1.5px solid #000000 !important;
+}
+
+.ashan-voucher-total-row td {
+    height: 30px;
+    background: #f8fafc;
+    font-weight: 700;
+    font-size: 13px;
+    border-bottom: 2px solid #000000 !important;
+}
+
+.ashan-ringi-cashier-bar th {
+    background: #f8fafc;
+    font-weight: 700;
+    text-align: center;
+    height: 34px;
+    border-top: none !important;
+}
+
+.ashan-ringi-cashier-bar td {
+    height: 34px;
+    border-top: none !important;
+}
+
+.ashan-ringi-cashier-sign {
+    text-align: right;
+    vertical-align: bottom !important;
+    padding-bottom: 4px !important;
+    color: #000000;
+}
+
+/* --- Template 3: Modern Executive Songti --- */
+.ashan-voucher-section-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #000000;
+    margin: 8px 0 4px;
+    padding-left: 6px;
+    border-left: 3px solid #000000;
+}
+
+.ashan-voucher-settlement-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 8px;
+    font-size: 13px;
+    table-layout: fixed;
+    border: 1.5px solid #000000;
+}
+
+.ashan-voucher-settlement-table th,
+.ashan-voucher-settlement-table td {
+    border: 1px solid #1e293b;
+    padding: 4px 6px;
+    height: 28px;
+    vertical-align: middle;
+}
+
+.ashan-voucher-settlement-table th {
+    background: #f8fafc;
+    font-weight: 700;
+    text-align: center;
+}
+
+.ashan-payee-mgr-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ashan-payee-mgr-note {
+    font-size: 12px;
+    color: var(--ashan-color-slate-500, #64748b);
+    line-height: 1.4;
+}
+
+.ashan-payee-mgr-scroll {
+    max-height: 320px;
+    overflow-y: auto;
+    border: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    border-radius: 6px;
+}
+
+.ashan-payee-mgr-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.ashan-payee-mgr-table th,
+.ashan-payee-mgr-table td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    border-right: 1px solid var(--ashan-color-slate-200, #e2e8f0);
+    vertical-align: middle;
+}
+
+.ashan-payee-mgr-table th:last-child,
+.ashan-payee-mgr-table td:last-child {
+    border-right: none;
+}
+
+.ashan-payee-mgr-table th {
+    background: #f8fafc;
+    color: var(--ashan-color-slate-700, #334155);
+    font-size: 12px;
+    font-weight: 700;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+.ashan-payee-mgr-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ashan-payee-suggest-wrap {
+    position: relative;
+    width: 100%;
+}
+
+.ashan-payee-suggest-dropdown {
+    display: none;
+    flex-direction: column;
+    max-height: 268px;
+    overflow: hidden;
+}
+
+.ashan-payee-suggest-dropdown.is-open {
+    display: flex !important;
+}
+
+.ashan-payee-suggest-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 216px;
+    overflow-y: auto;
+}
+
+.ashan-payee-suggest-item {
+    padding: 7px 10px;
+}
+
+.ashan-payee-suggest-item.is-selected {
+    background: #eff6ff;
+}
+
+.ashan-payee-suggest-name {
+    font-weight: 600;
+    color: var(--ashan-color-slate-900, #0f172a);
+    font-size: var(--ashan-font-size-table-body, 13px);
+}
+
+.ashan-payee-suggest-tag {
+    font-size: 11px;
+    font-weight: 600;
+    color: #2563eb;
+}
+
+.ashan-payee-suggest-empty {
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--ashan-color-slate-500, #64748b);
+    text-align: center;
+}
+
+.ashan-payee-suggest-create-btn {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 8px 10px;
+    background: #f8fafc;
+    border-top: 1px dashed var(--ashan-color-slate-300, #cbd5e1);
+    color: #1d4ed8;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    user-select: none;
+}
+
+.ashan-payee-suggest-create-btn:hover,
+.ashan-payee-suggest-create-btn.is-focused {
+    background: #eff6ff;
+    color: #1e40af;
+}
+
+@media (max-width: 768px) {
+    .ashan-reim-overview-grid,
+    .ashan-reim-finance-strip {
+        grid-template-columns: repeat(2, minmax(120px, 1fr));
+    }
+    .ashan-exec-hero {
+        flex-direction: column;
+    }
+    .ashan-exec-summary-grid,
+    .ashan-exec-sign-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+/* ==========================================================================
+   AshanUI.TaxInvoicePicker — 税局发票三合一选择器组件样式
+   ========================================================================== */
+.ashan-ti-hidden {
+    display: none !important;
+}
+
+.ashan-ti-picker-modal {
+    z-index: 1070 !important;
+}
+
+.ashan-ti-btn-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ashan-ti-upload-status {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #2563eb;
+}
+
+.ashan-ti-suggest-dropdown {
+    position: fixed !important;
+    z-index: 99999999 !important;
+    background: #ffffff;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    box-shadow: 0 4px 8px rgba(15, 23, 42, 0.14);
+    min-width: 430px;
+    max-width: min(560px, 90vw);
+    max-height: 290px;
+    overflow-y: auto;
+    display: none;
+    box-sizing: border-box;
+}
+
+.ashan-ti-suggest-dropdown.is-open {
+    display: block !important;
+}
+
+.ashan-ti-suggest-hint {
+    padding: 10px 12px;
+    font-size: 12px;
+    color: #64748b;
+    text-align: left;
+}
+
+.ashan-ti-suggest-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 12px;
+    border-bottom: 1px solid #f1f5f9;
+    cursor: pointer;
+}
+
+.ashan-ti-suggest-item:hover,
+.ashan-ti-suggest-item.is-focused {
+    background: #eff6ff;
+}
+
+.ashan-ti-suggest-item.is-disabled {
+    background: #f8fafc;
+    opacity: 0.72;
+    cursor: not-allowed;
+}
+
+.ashan-ti-suggest-item.is-disabled:hover {
+    background: #f8fafc;
+}
+
+.ashan-ti-suggest-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.ashan-ti-si-no {
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 12.5px;
+    color: #334155;
+    letter-spacing: 0.01em;
+}
+
+.ashan-ti-no-prefix {
+    color: #64748b;
+}
+
+.ashan-ti-no-tail {
+    color: #1d4ed8;
+    font-weight: 700;
+    background: #dbeafe;
+    padding: 0 2px;
+    border-radius: 2px;
+}
+
+.ashan-ti-si-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.ashan-ti-si-total {
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-ti-status-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.ashan-ti-status-tag.is-available {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+}
+
+.ashan-ti-status-tag.is-blocked {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+}
+
+.ashan-ti-status-tag.is-red {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
+.ashan-ti-suggest-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: #64748b;
+}
+
+.ashan-ti-si-seller {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Comparison bar inside PI dialog */
+.ashan-ti-bar-host {
+    margin: 6px 0 10px;
+}
+
+.ashan-ti-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    background: #f8fafc;
+    font-size: 12.5px;
+    color: #1e293b;
+}
+
+.ashan-ti-bar-ok {
+    border-left: 3px solid #16a34a;
+    background: #f0fdf4;
+    border-color: #bbf7d0;
+}
+
+.ashan-ti-bar-warn {
+    border-left: 3px solid #d97706;
+    background: #fffbeb;
+    border-color: #fde68a;
+}
+
+.ashan-ti-bar-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+}
+
+.ashan-ti-bar-meta .ashan-ti-mono {
+    font-family: var(--ashan-font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+}
+
+.ashan-ti-bar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.ashan-ti-diff-ok {
+    color: #15803d;
+    font-weight: 700;
+}
+
+.ashan-ti-diff-warn {
+    color: #b45309;
+    font-weight: 700;
+}
+
+/* Filter Modal */
+.ashan-ti-pm-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ashan-ti-pm-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.ashan-ti-pm-search {
+    flex: 1;
+    min-width: 220px;
+    padding: 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #0f172a;
+    background: #ffffff;
+}
+
+.ashan-ti-pm-filters {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ashan-ti-pm-table-wrap {
+    max-height: 55vh;
+    overflow-y: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    background: #ffffff;
+}
+
+.ashan-ti-pm-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.ashan-ti-pm-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: #f8fafc;
+    color: #334155;
+    font-weight: 700;
+    padding: 8px 10px;
+    border-bottom: 1px solid #cbd5e1;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.ashan-ti-pm-table tbody td {
+    padding: 7px 10px;
+    border-bottom: 1px solid #f1f5f9;
+    color: #1e293b;
+    vertical-align: middle;
+}
+
+.ashan-ti-pm-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.ashan-ti-pm-table .ashan-ti-pm-num {
+    text-align: right;
+    font-family: var(--ashan-font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.ashan-ti-pm-no {
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 12px;
+    color: #1e40af;
+}
+
+.ashan-ti-pm-loading,
+.ashan-ti-pm-empty {
+    text-align: center;
+    padding: 24px 12px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.ashan-ti-pm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+}
+
