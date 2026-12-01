@@ -120,7 +120,6 @@
     margin-bottom: 8px;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
     flex-shrink: 0;
-    transition: all 0.2s ease;
 }
 .jz-workflow-header {
     display: flex;
@@ -150,7 +149,6 @@
     color: #475569;
     background: #f8fafc;
     border: 1px solid #cbd5e1;
-    transition: all 0.15s;
 }
 .jz-btn-toggle-hub:hover {
     color: #ea580c;
@@ -208,11 +206,9 @@
     justify-content: space-between;
     min-height: 90px;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
-    transition: all 0.15s ease;
 }
 .jz-step-card:hover {
     border-color: #cbd5e1;
-    transform: translateY(-1px);
     box-shadow: 0 3px 5px -1px rgba(0, 0, 0, 0.05);
 }
 .jz-step-card.active-step {
@@ -271,7 +267,6 @@
     border: 1px solid #cbd5e1;
     border-radius: 4px;
     cursor: pointer;
-    transition: all 0.12s;
 }
 
 /* 流程中枢折叠态：仅占 32px 高度，极大释放下方大表格空间 */
@@ -308,7 +303,6 @@
     border: 1px solid #cbd5e1;
     border-radius: 6px;
     cursor: pointer;
-    transition: all 0.15s;
     white-space: nowrap;
     display: inline-flex;
     align-items: center;
@@ -495,7 +489,6 @@
     color: #64748b !important;
     border-radius: 4px !important;
     cursor: pointer !important;
-    transition: all 0.15s ease !important;
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -522,7 +515,6 @@
     border-color: #fca5a5 !important;
     background-color: #fef2f2 !important;
     font-weight: 500;
-    transition: all 0.15s;
 }
 .jz-btn-danger-outline:hover:not(:disabled) {
     color: #b91c1c !important;
@@ -545,7 +537,6 @@
     border-radius: 6px !important;
     padding: 5px 14px !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-    transition: all 0.15s ease;
 }
 .jz-btn-stage-confirmation:hover:not(:disabled):not(.jz-btn-stage-cancel) {
     background: #15803d !important;
@@ -613,7 +604,7 @@
     white-space: nowrap !important;
     position: sticky !important;
     top: 0 !important;
-    z-index: 15 !important;
+    z-index: 20 !important;
     height: var(--ashan-table-header-height, 38px) !important;
     min-height: var(--ashan-table-header-height, 38px) !important;
     vertical-align: var(--ashan-table-cell-vertical-align, middle) !important;
@@ -734,7 +725,7 @@
 .jz-table tfoot td {
     position: sticky !important;
     bottom: 0 !important;
-    z-index: 15 !important;
+    z-index: 12 !important;
     background: var(--ashan-table-footer-bg, #f8fafc) !important;
     font-weight: var(--ashan-table-footer-font-weight, 700) !important;
     color: var(--ashan-table-footer-color, #0f172a) !important;
@@ -751,7 +742,7 @@
     position: sticky !important;
     left: 0px !important;
     bottom: 0px !important;
-    z-index: 35 !important;
+    z-index: 16 !important;
     width: 226px !important;
     min-width: 226px !important;
     max-width: 226px !important;
@@ -920,7 +911,6 @@ button.jz-hidden,
     border-right: 1.5px solid currentColor;
     border-bottom: 1.5px solid currentColor;
     transform: rotate(45deg) translateY(-2px);
-    transition: transform 0.16s ease;
 }
 .jz-policy-toggle[aria-expanded="true"] .jz-policy-toggle-icon {
     transform: rotate(225deg) translate(-1px, -1px);
@@ -1275,7 +1265,6 @@ button.jz-hidden,
     padding: 4px 10px;
     font-size: 13px;
     background: #ffffff;
-    transition: border-color 0.2s;
 }
 .jz-search-input:focus {
     border-color: #ea580c;
@@ -1306,7 +1295,6 @@ button.jz-hidden,
     border-radius: 4px;
     cursor: pointer;
     text-decoration: none;
-    transition: all 0.15s ease;
 }
 .jz-btn-action:hover {
     background: #ea580c;
@@ -1798,7 +1786,7 @@ button.jz-hidden,
     position: sticky !important;
     left: 0 !important;
     bottom: 0 !important;
-    z-index: 35 !important;
+    z-index: 16 !important;
     width: 286px !important;
     min-width: 286px !important;
     max-width: 286px !important;
@@ -2405,7 +2393,6 @@ button.jz-hidden,
     cursor: pointer;
     border-bottom: 1px dashed #94a3b8;
     padding-bottom: 1px;
-    transition: color 0.15s, border-color 0.15s;
 }
 
 .ashan-jizhong-workbench .jz-progress-summary-text:hover,
@@ -2472,7 +2459,6 @@ button.jz-hidden,
     border-radius: 4px;
     font-size: 12px;
     cursor: pointer;
-    transition: background 0.12s;
 }
 
 .ashan-jizhong-workbench .jz-progress-popover-item:hover {
@@ -2562,7 +2548,6 @@ button.jz-hidden,
     border: 1px solid #cbd5e1;
     border-radius: 4px;
     cursor: pointer;
-    transition: all 0.15s;
 }
 .ashan-jizhong-workbench .jz-btn-reset-month:hover:not(:disabled) {
     color: #0f172a;
@@ -2714,7 +2699,6 @@ button.jz-hidden,
     border: 2px dashed #cbd5e1;
     border-radius: 8px;
     cursor: pointer;
-    transition: all 0.2s ease;
 }
 .jz-att-upload-card:hover,
 .jz-att-upload-card.is-dragover {
@@ -2737,7 +2721,6 @@ button.jz-hidden,
     border: 1px solid #e2e8f0;
     color: #2563eb;
     flex-shrink: 0;
-    transition: all 0.2s ease;
 }
 .jz-att-upload-card.has-file .jz-att-upload-icon-wrap {
     background: #dcfce7;
@@ -2852,6 +2835,7 @@ button.jz-hidden,
 .ashan-jizhong-workbench .jz-employee-table col.jz-emp-col-social-security { width: 110px; }
 .ashan-jizhong-workbench .jz-employee-table col.jz-emp-col-hf-mode { width: 160px; }
 .ashan-jizhong-workbench .jz-employee-table col.jz-emp-col-housing-fund { width: 110px; }
+.ashan-jizhong-workbench .jz-employee-table col.jz-emp-col-hf-cycle { width: 108px; }
 
 .ashan-jizhong-workbench .jz-employee-table th.jz-emp-col-ss-mode,
 .ashan-jizhong-workbench .jz-employee-table td.jz-emp-col-ss-mode {
@@ -2976,10 +2960,7 @@ button.jz-hidden,
 
 .jz-calc-pulse {
     color: #0284c7 !important;
-    animation: jzPulse 1.5s infinite;
 }
-@keyframes jzPulse {
-    0% { opacity: 0.6; }
     50% { opacity: 1; }
     100% { opacity: 0.6; }
 }
@@ -3327,7 +3308,6 @@ button.jz-hidden,
     background: #eff6ff;
     color: #1d4ed8;
     cursor: pointer;
-    transition: all 0.15s ease;
 }
 
 .jz-tax-threshold-save-btn:hover {
@@ -3405,10 +3385,7 @@ button.jz-hidden,
 .tab-status-dot.status-calc {
     background: #0284c7;
     box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.25);
-    animation: jzPulseDot 1.2s infinite;
 }
-@keyframes jzPulseDot {
-    0% { transform: scale(0.9); opacity: 0.6; }
     50% { transform: scale(1.2); opacity: 1; }
     100% { transform: scale(0.9); opacity: 0.6; }
 }
@@ -3431,11 +3408,8 @@ button.jz-hidden,
     border: 2px solid #bfdbfe;
     border-top-color: #2563eb;
     border-radius: 50%;
-    animation: jzSpin 0.8s linear infinite;
     display: inline-block;
 }
-@keyframes jzSpin {
-    to { transform: rotate(360deg); }
 }
 
 .jz-calculating-overlay {
@@ -3456,7 +3430,6 @@ button.jz-hidden,
     border: 3px solid #e2e8f0;
     border-top-color: #0284c7;
     border-radius: 50%;
-    animation: jzSpin 0.8s linear infinite;
     margin-bottom: 16px;
 }
 .jz-calc-card-title {
@@ -3580,7 +3553,6 @@ button.jz-hidden,
     cursor: help;
     text-decoration: underline dotted #94a3b8;
     text-underline-offset: 3px;
-    transition: background-color 0.15s ease;
 }
 .jz-formula-cell:hover,
 .jz-payroll-matrix-table td.jz-formula-cell:hover {
@@ -3603,12 +3575,9 @@ button.jz-hidden,
     line-height: 1.5;
     pointer-events: none;
     opacity: 0;
-    transform: translateY(4px);
-    transition: opacity 0.16s ease, transform 0.16s ease;
 }
 .jz-formula-popover.visible {
     opacity: 1;
-    transform: translateY(0);
 }
 .jz-popover-title {
     font-weight: 700;
@@ -3735,7 +3704,6 @@ button.jz-hidden,
     background: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 4px;
-    transition: all 0.15s ease;
 }
 .jz-sick-item:hover {
     border-color: #94a3b8;

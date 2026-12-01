@@ -1212,111 +1212,13 @@
     box-shadow: none !important;
 }
 
-/* Tax invoice */
+/* Tax invoice workbench aligns to canonical .picker-page-container tokens */
+.ashan-tax-invoice-workbench {
+    padding: 0 !important;
+}
+
 .ashan-tax-invoice-workbench .tax-inv-wrapper {
     color: var(--ashan-module-secondary);
-}
-
-.ashan-tax-invoice-workbench .tax-inv-top-bar,
-.ashan-tax-invoice-workbench .tax-filter-bar,
-.ashan-tax-invoice-workbench .tax-table-container {
-    background: #fff !important;
-    border: 1px solid var(--ashan-module-border) !important;
-    border-radius: 9px !important;
-    box-shadow: none !important;
-}
-
-.ashan-tax-invoice-workbench .tax-inv-top-bar {
-    padding: 11px 13px !important;
-    margin-bottom: 9px !important;
-}
-
-.ashan-tax-invoice-workbench .tax-inv-title-wrap h2 {
-    margin: 0 !important;
-    color: var(--ashan-module-text) !important;
-    font-size: var(--ashan-font-size-page-title) !important;
-    line-height: var(--ashan-line-height-page-title) !important;
-    font-weight: 720 !important;
-}
-
-.ashan-tax-invoice-workbench .tax-inv-title-wrap .sub-title {
-    margin-top: 3px !important;
-    color: var(--ashan-module-muted) !important;
-    font-size: var(--ashan-font-size-meta) !important;
-    line-height: var(--ashan-line-height-meta) !important;
-}
-
-.ashan-tax-invoice-workbench .tax-kpi-grid {
-    gap: 8px !important;
-    margin-bottom: 9px !important;
-}
-
-.ashan-tax-invoice-workbench .tax-kpi-card {
-    min-height: 70px !important;
-    padding: 9px 11px !important;
-    background: #fff !important;
-    border: 1px solid var(--ashan-module-border) !important;
-    border-radius: 8px !important;
-    box-shadow: none !important;
-}
-
-.ashan-tax-invoice-workbench .tax-kpi-card .kpi-icon {
-    opacity: 0.28;
-    font-size: 17px !important;
-}
-
-.ashan-tax-invoice-workbench .tax-kpi-card .kpi-val {
-    color: var(--ashan-module-text) !important;
-    font-size: var(--ashan-font-size-kpi) !important;
-    line-height: var(--ashan-line-height-kpi) !important;
-    font-weight: 720 !important;
-    font-variant-numeric: tabular-nums;
-}
-
-.ashan-tax-invoice-workbench .tax-kpi-card .kpi-label {
-    color: var(--ashan-module-muted) !important;
-    font-size: var(--ashan-font-size-meta) !important;
-    line-height: var(--ashan-line-height-meta) !important;
-}
-
-.ashan-tax-invoice-workbench .tax-filter-bar {
-    padding: 8px 10px !important;
-    gap: 7px !important;
-    margin-bottom: 8px !important;
-}
-
-.ashan-tax-invoice-workbench .tax-input,
-.ashan-tax-invoice-workbench .tax-btn {
-    min-height: 30px !important;
-    border-radius: 6px !important;
-    box-shadow: none !important;
-    font-size: var(--ashan-font-size-control) !important;
-    line-height: var(--ashan-line-height-control) !important;
-}
-
-.ashan-tax-invoice-workbench .tax-btn-primary {
-    background: #ffffff !important;
-    border: 1px solid #cbd5e1 !important;
-    color: #0f172a !important;
-    font-weight: 600 !important;
-}
-
-.ashan-tax-invoice-workbench .tax-table {
-    font-size: var(--ashan-font-size-table-body) !important;
-    line-height: var(--ashan-line-height-table-body) !important;
-    font-variant-numeric: tabular-nums;
-}
-
-.ashan-tax-invoice-workbench .tax-table th {
-    padding: 7px 8px !important;
-    background: var(--ashan-module-soft) !important;
-    color: var(--ashan-module-secondary) !important;
-    border-color: #e9eef5 !important;
-}
-
-.ashan-tax-invoice-workbench .tax-table td {
-    padding: 6px 8px !important;
-    border-color: #eef2f7 !important;
 }
 
 /* Environmental + special equipment */

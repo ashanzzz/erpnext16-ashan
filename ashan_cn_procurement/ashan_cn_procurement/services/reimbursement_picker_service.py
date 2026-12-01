@@ -8,9 +8,12 @@ import json
 from datetime import date
 import frappe
 from frappe import _
-from frappe.utils import flt, nowdate
+from frappe.core.doctype.access_log.access_log import make_access_log
+from frappe.utils import cint, flt, now_datetime, nowdate
 from ashan_cn_procurement.services.authorization_service import (
+    apply_bill_folding_if_requested,
     assert_company_access,
+    can_manage_bill_folding,
     get_allowed_companies,
 )
 from ashan_cn_procurement.services.permission_query_service import (
@@ -20,6 +23,24 @@ from ashan_cn_procurement.services.permission_query_service import (
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
+from ashan_cn_procurement.overrides.purchase_invoice_tax import (
+    LEGACY_OTHER_SUPPLIER,
+    NO_INVOICE_SUPPLIER,
+    OTHER_SUPPLIER,
+    ensure_no_invoice_supplier,
+    ensure_other_supplier,
+)
+from ashan_cn_procurement.reimbursement.service import (
+    _build_quota_conflict_message,
+    get_purchase_invoice_item_candidates,
+    get_purchase_invoice_quota_snapshot,
+    get_purchase_invoices_quota_map,
+    get_rr_expense_mode_profile,
+    is_real_invoice_no,
+    recompute_reimbursement_payment_status,
+    resolve_rr_expense_mode,
+    resolve_valid_reimbursement_payee,
+)
 
 
 def _meta_has(doctype: str, fieldname: str) -> bool:
@@ -52,33 +73,96 @@ def _get_target_companies(company: str | None = None) -> list[str]:
 # 1. Overview KPIs
 # =========================================================================
 
-@frappe.whitelist()
-def get_reimbursement_picker_overview_kpis(company: str | None = None) -> dict:
-    """Get top 4 KPI cards data for Reimbursement Picker."""
-    assert_doctype_permission("Reimbursement Request", "read")
-    target_companies = _get_target_companies(company)
-    if not target_companies:
+def get_reimbursement_reminder_summary(companies: list[str] | tuple[str, ...] | None) -> dict:
+    """Compute permission-scoped unpaid and draft reminder counts for Reimbursement Request."""
+    can_read_rr = bool(frappe.has_permission("Reimbursement Request", "read"))
+    can_pay = bool(
+        frappe.has_permission("Payment Entry", "create")
+        and frappe.has_permission("Payment Entry", "submit")
+    )
+    comp_list = [str(c).strip() for c in (companies or []) if str(c).strip()]
+    if not can_read_rr or not comp_list:
         return {
-            "pending_rr_count": 0,
-            "pi_count": 0,
-            "pr_count": 0,
+            "can_pay": can_pay,
+            "unpaid_rr_count": 0,
+            "draft_rr_count": 0,
+            "own_draft_rr_count": 0,
+            "sidebar_badge_count": 0,
             "rr_outstanding": 0.0,
         }
 
-    comp_list = target_companies
-
-    # 1. 待结款报销单数量 (包含已提交待结款与草稿)
-    pending_rr_res = frappe.db.sql(
+    unpaid_rows = frappe.db.sql(
         """
-        SELECT COUNT(name) AS cnt
+        SELECT name AS rr_name, outstanding_amount
         FROM `tabReimbursement Request`
         WHERE company IN %(comps)s
-          AND (docstatus = 0 OR (docstatus = 1 AND outstanding_amount > 0))
+          AND docstatus = 1
+          AND outstanding_amount > 0.0001
+        ORDER BY posting_date DESC, name DESC
         """,
         {"comps": comp_list},
         as_dict=True,
     )
-    pending_rr_count = pending_rr_res[0].cnt if pending_rr_res else 0
+    unpaid_rows = filter_rows_by_doctype_permission(unpaid_rows, "Reimbursement Request", "rr_name")
+
+    draft_rows = frappe.db.sql(
+        """
+        SELECT name AS rr_name, owner
+        FROM `tabReimbursement Request`
+        WHERE company IN %(comps)s
+          AND docstatus = 0
+        ORDER BY posting_date DESC, name DESC
+        """,
+        {"comps": comp_list},
+        as_dict=True,
+    )
+    draft_rows = filter_rows_by_doctype_permission(draft_rows, "Reimbursement Request", "rr_name")
+
+    unpaid_rr_count = len(unpaid_rows)
+    rr_outstanding = flt(sum(flt(r.get("outstanding_amount")) for r in unpaid_rows), 2)
+    draft_rr_count = len(draft_rows)
+    current_user = frappe.session.user
+    own_draft_rr_count = sum(1 for r in draft_rows if r.get("owner") == current_user)
+    sidebar_badge_count = unpaid_rr_count if can_pay else own_draft_rr_count
+
+    return {
+        "can_pay": can_pay,
+        "unpaid_rr_count": unpaid_rr_count,
+        "draft_rr_count": draft_rr_count,
+        "own_draft_rr_count": own_draft_rr_count,
+        "sidebar_badge_count": sidebar_badge_count,
+        "rr_outstanding": rr_outstanding,
+    }
+
+
+@frappe.whitelist()
+def get_reimbursement_picker_overview_kpis(company: str | None = None) -> dict:
+    """Get overview KPIs and permission-aware reminder counts for Reimbursement Picker."""
+    assert_doctype_permission("Reimbursement Request", "read")
+    target_companies = _get_target_companies(company)
+    can_auto_issue_stock = bool(
+        frappe.has_permission("Stock Entry", "create")
+        and frappe.has_permission("Stock Entry", "submit")
+    )
+    if not target_companies:
+        return {
+            "pending_rr_count": 0,
+            "unpaid_rr_count": 0,
+            "draft_rr_count": 0,
+            "own_draft_rr_count": 0,
+            "sidebar_badge_count": 0,
+            "can_pay": bool(
+                frappe.has_permission("Payment Entry", "create")
+                and frappe.has_permission("Payment Entry", "submit")
+            ),
+            "pi_count": 0,
+            "pr_count": 0,
+            "rr_outstanding": 0.0,
+            "can_auto_issue_stock": can_auto_issue_stock,
+        }
+
+    comp_list = target_companies
+    summary = get_reimbursement_reminder_summary(comp_list)
 
     # 2. 关联采购发票数量 (现金报销业务)
     pi_count = frappe.db.count(
@@ -100,29 +184,17 @@ def get_reimbursement_picker_overview_kpis(company: str | None = None) -> dict:
         },
     )
 
-    # 4. 待付款结清总额
-    outstanding_res = frappe.db.sql(
-        """
-        SELECT COALESCE(SUM(outstanding_amount), 0.0) AS total_out
-        FROM `tabReimbursement Request`
-        WHERE company IN %(comps)s
-          AND docstatus IN (0, 1)
-          AND outstanding_amount > 0
-        """,
-        {"comps": comp_list},
-        as_dict=True,
-    )
-    rr_outstanding = flt(outstanding_res[0].total_out if outstanding_res else 0.0, 2)
-
     return {
-        "pending_rr_count": pending_rr_count,
+        "pending_rr_count": summary["unpaid_rr_count"],
+        "unpaid_rr_count": summary["unpaid_rr_count"],
+        "draft_rr_count": summary["draft_rr_count"],
+        "own_draft_rr_count": summary["own_draft_rr_count"],
+        "sidebar_badge_count": summary["sidebar_badge_count"],
+        "can_pay": summary["can_pay"],
         "pi_count": pi_count,
         "pr_count": pr_count,
-        "rr_outstanding": rr_outstanding,
-        "can_auto_issue_stock": bool(
-            frappe.has_permission("Stock Entry", "create")
-            and frappe.has_permission("Stock Entry", "submit")
-        ),
+        "rr_outstanding": summary["rr_outstanding"],
+        "can_auto_issue_stock": can_auto_issue_stock,
     }
 
 
@@ -139,12 +211,62 @@ def _format_compact_preview(items: list[str], max_items: int = 2) -> str:
     return "、".join(items[:max_items]) + f" 等{len(items)}项"
 
 
+def _resolve_expense_biz_mode(expense_mode: str | None = None) -> str:
+    """Normalize UI expense_mode ('现金'/'cash', '报销'/'reimburse', '电汇'/'wire') to canonical custom_biz_mode."""
+    raw = str(expense_mode or "").strip()
+    if raw == "现金报销":
+        return "现金报销"
+    return get_rr_expense_mode_profile(raw)["canonical_biz_mode"]
+
+
+def _format_expense_mode_label(biz_mode: str | None, title: str | None = None) -> str:
+    """Return display label for 支出方式 column: strictly 现金, 报销, or 电汇."""
+    return resolve_rr_expense_mode(biz_mode, title)
+
+
+def _append_rr_mode_and_person_filters(
+    where_clauses: list[str],
+    params: dict,
+    filters: dict,
+    *,
+    has_payee_field: bool,
+) -> None:
+    """Apply shared expense_mode and payee/owner search filters cleanly without duplication."""
+    expense_mode = (filters.get("expense_mode") or "").strip().lower()
+    if expense_mode in ("cash", "现金", "现金支付", "现金直付"):
+        where_clauses.append("COALESCE(rr.custom_biz_mode, '') IN ('现金', '现金支付', '现金直付')")
+    elif expense_mode in ("reimburse", "reimbursement", "报销", "报销申请"):
+        where_clauses.append(
+            "(COALESCE(rr.custom_biz_mode, '') NOT IN ('现金', '现金支付', '现金直付') "
+            "AND COALESCE(rr.custom_biz_mode, '') NOT LIKE '%%电汇%%' "
+            "AND NOT (COALESCE(rr.custom_biz_mode, '') = '' AND COALESCE(rr.title, '') LIKE '%%电汇%%'))"
+        )
+    elif expense_mode in ("wire", "电汇", "电汇申请", "自办电汇"):
+        where_clauses.append(
+            "(COALESCE(rr.custom_biz_mode, '') LIKE '%%电汇%%' "
+            "OR (COALESCE(rr.custom_biz_mode, '') = '' AND COALESCE(rr.title, '') LIKE '%%电汇%%'))"
+        )
+
+    person_kw = (filters.get("payee_or_owner") or filters.get("owner") or "").strip()
+    if person_kw:
+        params["owner"] = f"%{person_kw}%"
+        user_match = (
+            "(rr.owner LIKE %(owner)s OR EXISTS ("
+            "SELECT 1 FROM `tabUser` u WHERE u.name = rr.owner AND u.full_name LIKE %(owner)s"
+            "))"
+        )
+        if has_payee_field:
+            where_clauses.append(f"(COALESCE(rr.reimbursement_payee, '') LIKE %(owner)s OR {user_match})")
+        else:
+            where_clauses.append(user_match)
+
+
 @frappe.whitelist()
 def get_reimbursement_picker_doc_summary_rows(
     company: str | None = None,
     filters: dict | str | None = None,
 ) -> dict:
-    """Query doc-level summary rows for 报销申请 with Drafts pinned on TOP."""
+    """Query doc-level summary rows for 整算申请 with Drafts pinned on TOP."""
     assert_doctype_permission("Reimbursement Request", "read")
     target_companies = _get_target_companies(company)
     if not target_companies:
@@ -162,11 +284,19 @@ def get_reimbursement_picker_doc_summary_rows(
 
     match_status = filters.get("match_status", "pending")
     if match_status == "pending":
-        where_clauses.append("(rr.outstanding_amount > 0 OR rr.docstatus = 0)")
+        where_clauses.append("rr.docstatus = 1 AND rr.outstanding_amount > 0.0001")
     elif match_status == "completed":
         where_clauses.append("rr.outstanding_amount <= 0.0001 AND rr.docstatus = 1")
     elif match_status == "draft":
         where_clauses.append("rr.docstatus = 0")
+
+    has_payee_field = _meta_has("Reimbursement Request", "reimbursement_payee")
+    _append_rr_mode_and_person_filters(
+        where_clauses,
+        params,
+        filters,
+        has_payee_field=has_payee_field,
+    )
 
     if filters.get("supplier"):
         where_clauses.append("""
@@ -195,11 +325,12 @@ def get_reimbursement_picker_doc_summary_rows(
         """)
         params["item"] = f"%{filters['item_code'].strip()}%"
 
-    if filters.get("owner"):
-        where_clauses.append("rr.owner LIKE %(owner)s")
-        params["owner"] = f"%{filters['owner'].strip()}%"
-
     where_clause = " AND ".join(where_clauses)
+
+    has_print_count = _meta_has("Reimbursement Request", "print_count")
+    print_count_col = "COALESCE(rr.print_count, 0) AS print_count" if has_print_count else "0 AS print_count"
+    last_printed_at_col = "rr.last_printed_at" if _meta_has("Reimbursement Request", "last_printed_at") else "NULL AS last_printed_at"
+    payee_col = "COALESCE(rr.reimbursement_payee, '') AS reimbursement_payee" if has_payee_field else "'' AS reimbursement_payee"
 
     # 核心：ORDER BY docstatus ASC 将草稿 (0) 永远置顶在最顶部！
     sql = f"""
@@ -211,7 +342,11 @@ def get_reimbursement_picker_doc_summary_rows(
             rr.owner,
             rr.total_amount,
             rr.outstanding_amount,
+            {print_count_col},
+            {last_printed_at_col},
+            {payee_col},
             COALESCE(rr.title, '') AS title,
+            COALESCE(rr.custom_biz_mode, '') AS custom_biz_mode,
             COALESCE(rr.custom_doc_details, '') AS doc_details,
             (
                 SELECT COUNT(rii.name)
@@ -273,6 +408,10 @@ def get_reimbursement_picker_doc_summary_rows(
     can_write = frappe.has_permission("Reimbursement Request", "write")
     can_delete_perm = frappe.has_permission("Reimbursement Request", "delete")
     can_cancel_perm = frappe.has_permission("Reimbursement Request", "cancel")
+    can_pay = bool(
+        frappe.has_permission("Payment Entry", "create")
+        and frappe.has_permission("Payment Entry", "submit")
+    )
     for idx, d in enumerate(raw_docs, 1):
         outstanding = flt(d.outstanding_amount)
         is_draft = False
@@ -317,6 +456,7 @@ def get_reimbursement_picker_doc_summary_rows(
         raw_invoices = [i.strip() for i in (d.raw_invoice_nos or "").split("||") if i.strip()]
         real_invoices = [i for i in raw_invoices if i not in ("0", "无发票", "无票")]
         invoices_list = real_invoices if real_invoices else (["无发票"] if raw_invoices else [])
+        is_no_invoice = bool(not real_invoices)
         primary_invoice = invoices_list[0] if invoices_list else "-"
         other_inv_count = max(0, len(invoices_list) - 1)
         invoice_tooltip = "\n".join(invoices_list) if invoices_list else "-"
@@ -325,11 +465,16 @@ def get_reimbursement_picker_doc_summary_rows(
         inv_count = len(invoices_list)
 
         details_text = d.doc_details or d.auto_items_summary or "-"
+        exp_mode_label = _format_expense_mode_label(d.custom_biz_mode, d.title)
+        payee_name = (d.reimbursement_payee or "").strip() if exp_mode_label == "报销" else ""
 
         rows.append({
             "idx": idx,
             "rr_name": d.rr_name,
             "company": d.company,
+            "custom_biz_mode": d.custom_biz_mode or "报销",
+            "expense_mode_label": exp_mode_label,
+            "reimbursement_payee": payee_name,
             "docstatus": d.docstatus,
             "doc_status": doc_status,
             "is_draft": is_draft,
@@ -353,13 +498,72 @@ def get_reimbursement_picker_doc_summary_rows(
             "total_amount": flt(d.total_amount, 2),
             "outstanding_amount": outstanding,
             "paid_amount": paid_amount,
+            "print_count": cint(d.get("print_count") or 0),
+            "last_printed_at": str(d.get("last_printed_at") or "")[:16],
             "doc_details": details_text,
             "linked_pis": d.linked_pis or "-",
+            "is_no_invoice": is_no_invoice,
+            "can_pay": can_pay,
             "can_write": can_write,
             "can_delete": row_can_delete,
         })
 
     attach_full_doc_details(rows, "rr_name", "Reimbursement Invoice Item")
+
+    all_linked_pis = list({
+        p.strip()
+        for r in rows
+        for p in str(r.get("linked_pis") or "").split("、")
+        if p.strip() and p.strip() != "-"
+    })
+    all_bill_nos = list({
+        inv.strip()
+        for r in rows
+        for inv in str(r.get("invoice_nos") or "").split("、")
+        if is_real_invoice_no(inv)
+    })
+    bill_to_pi = {}
+    if all_bill_nos:
+        for b_row in frappe.db.sql(
+            "SELECT name, bill_no FROM `tabPurchase Invoice` WHERE docstatus < 2 AND bill_no IN %(bills)s",
+            {"bills": all_bill_nos},
+            as_dict=True,
+        ):
+            bill_to_pi[b_row.bill_no.strip()] = b_row.name
+    combined_pis = list(dict.fromkeys(all_linked_pis + list(bill_to_pi.values())))
+    quota_map = get_purchase_invoices_quota_map(combined_pis) if combined_pis else {}
+    for r in rows:
+        pi_list = [p.strip() for p in str(r.get("linked_pis") or "").split("、") if p.strip() and p.strip() != "-"]
+        for inv in str(r.get("invoice_nos") or "").split("、"):
+            if is_real_invoice_no(inv) and inv.strip() in bill_to_pi:
+                mapped_pi = bill_to_pi[inv.strip()]
+                if mapped_pi not in pi_list:
+                    pi_list.append(mapped_pi)
+        pi_inv_types = [
+            quota_map[p].get("custom_invoice_type")
+            for p in pi_list
+            if p in quota_map and quota_map[p].get("custom_invoice_type")
+        ]
+        if pi_inv_types:
+            r["is_no_invoice"] = all(t == "无发票" for t in pi_inv_types)
+        overclaimed_pis = [quota_map[p] for p in pi_list if p in quota_map and quota_map[p].get("is_overclaimed")]
+        r["is_overclaimed"] = bool(overclaimed_pis)
+        if overclaimed_pis:
+            first_snap = overclaimed_pis[0]
+            r["overclaimed_pi"] = first_snap.get("pi_name")
+            r["overclaimed_bill_no"] = first_snap.get("bill_no")
+            r["overclaimed_amount"] = first_snap.get("overclaimed_amount")
+            r["occupancies"] = first_snap.get("occupancies") or []
+            r["quota_snapshot"] = {
+                "pi_name": first_snap.get("pi_name"),
+                "bill_no": first_snap.get("bill_no"),
+                "grand_total": first_snap.get("grand_total"),
+                "occupied_amount": first_snap.get("occupied_amount"),
+                "available_amount": first_snap.get("available_amount"),
+                "is_overclaimed": True,
+                "occupancies": first_snap.get("occupancies") or [],
+            }
+
     return {
         "rows": rows,
         "total_count": len(rows),
@@ -377,7 +581,7 @@ def get_reimbursement_picker_rows(
     company: str | None = None,
     filters: dict | str | None = None,
 ) -> dict:
-    """Query item detail rows for 报销申请 with Drafts pinned on TOP."""
+    """Query item detail rows for 整算申请 with Drafts pinned on TOP."""
     assert_doctype_permission("Reimbursement Request", "read")
     target_companies = _get_target_companies(company)
     if not target_companies:
@@ -395,11 +599,19 @@ def get_reimbursement_picker_rows(
 
     match_status = filters.get("match_status", "pending")
     if match_status == "pending":
-        where_clauses.append("rr.outstanding_amount > 0")
+        where_clauses.append("rr.docstatus = 1 AND rr.outstanding_amount > 0.0001")
     elif match_status == "completed":
         where_clauses.append("rr.outstanding_amount <= 0.0001 AND rr.docstatus = 1")
     elif match_status == "draft":
         where_clauses.append("rr.docstatus = 0")
+
+    has_payee_field = _meta_has("Reimbursement Request", "reimbursement_payee")
+    _append_rr_mode_and_person_filters(
+        where_clauses,
+        params,
+        filters,
+        has_payee_field=has_payee_field,
+    )
 
     if filters.get("supplier"):
         where_clauses.append("rii.supplier LIKE %(supp)s")
@@ -413,19 +625,21 @@ def get_reimbursement_picker_rows(
         where_clauses.append("(rii.item_name LIKE %(item)s OR rii.description LIKE %(item)s)")
         params["item"] = f"%{filters['item_code'].strip()}%"
 
-    if filters.get("owner"):
-        where_clauses.append("rr.owner LIKE %(owner)s")
-        params["owner"] = f"%{filters['owner'].strip()}%"
-
     where_clause = " AND ".join(where_clauses)
     inv_type_col = "rii.invoice_type" if _meta_has("Reimbursement Invoice Item", "invoice_type") else "'专用发票'"
     inv_date_col = "rii.invoice_date" if _meta_has("Reimbursement Invoice Item", "invoice_date") else "rr.posting_date"
+    tax_rate_col = "rii.tax_rate" if _meta_has("Reimbursement Invoice Item", "tax_rate") else "0"
+    tax_amt_col = "rii.tax_amount" if _meta_has("Reimbursement Invoice Item", "tax_amount") else "0"
+    payee_col = "COALESCE(rr.reimbursement_payee, '') AS reimbursement_payee" if has_payee_field else "'' AS reimbursement_payee"
 
     sql = f"""
         SELECT
             rii.name AS item_row_name,
             rr.name AS rr_name,
             rr.company,
+            COALESCE(rr.custom_biz_mode, '') AS custom_biz_mode,
+            COALESCE(rr.title, '') AS title,
+            {payee_col},
             rr.docstatus,
             rr.posting_date,
             rr.owner,
@@ -440,7 +654,9 @@ def get_reimbursement_picker_rows(
             rii.supplier,
             rii.source_pi,
             {inv_type_col} AS invoice_type,
-            {inv_date_col} AS invoice_date
+            {inv_date_col} AS invoice_date,
+            {tax_rate_col} AS tax_rate,
+            {tax_amt_col} AS tax_amount
         FROM `tabReimbursement Invoice Item` rii
         INNER JOIN `tabReimbursement Request` rr ON rii.parent = rr.name
         WHERE {where_clause}
@@ -468,11 +684,17 @@ def get_reimbursement_picker_rows(
             status_label = "已结清"
             row_can_delete = False
 
+        exp_mode_label = _format_expense_mode_label(it.custom_biz_mode, it.title)
+        payee_name = (it.reimbursement_payee or "").strip() if exp_mode_label == "报销" else ""
+
         rows.append({
             "idx": idx,
             "item_row_name": it.item_row_name,
             "rr_name": it.rr_name,
             "company": it.company,
+            "custom_biz_mode": it.custom_biz_mode or "报销",
+            "expense_mode_label": exp_mode_label,
+            "reimbursement_payee": payee_name,
             "docstatus": it.docstatus,
             "posting_date": str(it.posting_date or ""),
             "owner": it.owner,
@@ -480,6 +702,8 @@ def get_reimbursement_picker_rows(
             "spec": it.spec or "-",
             "qty": flt(it.qty, 2),
             "rate": flt(it.rate, 2),
+            "tax_rate": flt(getattr(it, "tax_rate", 0), 2),
+            "tax_amount": flt(getattr(it, "tax_amount", 0), 2),
             "amount": flt(it.amount, 2),
             "invoice_no": "无发票" if str(it.invoice_no or "").strip() == "0" else (it.invoice_no or "-"),
             "supplier": it.supplier or "-",
@@ -490,6 +714,33 @@ def get_reimbursement_picker_rows(
             "can_write": can_write,
             "can_delete": row_can_delete,
         })
+
+    all_item_pis = list({r.get("source_pi") for r in rows if r.get("source_pi") and r.get("source_pi") != "-"})
+    all_item_bills = list({r.get("invoice_no") for r in rows if is_real_invoice_no(r.get("invoice_no"))})
+    item_bill_to_pi = {}
+    if all_item_bills:
+        for b_row in frappe.db.sql(
+            "SELECT name, bill_no FROM `tabPurchase Invoice` WHERE docstatus < 2 AND bill_no IN %(bills)s",
+            {"bills": all_item_bills},
+            as_dict=True,
+        ):
+            item_bill_to_pi[b_row.bill_no.strip()] = b_row.name
+    combined_item_pis = list(dict.fromkeys(all_item_pis + list(item_bill_to_pi.values())))
+    quota_map = get_purchase_invoices_quota_map(combined_item_pis) if combined_item_pis else {}
+    for r in rows:
+        pi_key = r.get("source_pi") if (r.get("source_pi") and r.get("source_pi") != "-") else item_bill_to_pi.get(str(r.get("invoice_no") or "").strip())
+        snap = quota_map.get(pi_key)
+        r["is_overclaimed"] = bool(snap and snap.get("is_overclaimed"))
+        if snap and snap.get("is_overclaimed"):
+            r["quota_snapshot"] = {
+                "pi_name": snap.get("pi_name"),
+                "bill_no": snap.get("bill_no"),
+                "grand_total": snap.get("grand_total"),
+                "occupied_amount": snap.get("occupied_amount"),
+                "available_amount": snap.get("available_amount"),
+                "is_overclaimed": True,
+                "occupancies": snap.get("occupancies") or [],
+            }
 
     return {
         "rows": rows,
@@ -534,10 +785,13 @@ def search_items_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict]
 
 @frappe.whitelist()
 def get_suppliers_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict]:
-    """Search suppliers for reimbursement dropdown."""
+    """Search suppliers for reimbursement dropdown (excluding deprecated alias)."""
     assert_doctype_permission("Supplier", "read")
     txt = (txt or "").strip()
-    filters = [["disabled", "=", 0]]
+    filters = [
+        ["disabled", "=", 0],
+        ["name", "!=", LEGACY_OTHER_SUPPLIER],
+    ]
     or_filters = [
         ["name", "like", f"%{txt}%"],
         ["supplier_name", "like", f"%{txt}%"],
@@ -550,6 +804,17 @@ def get_suppliers_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict
         limit=int(limit or 20),
         order_by="name ASC",
     )
+    if (not txt or txt in OTHER_SUPPLIER) and not any(
+        s.get("supplier") == OTHER_SUPPLIER or s.get("supplier_name") == OTHER_SUPPLIER
+        for s in suppliers
+    ):
+        other_row = frappe.db.get_value(
+            "Supplier",
+            {"name": OTHER_SUPPLIER, "disabled": 0},
+            ["name AS supplier", "supplier_name"],
+            as_dict=True,
+        ) or {"supplier": OTHER_SUPPLIER, "supplier_name": OTHER_SUPPLIER}
+        suppliers.insert(0, other_row)
     return suppliers
 
 
@@ -596,17 +861,75 @@ def quick_create_reimbursement_item(
 
 
 @frappe.whitelist(methods=["POST"])
-def quick_create_reimbursement_supplier(supplier_name: str) -> dict:
+def quick_create_reimbursement_supplier(supplier_name: str, tax_id: str | None = None) -> dict:
     """Quickly create a new Supplier in ERPNext for picker autocomplete."""
     assert_doctype_permission("Supplier", "create")
     supplier_name = (supplier_name or "").strip()
     if not supplier_name:
         frappe.throw(_("供应商名称不能为空。"))
-    supp_code = _ensure_supplier(supplier_name)
+    if supplier_name == LEGACY_OTHER_SUPPLIER:
+        supplier_name = OTHER_SUPPLIER
+    supp_code = _create_or_get_supplier(supplier_name, tax_id=tax_id)
     return {
         "success": True,
         "supplier": supp_code,
         "supplier_name": supplier_name,
+    }
+
+
+@frappe.whitelist()
+def get_reimbursement_payees(txt: str = "", limit: int = 100) -> list[dict]:
+    """List saved global Reimbursement Payee names ordered alphabetically."""
+    assert_doctype_permission("Reimbursement Request", "read")
+    if not frappe.db.table_exists("Reimbursement Payee"):
+        return []
+    assert_doctype_permission("Reimbursement Payee", "read")
+    clean_txt = (txt or "").strip()
+    filters = [["payee_name", "like", f"%{clean_txt}%"]] if clean_txt else None
+    return frappe.get_list(
+        "Reimbursement Payee",
+        filters=filters,
+        fields=["name", "payee_name"],
+        limit=int(limit or 100),
+        order_by="payee_name ASC",
+    )
+
+
+@frappe.whitelist(methods=["POST"])
+def quick_create_reimbursement_payee(payee_name: str) -> dict:
+    """Create a new entry in the global Reimbursement Payee directory."""
+    assert_doctype_permission("Reimbursement Payee", "create")
+    clean_name = " ".join(str(payee_name or "").split()).strip()
+    if not clean_name:
+        frappe.throw(_("请输入报销人姓名。"))
+    doc = frappe.new_doc("Reimbursement Payee")
+    doc.payee_name = clean_name
+    doc.insert()
+    return {
+        "success": True,
+        "name": doc.name,
+        "payee_name": doc.payee_name,
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_reimbursement_payee(payee_name: str) -> dict:
+    """Remove an entry from the Reimbursement Payee directory without altering historical docs."""
+    assert_doctype_permission("Reimbursement Payee", "delete")
+    clean_name = " ".join(str(payee_name or "").split()).strip()
+    if not clean_name:
+        frappe.throw(_("请指定需要删除的报销人姓名。"))
+    target = (
+        frappe.db.get_value("Reimbursement Payee", clean_name, "name")
+        or frappe.db.get_value("Reimbursement Payee", {"payee_name": clean_name}, "name")
+    )
+    if not target:
+        frappe.throw(_("报销人【{0}】不存在或已被移除。").format(clean_name))
+    frappe.delete_doc("Reimbursement Payee", target)
+    return {
+        "success": True,
+        "payee_name": clean_name,
+        "message": _("已从报销人名录移除【{0}】（历史已保存单据保留原报销人显示）。").format(clean_name),
     }
 
 
@@ -617,19 +940,68 @@ def quick_create_reimbursement_supplier(supplier_name: str) -> dict:
 VALID_INVOICE_TYPES = ("专用发票", "普通发票", "无发票")
 
 
+def _find_exact_supplier(supplier_name: str) -> dict | None:
+    """Find an active Supplier by exact name or supplier_name."""
+    clean = (supplier_name or "").strip()
+    if not clean:
+        return None
+    if clean == LEGACY_OTHER_SUPPLIER:
+        clean = OTHER_SUPPLIER
+    return frappe.db.get_value(
+        "Supplier",
+        {"name": clean, "disabled": 0},
+        ["name", "supplier_name", "tax_id"],
+        as_dict=True,
+    ) or frappe.db.get_value(
+        "Supplier",
+        {"supplier_name": clean, "disabled": 0},
+        ["name", "supplier_name", "tax_id"],
+        as_dict=True,
+    )
+
+
+def _create_or_get_supplier(supplier_name: str, tax_id: str | None = None) -> str:
+    """Create a Supplier intentionally (or return existing exact match), syncing tax_id if provided."""
+    clean = (supplier_name or "").strip()
+    if not clean:
+        frappe.throw(_("供应商名称不能为空。"))
+    if clean in (OTHER_SUPPLIER, LEGACY_OTHER_SUPPLIER):
+        return ensure_other_supplier()
+
+    existing = _find_exact_supplier(clean)
+    clean_tax_id = (tax_id or "").strip()
+    if existing:
+        if clean_tax_id and not (existing.get("tax_id") or "").strip():
+            assert_doctype_permission("Supplier", "write")
+            frappe.db.set_value("Supplier", existing["name"], "tax_id", clean_tax_id)
+        return existing["name"]
+
+    assert_doctype_permission("Supplier", "create")
+    supp_doc = frappe.new_doc("Supplier")
+    supp_doc.supplier_name = clean
+    supp_doc.supplier_group = (
+        "All Supplier Groups"
+        if frappe.db.exists("Supplier Group", "All Supplier Groups")
+        else (frappe.db.get_value("Supplier Group", {}, "name") or "All Supplier Groups")
+    )
+    supp_doc.supplier_type = "Company"
+    if clean_tax_id:
+        supp_doc.tax_id = clean_tax_id
+    supp_doc.insert()
+    return supp_doc.name
+
+
 def _ensure_supplier(supplier_name: str) -> str:
-    """Ensure supplier exists in ERPNext Supplier DocType, create if missing."""
+    """Resolve an existing Supplier or canonical fallback without silent arbitrary creation."""
     supplier_name = (supplier_name or "").strip()
     if not supplier_name:
-        return "零星报销供应商"
-    if not frappe.db.exists("Supplier", supplier_name):
-        assert_doctype_permission("Supplier", "create")
-        supp_doc = frappe.new_doc("Supplier")
-        supp_doc.supplier_name = supplier_name
-        supp_doc.supplier_group = "All Supplier Groups"
-        supp_doc.insert()
-        return supp_doc.name
-    return supplier_name
+        return ensure_no_invoice_supplier()
+    if supplier_name in (OTHER_SUPPLIER, LEGACY_OTHER_SUPPLIER):
+        return ensure_other_supplier()
+    existing = _find_exact_supplier(supplier_name)
+    if existing:
+        return existing["name"]
+    frappe.throw(_("供应商【{0}】不在供应商目录中，请先在目录中选择或通过「新建供应商」建档。").format(supplier_name))
 
 
 def _ensure_uom(uom_name: str) -> str:
@@ -650,8 +1022,42 @@ def _ensure_uom(uom_name: str) -> str:
     return uom_name
 
 
+def _resolve_existing_item(
+    item_code: str = "",
+    item_name: str = "",
+    inv_idx: int = 1,
+    row_idx: int = 1,
+) -> dict:
+    """Resolve an active Item from ERPNext Item master without silent arbitrary creation."""
+    clean_code = (item_code or "").strip()
+    clean_name = (item_name or "").strip()
+    fields = ["name", "item_name", "stock_uom", "is_stock_item"]
+
+    matched = None
+    if clean_code:
+        matched = frappe.db.get_value(
+            "Item", {"name": clean_code, "disabled": 0}, fields, as_dict=True
+        )
+    if not matched and clean_name:
+        matched = frappe.db.get_value(
+            "Item", {"name": clean_name, "disabled": 0}, fields, as_dict=True
+        ) or frappe.db.get_value(
+            "Item", {"item_name": clean_name, "disabled": 0}, fields, as_dict=True
+        )
+
+    if not matched:
+        display = clean_name or clean_code or "-"
+        frappe.throw(
+            _(
+                "发票 #{0} 第 {1} 行物料【{2}】不在物料库中，请从物料库下拉选择或点击「新建物料」建档后再保存。"
+            ).format(inv_idx, row_idx, display)
+        )
+
+    return matched
+
+
 def _ensure_item(item_name: str, uom: str = "个", spec: str = "") -> str:
-    """Ensure item exists in ERPNext Item table; if missing create as expense item."""
+    """Ensure item exists in ERPNext Item table (used by contract milestone settlement)."""
     item_name = (item_name or "").strip()
     if not item_name:
         return "通用零星报销费用"
@@ -687,9 +1093,17 @@ def _create_manual_multi_invoice_reimbursement_inner(
     auto_issue_stock: int | bool = 0,
     is_draft: int | bool = 0,
     invoices: str | list | None = None,
+    collapse_in_bill: int | bool = 0,
+    fold_remark: str | None = None,
+    expense_mode: str | None = None,
+    reimbursement_payee: str | None = None,
 ) -> dict:
     """Create Reimbursement Request and linked Purchase Invoices & Receipts (NO PO)."""
     assert_company_access(company)
+    profile = get_rr_expense_mode_profile(expense_mode)
+    biz_mode = _resolve_expense_biz_mode(expense_mode)
+    # Keep PR/PI/SE procurement analytics backward-compatible while preserving exact 现金 / 报销 / 电汇申请 on RR
+    doc_channel_biz_mode = profile["channel_biz_mode"]
 
     if isinstance(invoices, str):
         try:
@@ -707,6 +1121,12 @@ def _create_manual_multi_invoice_reimbursement_inner(
     auto_receive_stock = bool(int(auto_receive_stock))
     auto_issue_stock = bool(int(auto_issue_stock))
     is_draft = bool(int(is_draft))
+
+    resolved_payee = (
+        resolve_valid_reimbursement_payee(reimbursement_payee, required=not is_draft)
+        if profile["requires_payee"]
+        else ""
+    )
 
     assert_standard_lifecycle_permissions(
         "Reimbursement Request", create=True, submit=not is_draft
@@ -732,12 +1152,12 @@ def _create_manual_multi_invoice_reimbursement_inner(
     created_se_names = []
     all_rr_item_rows = []
 
-    # 强校验：严禁同一报销单内同时混入【有发票】与【无发票】
+    # 强校验：严禁同一整算单内同时混入【有发票】与【无发票】
     raw_inv_types = [inv.get("invoice_type") or "专用发票" for inv in invoices]
     has_invoice_type = any(t in ("专用发票", "普通发票") for t in raw_inv_types)
     has_no_invoice_type = any(t == "无发票" for t in raw_inv_types)
     if has_invoice_type and has_no_invoice_type:
-        frappe.throw(_("报销单据违规：同一张报销申请单内严禁同时混入【有发票】与【无发票】明细！请拆分为两张独立单据分别提交。"))
+        frappe.throw(_("整算单据违规：同一张整算申请单内严禁同时混入【有发票】与【无发票】明细！请拆分为两张独立单据分别提交。"))
 
     for inv_idx, inv in enumerate(invoices, 1):
         inv_type = inv.get("invoice_type") or "专用发票"
@@ -745,7 +1165,9 @@ def _create_manual_multi_invoice_reimbursement_inner(
             inv_type = "专用发票"
 
         supplier_raw = (inv.get("supplier") or "").strip()
-        supplier_val = _ensure_supplier(supplier_raw)
+        add_as_new_supplier = bool(int(inv.get("add_as_new_supplier") or 0))
+        explicit_source_pi = (inv.get("source_pi") or "").strip()
+        tax_invoice_no = (inv.get("tax_invoice_no") or "").strip()
 
         bill_date_str = str(inv.get("invoice_date") or posting_date_str)
         bill_no_raw = (inv.get("invoice_no") or "").strip()
@@ -758,13 +1180,19 @@ def _create_manual_multi_invoice_reimbursement_inner(
             if not is_draft and not bill_no_raw:
                 frappe.throw(_("发票 #{0} ({1}) 必须填写发票号码！").format(inv_idx, inv_type))
 
-        if inv_type == "无发票" or not bill_no_raw:
-            if is_draft and inv_type != "无发票":
+        if inv_type == "无发票":
+            bill_no_raw = ""
+            rr_invoice_no = "无票"
+        elif not bill_no_raw:
+            if is_draft:
                 # 草稿阶段未填发票号：使用含时间戳的唯一占位号，杜绝重复触发采购发票唯一性校验
                 import time as _time
                 bill_no_raw = f"REIM-DRAFT-{posting_date_str.replace('-', '')}-{int(_time.time() * 1000) % 1000000:06d}-{inv_idx:02d}"
             else:
                 bill_no_raw = f"REIM-NOINV-{posting_date_str.replace('-', '')}-{inv_idx:02d}"
+            rr_invoice_no = bill_no_raw
+        else:
+            rr_invoice_no = bill_no_raw
 
         items = inv.get("items") or []
         if not items and not is_draft:
@@ -774,39 +1202,50 @@ def _create_manual_multi_invoice_reimbursement_inner(
         has_stock_items = False
 
         for row_idx, row in enumerate(items, 1):
-            item_name_raw = (row.get("item_name") or row.get("item_code") or "").strip()
+            item_code_raw = (row.get("item_code") or "").strip()
+            item_name_raw = (row.get("item_name") or item_code_raw).strip()
             qty = flt(row.get("qty") or 0.0)
             rate = flt(row.get("rate") or 0.0)
+            remarks_raw = (row.get("remarks") or "").strip()
 
-            # 智能忽略空行：若没有填写物料名称且单价为 0，直接跳过忽略
-            if not item_name_raw and rate <= 0.0:
+            # 智能忽略空行：若没有填写物料且单价为 0 且无备注，直接跳过忽略
+            if not item_name_raw and not item_code_raw and rate <= 0.0 and not remarks_raw:
                 continue
 
-            if not item_name_raw:
+            if not item_name_raw and not item_code_raw:
                 frappe.throw(_("发票 #{0} 第 {1} 行物料名称不能为空。").format(inv_idx, row_idx))
 
             uom_raw = (row.get("uom") or "个").strip()
             spec_raw = (row.get("spec") or "").strip()
-            item_code_val = _ensure_item(item_name_raw, uom_raw, spec_raw)
+            resolved_item = _resolve_existing_item(
+                item_code=item_code_raw,
+                item_name=item_name_raw,
+                inv_idx=inv_idx,
+                row_idx=row_idx,
+            )
+            item_code_val = resolved_item["name"]
+            item_name_val = (resolved_item.get("item_name") or item_name_raw or item_code_val).strip()
 
             tax_rate = flt(row.get("tax_rate") or 0.0)
             if inv_type == "无发票":
                 tax_rate = 0.0
 
             if not is_draft and (qty <= 0.0 or rate <= 0.0):
-                frappe.throw(_("发票 #{0} 第 {1} 行【{2}】数量与单价必须大于 0！").format(inv_idx, row_idx, item_name_raw))
+                frappe.throw(_("发票 #{0} 第 {1} 行【{2}】数量与单价必须大于 0！").format(inv_idx, row_idx, item_name_val))
 
-            amount = flt(row.get("amount") or (qty * rate), 2)
-            tax_amount = flt(row.get("tax_amount") or (amount * tax_rate / 100.0), 2)
+            amount = flt(row.get("amount"), 2) if row.get("amount") not in (None, "") else flt(qty * rate, 2)
+            tax_amount = flt(row.get("tax_amount"), 2) if row.get("tax_amount") not in (None, "") else flt(amount * tax_rate / 100.0, 2)
+            if inv_type != "无发票" and tax_rate <= 0.0 and tax_amount > 0.0 and amount > 0.0:
+                tax_rate = flt(tax_amount / amount * 100.0, 2)
             line_total = flt(amount + tax_amount, 2)
 
-            is_stock = bool(frappe.db.get_value("Item", item_code_val, "is_stock_item"))
+            is_stock = bool(resolved_item.get("is_stock_item"))
             if is_stock:
                 has_stock_items = True
 
             validated_items.append({
                 "item_code": item_code_val,
-                "item_name": item_name_raw,
+                "item_name": item_name_val,
                 "uom": _ensure_uom(uom_raw),
                 "spec": spec_raw,
                 "qty": qty,
@@ -827,6 +1266,169 @@ def _create_manual_multi_invoice_reimbursement_inner(
             else:
                 continue  # 草稿空发票卡片：直接跳过，不创建 PI
 
+        tax_inv = None
+        if tax_invoice_no and frappe.db.table_exists("Tax Invoice"):
+            if not frappe.db.exists("Tax Invoice", tax_invoice_no):
+                frappe.throw(_("关联的税局发票【{0}】不存在。").format(tax_invoice_no))
+            tax_inv = frappe.get_doc("Tax Invoice", tax_invoice_no)
+            if tax_inv.company and tax_inv.company != company:
+                frappe.throw(_("税局发票【{0}】属于【{1}】，与当前报销所属公司【{2}】不一致。").format(
+                    tax_inv.invoice_no, tax_inv.company, company
+                ))
+            if int(tax_inv.is_red_invoice or 0) == 1:
+                frappe.throw(_("税局发票【{0}】为红字发票，禁止直接报销录入。").format(tax_inv.invoice_no))
+            if tax_inv.business_status not in ("待录入",):
+                from ashan_cn_procurement.services.tax_invoice_matcher import update_tax_invoice_match_state
+
+                update_tax_invoice_match_state(tax_inv.name)
+                tax_inv.reload()
+            if tax_inv.business_status not in ("待录入",):
+                linked_pi = (getattr(tax_inv, "matched_purchase_invoice", None) or "").strip()
+                linked_rrs = []
+                if frappe.db.table_exists("Reimbursement Request"):
+                    conds = ["TRIM(COALESCE(rii.invoice_no, '')) = %(inv_no)s"]
+                    q_args = {"inv_no": tax_inv.invoice_no}
+                    if linked_pi:
+                        conds.append("rii.source_pi = %(pi_name)s")
+                        q_args["pi_name"] = linked_pi
+                    linked_rrs = frappe.db.sql(
+                        f"""
+                        SELECT DISTINCT rr.name
+                        FROM `tabReimbursement Invoice Item` rii
+                        INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
+                        WHERE rr.docstatus < 2 AND ({" OR ".join(conds)})
+                        ORDER BY rr.docstatus DESC, rr.name DESC
+                        """,
+                        q_args,
+                        pluck=True,
+                    )
+                if linked_rrs and linked_pi:
+                    frappe.throw(_("税局发票【{0}】当前状态为【{1}】，已被整算单【{2}】（采购发票【{3}】）录入占用，无法重复录入。").format(
+                        tax_inv.invoice_no, tax_inv.business_status, "、".join(linked_rrs), linked_pi
+                    ))
+                if linked_rrs:
+                    frappe.throw(_("税局发票【{0}】当前状态为【{1}】，已被整算单【{2}】录入占用，无法重复录入。").format(
+                        tax_inv.invoice_no, tax_inv.business_status, "、".join(linked_rrs)
+                    ))
+                if linked_pi:
+                    frappe.throw(_("税局发票【{0}】当前状态为【{1}】，已关联采购发票【{2}】，无法重复录入。").format(
+                        tax_inv.invoice_no, tax_inv.business_status, linked_pi
+                    ))
+                frappe.throw(_("税局发票【{0}】当前状态为【{1}】，无法重复录入。").format(
+                    tax_inv.invoice_no, tax_inv.business_status
+                ))
+            if bill_no_raw != tax_inv.invoice_no:
+                frappe.throw(_("发票 #{0} 发票号码【{1}】与关联税局发票【{2}】不一致。").format(
+                    inv_idx, bill_no_raw, tax_inv.invoice_no
+                ))
+            if not is_draft:
+                inv_total = flt(sum(it["line_total"] for it in validated_items), 2)
+                inv_tax = flt(sum(it["tax_amount"] for it in validated_items), 2)
+                tax_target = flt(
+                    tax_inv.payable_total if tax_inv.payable_total is not None else tax_inv.invoice_grand_total,
+                    2,
+                )
+                tax_amt_target = flt(getattr(tax_inv, "tax_amount", 0.0) or 0.0, 2)
+                if abs(inv_tax - tax_amt_target) >= 0.01:
+                    frappe.throw(_("发票 #{0} 税额合计（¥{1}）与税局发票【{2}】税额（¥{3}）不一致，请保持 1:1 一致。").format(
+                        inv_idx, f"{inv_tax:,.2f}", tax_inv.invoice_no, f"{tax_amt_target:,.2f}"
+                    ))
+                if abs(inv_total - tax_target) >= 0.01:
+                    frappe.throw(_("发票 #{0} 价税合计（¥{1}）与税局发票【{2}】金额（¥{3}）不一致，请保持 1:1 一致。").format(
+                        inv_idx, f"{inv_total:,.2f}", tax_inv.invoice_no, f"{tax_target:,.2f}"
+                    ))
+
+        if inv_type == "无发票":
+            supplier_val = ensure_no_invoice_supplier()
+        elif explicit_source_pi:
+            supplier_val = supplier_raw
+        elif add_as_new_supplier:
+            if not tax_inv or not (tax_inv.seller_name or "").strip():
+                frappe.throw(_("发票 #{0} 勾选「添为新供应商」时必须关联有效的税局发票且销方名称不能为空。").format(inv_idx))
+            supplier_val = _create_or_get_supplier(
+                tax_inv.seller_name,
+                tax_id=getattr(tax_inv, "seller_tax_id", None),
+            )
+        elif supplier_raw in (OTHER_SUPPLIER, LEGACY_OTHER_SUPPLIER):
+            supplier_val = ensure_other_supplier()
+        elif not supplier_raw and is_draft:
+            supplier_val = ensure_other_supplier()
+        else:
+            matched_supp = _find_exact_supplier(supplier_raw)
+            if not matched_supp:
+                frappe.throw(
+                    _("发票 #{0} 供应商【{1}】不在供应商目录中。请选择目录中已有供应商或「{2}」，或通过「新建供应商」/勾选「添为新供应商」建档。").format(
+                        inv_idx, supplier_raw, OTHER_SUPPLIER
+                    )
+                )
+            supplier_val = matched_supp["name"]
+
+        tax_seller_note = ""
+        if tax_inv and supplier_val == OTHER_SUPPLIER and (tax_inv.seller_name or "").strip():
+            seller_name_clean = tax_inv.seller_name.strip()
+            seller_tax_id_clean = (getattr(tax_inv, "seller_tax_id", None) or "").strip()
+            tax_seller_note = (
+                f"原票销方：{seller_name_clean}（税号：{seller_tax_id_clean}）"
+                if seller_tax_id_clean
+                else f"原票销方：{seller_name_clean}"
+            )
+
+        if explicit_source_pi:
+            if not frappe.db.exists("Purchase Invoice", explicit_source_pi):
+                frappe.throw(_("关联的采购发票【{0}】不存在。").format(explicit_source_pi))
+            existing_pi = frappe.get_doc("Purchase Invoice", explicit_source_pi)
+            existing_pi.check_permission("read")
+            if existing_pi.company != company:
+                frappe.throw(_("关联采购发票【{0}】属于【{1}】，与当前公司【{2}】不一致。").format(
+                    existing_pi.name, existing_pi.company, company
+                ))
+            if int(existing_pi.docstatus or 0) != 1:
+                frappe.throw(_("关联采购发票【{0}】尚未提交生效，无法关联拆分报销。").format(existing_pi.name))
+
+            req_total = flt(sum(it["line_total"] for it in validated_items), 2)
+            snapshot = get_purchase_invoice_quota_snapshot(existing_pi.name) or {}
+            if snapshot.get("is_overclaimed") or req_total > flt(snapshot.get("available_amount"), 2) + 0.01:
+                frappe.throw(_build_quota_conflict_message(snapshot, req_total))
+
+            # Allocate against existing PI items cleanly while preserving user's row remarks/tax breakdown
+            pi_candidates = get_purchase_invoice_item_candidates(
+                company=company,
+                purchase_invoice_names=[existing_pi.name],
+                requested_amounts={existing_pi.name: req_total},
+            )
+            default_pii = pi_candidates[0]["source_pi_item"] if pi_candidates else (existing_pi.items[0].name if existing_pi.items else None)
+            pii_by_name = {p_it.item_name: p_it.name for p_it in existing_pi.items if p_it.item_name}
+            for it in validated_items:
+                matched_pii = pii_by_name.get(it["item_name"]) or default_pii
+                all_rr_item_rows.append({
+                    "item_name": it["item_name"],
+                    "description": it["spec"],
+                    "qty": it["qty"],
+                    "rate": it["rate"],
+                    "amount": it["line_total"],
+                    "invoice_no": existing_pi.bill_no or bill_no_raw,
+                    "supplier": existing_pi.supplier,
+                    "source_pi": existing_pi.name,
+                    "source_pi_item": matched_pii,
+                    "custom_line_remark": it["remarks"],
+                    "invoice_type": getattr(existing_pi, "custom_invoice_type", None) or inv_type,
+                    "invoice_date": str(existing_pi.bill_date or bill_date_str),
+                    "tax_rate": it["tax_rate"],
+                    "tax_amount": it["tax_amount"],
+                })
+            continue
+
+        if inv_type in ("专用发票", "普通发票") and is_real_invoice_no(bill_no_raw):
+            dup_pi_name = frappe.db.get_value(
+                "Purchase Invoice",
+                {"bill_no": bill_no_raw, "docstatus": ["<", 2]},
+                "name",
+            )
+            if dup_pi_name:
+                dup_snap = get_purchase_invoice_quota_snapshot(dup_pi_name)
+                if dup_snap:
+                    frappe.throw(_build_quota_conflict_message(dup_snap))
+
         # --- 生成发票对应的 PR (若包含库存品，直接建单，不依赖 PO) ---
         pr_name = None
         pr_item_map = {}
@@ -834,8 +1436,13 @@ def _create_manual_multi_invoice_reimbursement_inner(
             pr = frappe.new_doc("Purchase Receipt")
             pr.company = company
             pr.supplier = supplier_val
-            pr.posting_date = posting_date_str
-            pr.custom_biz_mode = "现金报销"
+            pr.set_posting_time = 1
+            pr.posting_date = bill_date_str if inv_type == "无发票" else posting_date_str
+            pr.custom_biz_mode = doc_channel_biz_mode
+            if tax_seller_note:
+                pr.remarks = tax_seller_note
+            if inv_type == "无发票" and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
+                pr.custom_no_invoice_supplier = 1
 
             for it in validated_items:
                 if not it["is_stock_item"]:
@@ -859,6 +1466,8 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     pr_row.custom_tax_rate = it["tax_rate"]
                 if _meta_has("Purchase Receipt Item", "custom_tax_amount"):
                     pr_row.custom_tax_amount = it["tax_amount"]
+                if _meta_has("Purchase Receipt Item", "custom_gross_amount"):
+                    pr_row.custom_gross_amount = it["line_total"]
                 if _meta_has("Purchase Receipt Item", "custom_total_amount"):
                     pr_row.custom_total_amount = it["line_total"]
 
@@ -866,7 +1475,11 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 pr.flags.ignore_permissions = False
                 pr.insert()
                 if not is_draft:
-                    pr.submit()
+                    frappe.flags._in_no_invoice_pr_auto_pi = True
+                    try:
+                        pr.submit()
+                    finally:
+                        frappe.flags._in_no_invoice_pr_auto_pi = False
                 pr_name = pr.name
                 created_pr_names.append(pr.name)
                 for p_item in pr.items:
@@ -878,8 +1491,11 @@ def _create_manual_multi_invoice_reimbursement_inner(
         pi.supplier = supplier_val
         pi.bill_no = bill_no_raw
         pi.bill_date = bill_date_str
-        pi.posting_date = posting_date_str
-        pi.custom_biz_mode = "现金报销"
+        pi.set_posting_time = 1
+        pi.posting_date = bill_date_str if inv_type == "无发票" else posting_date_str
+        pi.custom_biz_mode = doc_channel_biz_mode
+        if tax_seller_note:
+            pi.remarks = tax_seller_note
         if _meta_has("Purchase Invoice", "custom_invoice_type"):
             pi.custom_invoice_type = inv_type
 
@@ -904,6 +1520,8 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 pi_row.custom_tax_rate = it["tax_rate"]
             if _meta_has("Purchase Invoice Item", "custom_tax_amount"):
                 pi_row.custom_tax_amount = it["tax_amount"]
+            if _meta_has("Purchase Invoice Item", "custom_gross_amount"):
+                pi_row.custom_gross_amount = it["line_total"]
             if _meta_has("Purchase Invoice Item", "custom_total_amount"):
                 pi_row.custom_total_amount = it["line_total"]
 
@@ -924,8 +1542,8 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 posting_date=posting_date_str,
                 purchase_receipt_name=pr_name,
                 stock_items=stock_items,
-                biz_mode="现金报销",
-                remarks=f"现金报销自动全部出库 · 报销发票: {pi.name} · 入库单: {pr_name}",
+                biz_mode=doc_channel_biz_mode,
+                remarks=f"{biz_mode}自动全部出库 · 整算发票: {pi.name} · 入库单: {pr_name}",
                 default_warehouse=default_warehouse,
             )
             if se_name:
@@ -940,7 +1558,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "qty": it["qty"],
                 "rate": it["rate"],
                 "amount": it["line_total"],
-                "invoice_no": bill_no_raw,
+                "invoice_no": rr_invoice_no,
                 "supplier": supplier_val,
                 "source_pi": pi.name,
                 "source_pi_item": pi_item_row.name,
@@ -954,9 +1572,17 @@ def _create_manual_multi_invoice_reimbursement_inner(
     # 2. 创建 Reimbursement Request
     rr = frappe.new_doc("Reimbursement Request")
     rr.company = company
-    rr.title = title or f"报销单-{posting_date_str} ({len(invoices)}张发票)"
+    rr.title = title or f"整算单-{posting_date_str} ({len(invoices)}张发票)"
     rr.posting_date = posting_date_str
-    rr.custom_biz_mode = "现金报销"
+    rr.custom_biz_mode = biz_mode
+    if _meta_has("Reimbursement Request", "reimbursement_payee"):
+        rr.reimbursement_payee = resolved_payee
+    apply_bill_folding_if_requested(
+        rr,
+        collapse_in_bill,
+        fold_remark=fold_remark,
+        require_fold_remark=not is_draft,
+    )
 
     for r_it in all_rr_item_rows:
         row_dict = {
@@ -1020,8 +1646,12 @@ def create_manual_multi_invoice_reimbursement(
     auto_issue_stock: int | bool = 0,
     is_draft: int | bool = 0,
     invoices: str | list | None = None,
+    collapse_in_bill: int | bool = 0,
+    fold_remark: str | None = None,
+    expense_mode: str | None = None,
+    reimbursement_payee: str | None = None,
 ) -> dict:
-    """Whitelisted wrapper for multi-invoice reimbursement with deadlock resilience."""
+    """Whitelisted wrapper for multi-invoice settlement with deadlock resilience."""
     import time
     for attempt in range(3):
         try:
@@ -1033,6 +1663,10 @@ def create_manual_multi_invoice_reimbursement(
                 auto_issue_stock=auto_issue_stock,
                 is_draft=is_draft,
                 invoices=invoices,
+                collapse_in_bill=collapse_in_bill,
+                fold_remark=fold_remark,
+                expense_mode=expense_mode,
+                reimbursement_payee=reimbursement_payee,
             )
         except frappe.QueryDeadlockError:
             if attempt < 2:
@@ -1045,24 +1679,98 @@ def create_manual_multi_invoice_reimbursement(
 # 6. Reimbursement Request Detail & Update / Delete Engine (Pure 3 Docs)
 # =========================================================================
 
-@frappe.whitelist()
-def get_reimbursement_detail_for_edit(rr_name: str) -> dict:
-    """Fetch complete hierarchical invoice structure for Reimbursement Modal Edit."""
-    if not frappe.db.exists("Reimbursement Request", rr_name):
-        frappe.throw(_("报销单 {0} 不存在。").format(rr_name))
+def _get_reimbursement_print_meta(rr) -> dict:
+    """Build print count and last-print metadata for a Reimbursement Request."""
+    print_count = cint(getattr(rr, "print_count", 0) or 0) if _meta_has("Reimbursement Request", "print_count") else 0
+    last_printed_by = (getattr(rr, "last_printed_by", None) or "").strip() if _meta_has("Reimbursement Request", "last_printed_by") else ""
+    last_printed_at = getattr(rr, "last_printed_at", None) if _meta_has("Reimbursement Request", "last_printed_at") else None
+    last_printed_by_fullname = (
+        frappe.db.get_value("User", last_printed_by, "full_name") or last_printed_by
+    ) if last_printed_by else ""
+    return {
+        "print_count": print_count,
+        "last_printed_by": last_printed_by,
+        "last_printed_by_fullname": last_printed_by_fullname,
+        "last_printed_at": str(last_printed_at or "")[:16],
+        "can_print": bool(frappe.has_permission("Reimbursement Request", "print", rr)),
+    }
 
-    rr = frappe.get_doc("Reimbursement Request", rr_name)
-    assert_company_access(rr.company)
-    if not frappe.has_permission("Reimbursement Request", "read", rr):
-        frappe.throw(_("您没有查看该报销单的权限。"), frappe.PermissionError)
+
+def _build_reimbursement_excel_print_payload(
+    detail_dict: dict,
+    *,
+    just_printed: bool = False,
+    printed_at_override: str | None = None,
+) -> dict:
+    """Bind a Reimbursement Request detail payload to the active Print Studio schema."""
+    from ashan_cn_procurement.services.print_template_service import (
+        render_doctype_voucher,
+    )
+
+    return render_doctype_voucher(
+        "Reimbursement Request",
+        detail_dict=detail_dict,
+        just_printed=just_printed,
+        printed_at_override=printed_at_override,
+    )
+
+
+def _assemble_reimbursement_detail_dict(rr) -> dict:
+    """Assemble full Reimbursement Request payload for edit drawer and Excel print."""
+    source_pi_types = {}
+    source_pi_names = list({item.source_pi for item in rr.invoice_items if getattr(item, "source_pi", None)})
+    if source_pi_names and _meta_has("Purchase Invoice", "custom_invoice_type"):
+        for row in frappe.get_all(
+            "Purchase Invoice",
+            filters={"name": ["in", source_pi_names]},
+            fields=["name", "custom_invoice_type"],
+        ):
+            if row.custom_invoice_type:
+                source_pi_types[row.name] = row.custom_invoice_type
 
     invoices_map = {}
     for item in rr.invoice_items:
-        inv_key = f"{item.invoice_no or 'NOINV'}___{item.supplier or 'NOSUPP'}"
+        inv_key = f"{item.source_pi or 'NEW'}___{item.invoice_no or 'NOINV'}___{item.supplier or 'NOSUPP'}"
         if inv_key not in invoices_map:
+            inv_no_str = (item.invoice_no or "").strip()
+            resolved_inv_type = (
+                getattr(item, "invoice_type", None)
+                or source_pi_types.get(getattr(item, "source_pi", None) or "")
+                or ("无发票" if inv_no_str in ("", "0", "无发票", "无票") else "专用发票")
+            )
+            ti_meta = None
+            if (
+                inv_no_str not in ("", "0", "无发票", "无票")
+                and frappe.db.table_exists("Tax Invoice")
+                and frappe.has_permission("Tax Invoice", "read")
+            ):
+                ti_row = frappe.db.get_value(
+                    "Tax Invoice",
+                    {"invoice_no": inv_no_str, "company": rr.company},
+                    ["name", "tax_amount", "payable_total", "invoice_grand_total", "business_status", "invoice_pdf", "seller_name", "seller_tax_id"],
+                    as_dict=True,
+                )
+                if ti_row and ti_row.business_status in ("待录入", "已录入"):
+                    ti_meta = ti_row
+            ti_seller_name = (ti_meta.seller_name or "").strip() if ti_meta else ""
+            ti_matched = _find_exact_supplier(ti_seller_name) if ti_seller_name else None
+            supp_display = OTHER_SUPPLIER if (item.supplier or "").strip() == LEGACY_OTHER_SUPPLIER else (item.supplier or "")
             invoices_map[inv_key] = {
-                "invoice_type": getattr(item, "invoice_type", None) or "专用发票",
-                "supplier": item.supplier or "",
+                "source_pi": getattr(item, "source_pi", None) or "",
+                "tax_invoice_no": ti_meta.name if ti_meta else "",
+                "tax_invoice_tax_amount": flt(ti_meta.tax_amount or 0.0, 2) if ti_meta else 0.0,
+                "tax_invoice_total": flt(
+                    (ti_meta.payable_total if ti_meta.payable_total is not None else ti_meta.invoice_grand_total)
+                    if ti_meta else 0.0,
+                    2,
+                ),
+                "tax_invoice_pdf": (ti_meta.invoice_pdf or "") if ti_meta else "",
+                "tax_seller_name": ti_seller_name,
+                "tax_seller_tax_id": ((ti_meta.seller_tax_id or "").strip() if ti_meta else ""),
+                "tax_matched_supplier": (ti_matched["name"] if ti_matched else ""),
+                "tax_matched_supplier_name": ((ti_matched["supplier_name"] or ti_matched["name"]) if ti_matched else ""),
+                "invoice_type": resolved_inv_type,
+                "supplier": supp_display,
                 "invoice_no": item.invoice_no or "",
                 "invoice_date": str(getattr(item, "invoice_date", None) or rr.posting_date),
                 "items": [],
@@ -1099,39 +1807,28 @@ def get_reimbursement_detail_for_edit(rr_name: str) -> dict:
     owner_fullname = frappe.db.get_value("User", rr.owner, "full_name") or rr.owner or "-"
     modified_by_fullname = frappe.db.get_value("User", rr.modified_by, "full_name") or rr.modified_by or "-"
 
-    source_pis = list({item.source_pi for item in rr.invoice_items if getattr(item, "source_pi", None)})
-    linked_upstream = []
-    for pi_name in sorted(source_pis):
-        pi_info = frappe.db.get_value("Purchase Invoice", pi_name, ["docstatus", "status"], as_dict=True)
-        if pi_info:
-            linked_upstream.append({
-                "doctype": "Purchase Invoice",
-                "doctype_label": "采购发票",
-                "name": pi_name,
-                "status": pi_info.status,
-                "docstatus": pi_info.docstatus,
-            })
+    from ashan_cn_procurement.services.procurement_picker_service import build_document_traceability
 
-    pe_names = frappe.db.sql_list("""
-        SELECT DISTINCT parent FROM `tabPayment Entry Reference`
-        WHERE reference_doctype = 'Reimbursement Request' AND reference_name = %s AND docstatus < 2
-        ORDER BY parent ASC
-    """, (rr.name,))
-    linked_downstream = []
-    for pe_name in pe_names:
-        pe_info = frappe.db.get_value("Payment Entry", pe_name, ["docstatus", "status"], as_dict=True)
-        if pe_info:
-            linked_downstream.append({
-                "doctype": "Payment Entry",
-                "doctype_label": "付款凭证",
-                "name": pe_name,
-                "status": pe_info.status,
-                "docstatus": pe_info.docstatus,
-            })
+    trace = build_document_traceability("Reimbursement Request", rr.name, root_doc=rr)
+    linked_upstream = trace["linked_upstream"]
+    linked_downstream = trace["linked_downstream"]
 
+    can_fold_bill = can_manage_bill_folding()
+    biz_mode = getattr(rr, "custom_biz_mode", None) or ""
+    exp_label = _format_expense_mode_label(biz_mode, rr.title)
+    payee_name = (
+        (getattr(rr, "reimbursement_payee", None) or "").strip()
+        if exp_label == "报销"
+        else ""
+    )
+    company_abbr = (frappe.db.get_value("Company", rr.company, "abbr") or "").strip() if rr.company else ""
     return {
         "rr_name": rr.name,
         "company": rr.company,
+        "company_abbr": company_abbr,
+        "custom_biz_mode": biz_mode or "报销",
+        "expense_mode_label": exp_label,
+        "reimbursement_payee": payee_name,
         "docstatus": rr.docstatus,
         "posting_date": str(rr.posting_date),
         "creation": str(rr.creation or "")[:16],
@@ -1147,16 +1844,43 @@ def get_reimbursement_detail_for_edit(rr_name: str) -> dict:
         "invoices": list(invoices_map.values()),
         "linked_upstream": linked_upstream,
         "linked_downstream": linked_downstream,
+        "flow_trace": trace["flow_trace"],
         "can_write": frappe.has_permission("Reimbursement Request", "write", rr),
+        "can_create_supplier": bool(frappe.has_permission("Supplier", "create")),
+        "can_pay": bool(
+            frappe.has_permission("Payment Entry", "create")
+            and frappe.has_permission("Payment Entry", "submit")
+        ),
         "can_delete": can_del,
+        "can_toggle_bill_folding": can_fold_bill,
+        "can_edit_print_template": bool(frappe.has_permission("Ashan Print Template", "write")),
+        "collapse_in_bill": int(bool(getattr(rr, "custom_collapse_in_bill", 0))) if can_fold_bill else 0,
+        "fold_remark": (getattr(rr, "custom_fold_remark", None) or "").strip() if can_fold_bill else "",
+        **_get_reimbursement_print_meta(rr),
     }
+
+
+@frappe.whitelist()
+def get_reimbursement_detail_for_edit(rr_name: str) -> dict:
+    """Fetch complete hierarchical invoice structure and Excel print model for Settlement Modal."""
+    if not frappe.db.exists("Reimbursement Request", rr_name):
+        frappe.throw(_("整算单 {0} 不存在。").format(rr_name))
+
+    rr = frappe.get_doc("Reimbursement Request", rr_name)
+    assert_company_access(rr.company)
+    if not frappe.has_permission("Reimbursement Request", "read", rr):
+        frappe.throw(_("您没有查看该整算单的权限。"), frappe.PermissionError)
+
+    detail = _assemble_reimbursement_detail_dict(rr)
+    detail["excel_print"] = _build_reimbursement_excel_print_payload(detail, just_printed=False)
+    return detail
 
 
 @frappe.whitelist(methods=["POST"])
 def delete_reimbursement_bundle(rr_name: str) -> dict:
-    """Safely delete a reimbursement request (draft, or un-paid submitted document) and its linked chain."""
+    """Safely delete a settlement request (draft, or un-paid submitted document) and its linked chain."""
     if not rr_name or not rr_name.strip():
-        frappe.throw(_("请指定需要删除的报销单号。"))
+        frappe.throw(_("请指定需要删除的整算单号。"))
 
     if not frappe.db.exists("Reimbursement Request", rr_name):
         return {"success": True, "deleted_rr": rr_name}
@@ -1165,7 +1889,7 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
     assert_company_access(rr.company)
 
     if not frappe.has_permission("Reimbursement Request", "delete", rr):
-        frappe.throw(_("您没有删除报销单【{0}】的权限。").format(rr_name), frappe.PermissionError)
+        frappe.throw(_("您没有删除整算单【{0}】的权限。").format(rr_name), frappe.PermissionError)
 
     # 1. 查找关联采购发票
     pi_names = list(set([item.source_pi for item in rr.invoice_items if item.source_pi]))
@@ -1173,7 +1897,7 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
     # 2. 已提交单据处理逻辑 (docstatus == 1)
     if rr.docstatus == 1:
         if not frappe.has_permission("Reimbursement Request", "cancel", rr):
-            frappe.throw(_("报销单【{0}】已提交，删除前需先作废，但您缺少作废权限。").format(rr_name), frappe.PermissionError)
+            frappe.throw(_("整算单【{0}】已提交，删除前需先作废，但您缺少作废权限。").format(rr_name), frappe.PermissionError)
 
         paid = max(0.0, flt(rr.total_amount) - flt(rr.outstanding_amount))
         if flt(rr.paid_amount) > 0.0001 or paid > 0.0001:
@@ -1241,45 +1965,39 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
                             pr.cancel()
 
     elif rr.docstatus == 0:
-        # 草稿单据预检：确保下游无已提交单据误删
+        # 草稿单据预检：仅当草稿报销单独占草稿采购发票时级联检查，已提交的共享来源发票不阻断且不删除
         for pi_name in pi_names:
             if not frappe.db.exists("Purchase Invoice", pi_name):
                 continue
             pi = frappe.get_doc("Purchase Invoice", pi_name)
-            if pi.docstatus != 0:
-                frappe.throw(_("关联采购发票 {0} 已提交，不能直接删除报销草稿。").format(pi_name))
-            for pr_name in {p_item.purchase_receipt for p_item in pi.items if p_item.purchase_receipt}:
-                if not frappe.db.exists("Purchase Receipt", pr_name):
-                    continue
-                if frappe.get_doc("Purchase Receipt", pr_name).docstatus != 0:
-                    frappe.throw(_("关联采购入库单 {0} 已提交，不能直接删除报销草稿。").format(pr_name))
+            if pi.docstatus == 0:
+                for pr_name in {p_item.purchase_receipt for p_item in pi.items if p_item.purchase_receipt}:
+                    if not frappe.db.exists("Purchase Receipt", pr_name):
+                        continue
+                    if frappe.get_doc("Purchase Receipt", pr_name).docstatus != 0:
+                        frappe.throw(_("关联采购入库单 {0} 已提交，不能直接删除报销草稿。").format(pr_name))
 
-    # 3. 清理可能存在的预留/占用记录
+    # 3. 清理当前报销单对应的预留/占用记录（绝不误删同一采购发票下其他整算单的占用）
     try:
         if frappe.db.table_exists("Reimbursement Source Reservation"):
             frappe.db.sql("""
                 DELETE FROM `tabReimbursement Source Reservation`
                 WHERE reimbursement_request = %s
             """, (rr_name,))
-            if pi_names:
-                frappe.db.sql("""
-                    DELETE FROM `tabReimbursement Source Reservation`
-                    WHERE source_purchase_invoice IN %s
-                """, (tuple(pi_names),))
     except Exception:
         pass
 
     # 4. 如果是已过账单据作废，绝不物理删除，严格遵循官方审计底稿留存铁律！
     if rr.docstatus == 2:
         try:
-            rr.add_comment("Comment", _("【审计追踪】报销单已成功作废，关联采购发票与采购入库单已同步冲销，单据保留作为官方审计底稿。"))
+            rr.add_comment("Comment", _("【审计追踪】整算单已成功作废，关联采购发票与采购入库单已同步冲销，单据保留作为官方审计底稿。"))
         except Exception:
             pass
         return {
             "success": True,
             "cancelled_rr": rr_name,
             "docstatus": 2,
-            "message": _("报销单【{0}】及关联单据已作废并冲销分录，审计记录已保留。如需更正，请使用【修订 (Amend)】功能。").format(rr_name),
+            "message": _("整算单【{0}】及关联单据已作废并冲销分录，审计记录已保留。如需更正，请使用【修订 (Amend)】功能。").format(rr_name),
         }
 
     # 仅允许对草稿单据 (docstatus == 0) 执行物理删除
@@ -1305,7 +2023,7 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
                 except Exception as e:
                     frappe.log_error(f"Error cascading delete draft PI {pi_name}: {e}")
 
-        return {"success": True, "deleted_rr": rr_name, "docstatus": 0, "message": _("草稿报销单【{0}】已删除。").format(rr_name)}
+        return {"success": True, "deleted_rr": rr_name, "docstatus": 0, "message": _("草稿整算单【{0}】已删除。").format(rr_name)}
 
     return {"success": True, "rr_name": rr_name, "docstatus": rr.docstatus}
 
@@ -1320,13 +2038,13 @@ def cancel_reimbursement_bundle(rr_name: str) -> dict:
 def amend_reimbursement_bundle(rr_name: str) -> dict:
     """Official amendment: creates a new draft version from a cancelled Reimbursement Request."""
     if not rr_name or not rr_name.strip():
-        frappe.throw(_("请指定需要修订的报销单号。"))
+        frappe.throw(_("请指定需要修订的整算单号。"))
     if not frappe.db.exists("Reimbursement Request", rr_name):
-        frappe.throw(_("报销单【{0}】不存在。").format(rr_name))
+        frappe.throw(_("整算单【{0}】不存在。").format(rr_name))
 
     old_doc = frappe.get_doc("Reimbursement Request", rr_name)
     if old_doc.docstatus != 2:
-        frappe.throw(_("只有已作废 (Cancelled) 的报销单才能进行修订，当前单据状态不为作废状态。"))
+        frappe.throw(_("只有已作废 (Cancelled) 的整算单才能进行修订，当前单据状态不为作废状态。"))
 
     new_doc = frappe.copy_doc(old_doc)
     new_doc.amended_from = rr_name
@@ -1343,16 +2061,16 @@ def amend_reimbursement_bundle(rr_name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def batch_delete_reimbursements(rr_names: list[str] | str) -> dict:
-    """Safely batch cancel selected reimbursement requests (or delete drafts). Preserves audit trail."""
+    """Safely batch cancel selected settlement requests (or delete drafts). Preserves audit trail."""
     if isinstance(rr_names, str):
         rr_names = frappe.parse_json(rr_names) or []
 
     if not rr_names:
-        frappe.throw(_("请指定需要作废或删除的报销单。"))
+        frappe.throw(_("请指定需要作废或删除的整算单。"))
 
     unique_names = list(dict.fromkeys([str(n).strip() for n in rr_names if n and str(n).strip()]))
     if not unique_names:
-        frappe.throw(_("请选择有效的报销单。"))
+        frappe.throw(_("请选择有效的整算单。"))
 
     processed = []
     for name in unique_names:
@@ -1365,7 +2083,7 @@ def batch_delete_reimbursements(rr_names: list[str] | str) -> dict:
         "success": True,
         "count": len(processed),
         "names": processed,
-        "message": _("已处理 {0} 张报销单：{1}（已提交单据已作废冲销并保留审计底稿）").format(len(processed), "、".join(processed)),
+        "message": _("已处理 {0} 张整算单：{1}（已提交单据已作废冲销并保留审计底稿）").format(len(processed), "、".join(processed)),
     }
 
 
@@ -1387,24 +2105,116 @@ def create_reimbursement_payment_entry(
     posting_date: str | None = None,
     reference_no: str | None = None,
     remarks: str | None = None,
+    paid_from_account: str | None = None,
 ) -> dict:
     """Create and submit a Payment Entry (Pay) for a Reimbursement Request."""
     assert_doctype_permission("Reimbursement Request", "read")
+    assert_doctype_permission("Payment Entry", "create")
+    assert_doctype_permission("Payment Entry", "submit")
     if not rr_name or not rr_name.strip():
-        frappe.throw(_("请指定报销单号。"))
+        frappe.throw(_("请指定整算单号。"))
     rr = frappe.get_doc("Reimbursement Request", rr_name.strip())
     assert_company_access(rr.company)
 
     if rr.docstatus != 1:
-        frappe.throw(_("只有已提交过账的报销单才能进行付款结算。"))
+        frappe.throw(_("只有已提交过账的整算单才能进行付款结算。"))
 
     outstanding = flt(rr.outstanding_amount)
     if outstanding <= 0.0001:
-        frappe.throw(_("报销单【{0}】待结款余额为 0，无需重复生成付款单。").format(rr.name))
+        frappe.throw(_("整算单【{0}】待结款余额为 0，无需重复生成付款单。").format(rr.name))
 
     pay_amt = flt(paid_amount) if (paid_amount and flt(paid_amount) > 0) else outstanding
     if pay_amt > outstanding + 0.01:
         frappe.throw(_("本次付款金额 (¥ {0:,.2f}) 不能大于待付欠款余额 (¥ {1:,.2f})。").format(pay_amt, outstanding))
+
+    # 解析资金出账账单科目 (paid_from_account) 与 Mode of Payment
+    resolved_paid_from = None
+    candidate_acc = (paid_from_account or "").strip()
+    if candidate_acc:
+        acc_row = frappe.db.get_value(
+            "Account",
+            {"name": candidate_acc, "company": rr.company, "is_group": 0, "disabled": 0},
+            ["name", "account_type"],
+            as_dict=True,
+        )
+        if not acc_row or acc_row.account_type not in ("Cash", "Bank"):
+            frappe.throw(_("付款账单科目【{0}】不属于公司【{1}】或不是有效的现金/银行叶子科目。").format(candidate_acc, rr.company))
+        resolved_paid_from = acc_row.name
+
+    if not resolved_paid_from and mode_of_payment:
+        mop_key = mode_of_payment.strip()
+        resolved_paid_from = frappe.db.get_value(
+            "Account",
+            {
+                "company": rr.company,
+                "account_name": mop_key,
+                "account_type": ["in", ["Cash", "Bank"]],
+                "is_group": 0,
+                "disabled": 0,
+            },
+            "name",
+        ) or frappe.db.get_value(
+            "Mode of Payment Account",
+            {"company": rr.company, "parent": mop_key},
+            "default_account",
+        )
+
+    if not resolved_paid_from:
+        pi_names_for_default = [it.source_pi for it in rr.invoice_items if getattr(it, "source_pi", None)]
+        pi_types_for_default = []
+        if pi_names_for_default and _meta_has("Purchase Invoice", "custom_invoice_type"):
+            pi_types_for_default = frappe.get_all(
+                "Purchase Invoice",
+                filters={"name": ["in", list(set(pi_names_for_default))]},
+                pluck="custom_invoice_type",
+            )
+        is_no_inv = (
+            bool(pi_types_for_default) and all(t == "无发票" for t in pi_types_for_default)
+        ) or (
+            bool(rr.invoice_items)
+            and all(
+                (getattr(it, "invoice_type", None) == "无发票")
+                or ((it.invoice_no or "").strip() in ("", "0", "无发票", "无票"))
+                for it in rr.invoice_items
+            )
+        )
+        is_wire_mode = resolve_rr_expense_mode(
+            getattr(rr, "custom_biz_mode", None),
+            getattr(rr, "title", None),
+        ) == "电汇"
+        if is_wire_mode:
+            preferred_names = ["银行", "银行转账", "现金-孟祥山"]
+        else:
+            preferred_names = ["无票支出", "现金-孟祥山"] if is_no_inv else ["现金-孟祥山", "银行"]
+        for acc_nm in preferred_names:
+            found = frappe.db.get_value(
+                "Account",
+                {
+                    "company": rr.company,
+                    "account_name": acc_nm,
+                    "account_type": ["in", ["Cash", "Bank"]],
+                    "is_group": 0,
+                    "disabled": 0,
+                },
+                "name",
+            )
+            if found:
+                resolved_paid_from = found
+                break
+        if not resolved_paid_from:
+            resolved_paid_from = frappe.db.get_value("Company", rr.company, "default_cash_account") or frappe.db.get_value(
+                "Account",
+                {"company": rr.company, "account_type": ["in", ["Cash", "Bank"]], "is_group": 0, "disabled": 0},
+                "name",
+                order_by="account_type desc, name asc",
+            )
+
+    if not resolved_paid_from:
+        frappe.throw(_("公司【{0}】下未找到可用的现金/银行账单科目。").format(rr.company))
+
+    acc_name, acc_type, acc_currency = frappe.db.get_value(
+        "Account", resolved_paid_from, ["account_name", "account_type", "account_currency"]
+    ) or (resolved_paid_from, "Cash", "CNY")
 
     # 查找关联的采购发票
     pi_names = list(dict.fromkeys([it.source_pi for it in rr.invoice_items if it.source_pi]))
@@ -1415,16 +2225,37 @@ def create_reimbursement_payment_entry(
             if pi_doc.docstatus == 1 and flt(pi_doc.outstanding_amount) > 0.0001:
                 valid_pis.append(pi_doc)
 
+    if not valid_pis:
+        if pi_names:
+            frappe.throw(_("整算单【{0}】关联的采购发票已全部结清或未提交，无法重复生成付款单。").format(rr.name))
+        frappe.throw(_("整算单【{0}】未关联有效的待付款采购发票，无法自动生成付款单。").format(rr.name))
+
     created_pes = []
     rem_to_pay = pay_amt
 
     if valid_pis:
         from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
 
-        # 确保结算方式存在
-        mop = mode_of_payment
-        if not mop or not frappe.db.exists("Mode of Payment", mop):
-            for candidate in ["电汇", "银行转账", "Wire Transfer", "Bank Draft", "现金", "Cash"]:
+        quota_map = get_purchase_invoices_quota_map([p.name for p in valid_pis])
+        for pi_doc in valid_pis:
+            snap = quota_map.get(pi_doc.name)
+            if snap and snap.get("is_overclaimed"):
+                frappe.throw(_build_quota_conflict_message(snap))
+
+        # 解析 Mode of Payment，优先匹配账单科目同名方式（银行/现金-孟祥山/现金-其他/无票支出）
+        mop = None
+        if acc_name and frappe.db.exists("Mode of Payment", {"name": acc_name, "enabled": 1}):
+            mop = acc_name
+        if not mop:
+            mop = frappe.db.get_value(
+                "Mode of Payment Account",
+                {"company": rr.company, "default_account": resolved_paid_from},
+                "parent",
+            )
+        if not mop and mode_of_payment and frappe.db.exists("Mode of Payment", mode_of_payment):
+            mop = mode_of_payment
+        if not mop:
+            for candidate in (["银行", "电汇", "银行转账"] if acc_type == "Bank" else ["现金-孟祥山", "现金-其他", "无票支出"]):
                 if frappe.db.exists("Mode of Payment", candidate):
                     mop = candidate
                     break
@@ -1441,13 +2272,16 @@ def create_reimbursement_payment_entry(
                 party_amount=curr_pay,
             )
             pe.posting_date = posting_date or rr.posting_date or get_effective_work_date()
+            pe.paid_from = resolved_paid_from
+            pe.paid_from_account_currency = acc_currency or "CNY"
             if mop:
                 pe.mode_of_payment = mop
             pe.reference_no = reference_no or rr.name
             pe.reference_date = pe.posting_date
-            pe.remarks = remarks or f"现金报销付款出账 · 报销单: {rr.name} · 发票: {pi_doc.name} · 供应商: {pi_doc.supplier}"
+            rr_biz_mode = getattr(rr, "custom_biz_mode", None) or "现金报销"
+            pe.remarks = remarks or f"整算付款出账（{acc_name}） · 整算单: {rr.name} · 发票: {pi_doc.name} · 供应商: {pi_doc.supplier}"
             if _meta_has("Payment Entry", "custom_biz_mode"):
-                pe.custom_biz_mode = "现金报销"
+                pe.custom_biz_mode = rr_biz_mode
 
             pe.flags.ignore_permissions = False
             pe.insert()
@@ -1455,20 +2289,107 @@ def create_reimbursement_payment_entry(
             created_pes.append(pe.name)
             rem_to_pay = flt(rem_to_pay - curr_pay, 2)
 
-    # 重新核算 RR 的 outstanding_amount
-    new_outstanding = max(0.0, flt(outstanding - pay_amt, 2))
-    frappe.db.set_value("Reimbursement Request", rr.name, "outstanding_amount", new_outstanding, update_modified=True)
-    if _meta_has("Reimbursement Request", "custom_paid_amount"):
-        new_paid = flt(rr.get("custom_paid_amount", 0)) + pay_amt
-        frappe.db.set_value("Reimbursement Request", rr.name, "custom_paid_amount", new_paid, update_modified=False)
+    # 幂等重算 RR 的 paid_amount / outstanding_amount / payment_status（绝不重复累加）
+    recompute_reimbursement_payment_status([rr.name])
+    refreshed = frappe.db.get_value(
+        "Reimbursement Request",
+        rr.name,
+        ["paid_amount", "outstanding_amount"],
+        as_dict=True,
+    ) or {}
+    new_outstanding = flt(refreshed.get("outstanding_amount"), 2)
 
-    rr.add_comment("Comment", text=f"【现金报销】已完成付款结算：金额 ¥ {pay_amt:,.2f}，付款单：{', '.join(created_pes) or '已核销'}")
+    rr.add_comment("Comment", text=f"【报销整算付款 · {acc_name}】已完成付款结算：金额 ¥ {pay_amt:,.2f}，付款单：{', '.join(created_pes) or '已核销'}")
 
     return {
         "success": True,
         "rr_name": rr.name,
+        "paid_from_account": resolved_paid_from,
+        "account_name": acc_name,
         "paid_amount": pay_amt,
         "remaining_outstanding": new_outstanding,
         "pe_names": created_pes,
-        "message": _("报销付款单生成成功！本次实付金额：¥ {0:,.2f}，剩余待结款：¥ {1:,.2f}").format(pay_amt, new_outstanding),
+        "message": _("报销付款单生成成功（出账账单：{0}）！本次实付金额：¥ {1:,.2f}，剩余待结款：¥ {2:,.2f}").format(acc_name, pay_amt, new_outstanding),
     }
+
+
+# =========================================================================
+# 8. Reimbursement Print Audit & Counter Engine
+# =========================================================================
+
+@frappe.whitelist(methods=["POST"])
+def record_reimbursement_print(rr_name: str) -> dict:
+    """Record a confirmed print event for Reimbursement Request (dual-track: print_count + Access Log + Comment).
+
+    Submitted documents (docstatus=1) atomically increment print_count and update last_printed_by/at.
+    Draft (docstatus=0) and Cancelled (docstatus=2) documents record Access Log and audit comment
+    without incrementing the formal print_count.
+    """
+    rr_name = (rr_name or "").strip()
+    if not rr_name:
+        frappe.throw(_("请指定需要打印的整算单号。"))
+    if not frappe.db.exists("Reimbursement Request", rr_name):
+        frappe.throw(_("整算单 {0} 不存在。").format(rr_name))
+
+    rr = frappe.get_doc("Reimbursement Request", rr_name)
+    assert_company_access(rr.company)
+    if not frappe.has_permission("Reimbursement Request", "read", rr):
+        frappe.throw(_("您没有查看该整算单的权限。"), frappe.PermissionError)
+    if not frappe.has_permission("Reimbursement Request", "print", rr):
+        frappe.throw(_("您没有打印该整算单的权限。"), frappe.PermissionError)
+
+    docstatus = int(rr.docstatus or 0)
+    current_user = frappe.session.user
+    now_ts = now_datetime()
+    counted = False
+
+    if docstatus == 1:
+        if _meta_has("Reimbursement Request", "print_count"):
+            frappe.db.sql(
+                """
+                UPDATE `tabReimbursement Request`
+                SET print_count = COALESCE(print_count, 0) + 1,
+                    last_printed_by = %s,
+                    last_printed_at = %s
+                WHERE name = %s
+                """,
+                (current_user, now_ts, rr.name),
+            )
+            counted = True
+            rr.reload()
+        new_count = cint(getattr(rr, "print_count", 0) or 0) if _meta_has("Reimbursement Request", "print_count") else 1
+        reprint_suffix = "（补打）" if new_count > 1 else ""
+        rr.add_comment("Comment", text=f"【单据打印】第 {new_count} 次打印{reprint_suffix}")
+    else:
+        status_note = "草稿（仅供核对）" if docstatus == 0 else "已作废底稿"
+        rr.add_comment("Comment", text=f"【单据打印预览】打印{status_note}，不计入正式打印次数")
+
+    make_access_log(
+        doctype="Reimbursement Request",
+        document=rr.name,
+        method="Print",
+        page="reimbursement-picker",
+    )
+
+    meta = _get_reimbursement_print_meta(rr)
+    current_fullname = frappe.db.get_value("User", current_user, "full_name") or current_user
+    detail = _assemble_reimbursement_detail_dict(rr)
+    printed_at_str = str(now_ts)[:16]
+    excel_print = _build_reimbursement_excel_print_payload(
+        detail,
+        just_printed=True,
+        printed_at_override=printed_at_str,
+    )
+    return {
+        "success": True,
+        "rr_name": rr.name,
+        "docstatus": docstatus,
+        "counted": counted,
+        "is_reprint": bool(counted and meta["print_count"] > 1),
+        "printed_by": current_user,
+        "printed_by_fullname": current_fullname,
+        "printed_at": printed_at_str,
+        "excel_print": excel_print,
+        **meta,
+    }
+

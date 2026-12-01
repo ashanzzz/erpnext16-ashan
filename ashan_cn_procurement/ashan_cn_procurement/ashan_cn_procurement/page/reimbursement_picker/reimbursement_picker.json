@@ -11,7 +11,7 @@
   "istable": 0,
   "module": "Ashan CN Procurement",
   "page_name": "reimbursement-picker",
-  "title": "报销申请",
+  "title": "整算申请",
   "standard": "Yes",
   "doctype": "Page",
   "roles": [

@@ -47,7 +47,7 @@ class ProcurementContract(Document):
                 rr = frappe.get_doc("Reimbursement Request", term.linked_reimbursement)
                 rr_total = flt(rr.total_amount)
                 rr_out = flt(rr.outstanding_amount)
-                rr_paid = flt(rr.get("custom_paid_amount", 0)) or max(0.0, flt(rr_total - rr_out))
+                rr_paid = flt(rr.get("paid_amount", 0)) or max(0.0, flt(rr_total - rr_out))
 
                 settled_amt += rr_total
                 paid_amt += rr_paid

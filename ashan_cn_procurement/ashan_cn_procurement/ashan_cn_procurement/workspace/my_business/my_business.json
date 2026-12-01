@@ -50,7 +50,7 @@
    "type": "DocType",
    "link_to": "Reimbursement Request",
    "doc_view": "List",
-   "label": "员工报销申请",
+   "label": "整算申请",
    "doctype": "Workspace Shortcut"
   },
   {
@@ -104,7 +104,7 @@
   },
   {
    "type": "Link",
-   "label": "报销申请",
+   "label": "整算申请",
    "hidden": 0,
    "link_type": "DocType",
    "link_to": "Reimbursement Request",

@@ -541,3 +541,30 @@ python scripts/ai_architecture_query.py <本次需求关键词>
     }
     ```
   - 绝对不准让 `"未命名列"` 逃逸到用户可见的 UI 弹窗、提示或列表中！
+
+### 15. 薪酬工作台统一 UI/UX 精简、字段口径一致与高效直达铁律 (2026-11-26 用户核心标准)
+任何涉及祺富、吉众人事薪酬工作台及相关财务工作台的开发与重构，必须严格遵守以下高效直达原则：
+1. **底层业务严格隔离，UI 外壳与 Ashan UI Kit 100% 统一**：
+   - 两家公司各自的算薪引擎、考勤/实发数据源与特有业务列严禁混用；
+   - 顶栏、字号层级（主标题 `20px` / 区块标题 `16px` / 指标值 `20px` / 表头 `12px` / 表体 `13px`）、分段控件、状态指示灯、操作按钮与表格网格线，全部统一收敛至 `ashan_ui_kit.css` / `AshanUI`，严禁在页面私自发明第二套标题、渐变大卡片或本地金额格式化函数。
+2. **字段与业务表述口径全系统一致**：
+   - 社保方式固定为：`最低基数` / `固定基数` / `动态基数(税前工资20%)` / `不参保`；
+   - 公积金方式固定为：`最低基数` / `固定基数` / `动态基数(税前工资5%)` / `不缴纳`；
+   - 公积金周期固定为：`季初缴纳` / `正常缴纳` / `不缴纳`；
+   - 严禁出现 5%/20% 互换错配、过时别名或同一概念在弹窗与表格间表述不一致的情况。
+3. **减少复杂按钮与冗余表述，拒绝按钮“变身”与重复弹窗**：
+   - 去掉冗余的说明长横幅、重复大看板和与独立页签重复的快捷查看弹窗；
+   - 按钮文案直指本质（动词 + 对象），工具栏核心动作各自独立固定（如【新建员工档案】、【调整薪酬参数】、【批量办理离职】），禁止根据勾选状态把“新建”强行变形为其他动作，降低操作误触与认知负担。
+4. **上传操作直达与第 3 代低配硬件极速响应**：
+   - 所有文件上传按钮（Excel 实发表、考勤表、社保/公积金 PDF/ZIP 凭证）点击后**必须直接呼出系统原生文件选择框**并即时上传解析核验，严禁多一层中转上传弹窗；
+   - 严禁顶部假双滚动条，统一使用双 `rAF` 视口贴底与表头滚轮转横向滚动（`Mousewheel-to-Horizontal Scroll`）；
+   - 严禁在页面 CSS 中使用全局污染选择器（如裸 `.page-head` / `.modal-dialog`）、高能耗重阴影、过度 `transition` 或 `animation` 动画，确保在老旧办公硬件上“点击即响应、运行快、零卡顿”。
+
+### 16. 说明徽标（`?` 问号提示）与新 UI 格式先沉淀进 Ashan Kit 标准化复用铁律 (2026-11-27 用户核心标准)
+1. **新格式先沉淀进 `ashan_ui_kit` 再复用铁律**：
+   - 凡是在任何业务页面（如报销申请、采购协同、税局发票中心等）中新增或提炼的通用 UI 交互格式、徽标、提示条、选项胶囊或字段内联操作控件，必须同步将**图标来源、DOM 结构、CSS 类与 `AshanUI.*` 工厂函数/事件托管**沉淀写入 `public/css/ashan_ui_kit.css` 与 `public/js/ashan_ui_kit.js`，随后在业务页面中直接调用标准 API 与公共类，严禁在业务页面私自写死一次性样式、孤立图标或重复绑定事件；
+   - 同时须在 `.agents/rules/30_current_code_reuse_catalog.md` 登记新增的标准能力，方便后续所有开发检索复用。
+2. **说明 `?` 徽标（Help Badge）标准实现方式与图标来源规范**：
+   - **图标来源（Zero Raw Text / Zero Emoji）**：严禁在页面中直接手写裸文本 `?`、Emoji `❓` 或引入外链图标字体；统一由 `AshanUI.HELP_ICON_SVG` 提供轻量化内联矢量 SVG 问号图标（`viewBox="0 0 16 16"`、`stroke="currentColor"`、`aria-hidden="true"`），确保在 Windows / macOS 各字体与缩放倍率下像素级锐利且满足第 3 代 Intel 核显零虚耗渲染底线；
+   - **标准生成工厂**：统一调用 `AshanUI.buildHelpBadge(tooltipText, label, opts)` 生成规范化的 `<span class="ashan-help-badge" tabindex="0" role="button" data-tooltip="..." data-tooltip-label="..." data-tooltip-force="1">...</span>`；选项胶囊条统一调用 `AshanUI.buildOptionPill(opts)`，字段标签旁内联勾选动作统一采用 `.ashan-label-action-row` + `.ashan-inline-check-action`；
+   - **悬浮/点击与 `<label>` 防误触托管**：由 `AshanUI.bindHoverTooltip($container)` 统一托管 `.ashan-help-badge` 的悬浮预览（`mouseenter` / `focusin`）、点击/键盘（`Enter` / `Space`）即时预览，以及 `e.preventDefault(); e.stopPropagation();` 防误触拦截（避免点击 `<label>` 内的 `?` 徽标时误切换复选框状态），业务页面严禁再重复手写 `.ashan-help-badge` 点击拦截器。

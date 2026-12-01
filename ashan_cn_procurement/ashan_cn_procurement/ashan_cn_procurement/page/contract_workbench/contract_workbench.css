@@ -257,7 +257,7 @@
 .contract-col-sticky-1 {
     position: sticky !important;
     left: 0 !important;
-    z-index: 12 !important;
+    z-index: 5 !important;
     background: #ffffff !important;
     width: 44px !important;
     min-width: 44px !important;
@@ -269,7 +269,7 @@
 .contract-col-company-sticky {
     position: sticky !important;
     left: 44px !important;
-    z-index: 12 !important;
+    z-index: 5 !important;
     background: #ffffff !important;
     width: 72px !important;
     min-width: 72px !important;
@@ -282,7 +282,7 @@
 .contract-col-sticky-2 {
     position: sticky !important;
     left: 116px !important;
-    z-index: 12 !important;
+    z-index: 5 !important;
     background: #ffffff !important;
     width: 135px !important;
     min-width: 130px !important;
@@ -300,10 +300,18 @@
     box-shadow: none !important;
 }
 
+.contract-workbench-container .picker-data-table thead th,
+.contract-main-table thead th {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 20 !important;
+    background: #f8fafc !important;
+}
+
 .contract-workbench-container .picker-data-table thead th.picker-col-sticky-1,
 .contract-main-table thead th.picker-col-sticky-1 {
     background: #f8fafc !important;
-    z-index: 16 !important;
+    z-index: 25 !important;
     left: 0 !important;
     width: 44px !important;
     min-width: 44px !important;
@@ -314,7 +322,7 @@
 .contract-workbench-container .picker-data-table thead th.picker-col-company-sticky,
 .contract-main-table thead th.picker-col-company-sticky {
     background: #f8fafc !important;
-    z-index: 16 !important;
+    z-index: 25 !important;
     left: 44px !important;
     width: 72px !important;
     min-width: 72px !important;
@@ -326,7 +334,7 @@
 .contract-workbench-container .picker-data-table thead th.picker-col-sticky-2,
 .contract-main-table thead th.picker-col-sticky-2 {
     background: #f8fafc !important;
-    z-index: 16 !important;
+    z-index: 25 !important;
     left: 116px !important;
     width: 135px !important;
     min-width: 130px !important;
@@ -346,11 +354,12 @@
 }
 
 .contract-table-wrap {
+    width: 100%;
     background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
     overflow-x: auto !important;
+    overflow-y: auto !important;
+    max-height: calc(100vh - 290px);
+    position: relative;
 }
 
 /* Colgroup & Column Widths Standard */

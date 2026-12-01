@@ -5,7 +5,11 @@ import json
 import frappe
 from frappe import _
 from frappe.utils import flt, getdate, nowdate
-from ashan_cn_procurement.services.authorization_service import assert_company_access, get_allowed_companies
+from ashan_cn_procurement.services.authorization_service import (
+    apply_bill_folding_if_requested,
+    assert_company_access,
+    get_allowed_companies,
+)
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
 
 
@@ -262,7 +266,9 @@ def create_settlement_from_milestone(
     custom_ratio: float | str | None = None,
     item_name: str | None = None,
     remarks: str | None = None,
-    auto_submit: bool = True
+    auto_submit: bool = True,
+    collapse_in_bill: int | bool = 0,
+    fold_remark: str | None = None,
 ) -> dict:
     """Generate a Reimbursement Request (电汇整算单) directly from a contract payment milestone with dynamic custom ratio."""
     if not contract_no or not frappe.db.exists("Procurement Contract", contract_no):
@@ -307,7 +313,17 @@ def create_settlement_from_milestone(
     rr.posting_date = work_date
     rr.custom_contract = contract.name
     rr.custom_contract_stage = term.stage_name
+    if frappe.get_meta("Reimbursement Request").has_field("custom_biz_mode"):
+        rr.custom_biz_mode = "电汇申请"
+    if frappe.get_meta("Reimbursement Request").has_field("reimbursement_payee"):
+        rr.reimbursement_payee = ""
     rr.remarks = remarks or f"依据采购合同【{contract.name}】第 {term_idx} 期（{term.stage_name} · 比例 {eff_ratio:.1f}%）派生电汇整算"
+    apply_bill_folding_if_requested(
+        rr,
+        collapse_in_bill,
+        fold_remark=fold_remark,
+        require_fold_remark=bool(auto_submit),
+    )
 
     from ashan_cn_procurement.services.reimbursement_picker_service import _ensure_uom, _ensure_item
     uom_val = _ensure_uom("项")

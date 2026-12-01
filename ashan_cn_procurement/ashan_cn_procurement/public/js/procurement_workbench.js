@@ -114,9 +114,9 @@ class ProcurementOrderPickerCenter {
     }
 
     show() {
-        const globalComp = window.AshanWorkContext?.getCompany?.() || "";
+        const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
         let companyChanged = false;
-        if (globalComp && this.companies.includes(globalComp) && this.active_company !== globalComp) {
+        if (globalComp && (this.companies.includes(globalComp) || globalComp === "All") && this.active_company !== globalComp) {
             this.active_company = globalComp;
             this.locked_company = null;
             this.selected_map.clear();
@@ -374,37 +374,10 @@ class ProcurementOrderPickerCenter {
         });
 
         const $table_scroll = this.$body.find("#picker-main-table-scroll");
-
-        // Mousewheel-to-Horizontal Scroll: 仅在表头 (thead) 区域时将滚轮转换为横向滚动；内容行/明细行保持默认垂直上下移动
-        const handle_wheel_to_horizontal = function (e) {
-            const raw_e = e.originalEvent || e;
-            const delta_y = raw_e.deltaY;
-            const delta_x = raw_e.deltaX;
-            if (Math.abs(delta_y) > Math.abs(delta_x) && delta_y !== 0) {
-                const el = $table_scroll[0];
-                if (el && el.scrollWidth > el.clientWidth) {
-                    el.scrollLeft += delta_y;
-                    e.preventDefault();
-                }
-            }
-        };
-
-        this.$body.on("wheel", "#picker-table-thead", handle_wheel_to_horizontal);
-
-        // 弹窗内的物料明细大宽表：仅在 thead 表头挂载滑轮横向滚动，表格内容区保持默认垂直上下移动
-        $(document).on("wheel", ".picker-modal-item-table thead", function (e) {
-            const raw_e = e.originalEvent || e;
-            const delta_y = raw_e.deltaY;
-            const delta_x = raw_e.deltaX;
-            if (Math.abs(delta_y) > Math.abs(delta_x) && delta_y !== 0) {
-                const $wrap = $(this).closest(".picker-modal-item-table-wrap");
-                const el = $wrap[0];
-                if (el && el.scrollWidth > el.clientWidth) {
-                    el.scrollLeft += delta_y;
-                    e.preventDefault();
-                }
-            }
-        });
+        const thead_el = this.$body.find("#picker-table-thead")[0];
+        if ($table_scroll[0] && thead_el && window.AshanUI?.keyedTable?.bindWheelScroll) {
+            AshanUI.keyedTable.bindWheelScroll($table_scroll[0], thead_el);
+        }
 
         // Row Checkbox Click
         this.$body.on("change", ".picker-row-checkbox", function () {
@@ -480,6 +453,7 @@ class ProcurementOrderPickerCenter {
 
         // Primary Action Submit
         this.$body.on("click", "#picker-submit-btn", () => this.execute_primary_action());
+        this.$body.on("click", "#picker-pr-no-invoice-btn", () => this.execute_pr_no_invoice_action());
 
         // Click on document link / badge to open Doc Detail Modal
         this.$body.on("click", ".picker-doc-clickable-link", function (e) {
@@ -551,7 +525,7 @@ class ProcurementOrderPickerCenter {
                 return;
             }
 
-            if ($(e.target).closest("input, button, a, .picker-doc-clickable-link, .ashan-tag-badge").length) {
+            if ($(e.target).closest("input, button, a, .picker-doc-clickable-link, .ashan-tag-badge, .picker-quota-inspect-btn").length) {
                 return;
             }
             const dt = $(this).attr("data-doctype");
@@ -559,6 +533,35 @@ class ProcurementOrderPickerCenter {
 
             if (dt && nm) {
                 self.show_doc_detail_modal(dt, nm);
+            }
+        });
+
+        this.$body.on("click", ".picker-quota-inspect-btn", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const key = String($(this).attr("data-key") || $(this).closest("tr").attr("data-key") || "");
+            const row = (self.table_data || []).find((r) => String(self.get_row_key(r)) === key);
+            if (row && (row.occupancies || row.occupied_amount > 0 || row.is_overclaimed)) {
+                AshanUI.showInvoiceQuotaOccupancyModal({
+                    pi_name: row.pi_name,
+                    bill_no: row.bill_no,
+                    grand_total: row.invoice_grand_total || row.grand_total,
+                    occupied_amount: row.occupied_amount,
+                    available_amount: row.net_available_amount,
+                    is_overclaimed: row.is_overclaimed,
+                    overclaimed_amount: row.overclaimed_amount,
+                    occupancies: row.occupancies || [],
+                }, {
+                    onOpenDoc: (dt, nm) => self.show_doc_detail_modal(dt, nm),
+                });
+                return;
+            }
+            const piName = $(this).attr("data-pi") || "";
+            if (piName) {
+                AshanUI.inspectInvoiceQuota({
+                    pi_name: piName,
+                    onOpenDoc: (dt, nm) => self.show_doc_detail_modal(dt, nm),
+                });
             }
         });
 
@@ -955,8 +958,10 @@ class ProcurementOrderPickerCenter {
                 this.selected_map.clear();
                 this.locked_company = null;
                 this.update_company_lock_ui();
+                this._pendingResetSort = true;
                 this.render_table_header();
                 this.render_table_rows();
+                this._pendingResetSort = false;
                 this.render_table_footer();
                 this.sync_scroll_widths();
                 this.adjust_table_viewport_height();
@@ -1011,12 +1016,13 @@ class ProcurementOrderPickerCenter {
         const mode = this.view_modes[stage] || "doc";
         const can_process = this.can_process_active_stage();
         const ms = (this.filters[stage] && this.filters[stage].match_status) || "pending";
-        const is_all = this.active_company === "All";
-        const header_key = `${stage}|${mode}|${can_process ? 1 : 0}|${ms}|${is_all ? "ALL" : "SINGLE"}`;
+        const header_key = `${stage}|${mode}|${can_process ? 1 : 0}|${ms}`;
         const $thead = this.$body.find("#picker-table-thead");
         const thead_el = $thead[0];
         const $scroll = this.$body.find("#picker-main-table-scroll");
         if (thead_el && thead_el._ashanHeaderKey === header_key && thead_el.children.length > 0) {
+            const tbl = thead_el.closest("table");
+            if (tbl) AshanUI.keyedTable.syncCanonicalColgroup(tbl);
             AshanUI.keyedTable.bindWheelScroll($scroll[0], thead_el);
             return;
         }
@@ -1026,11 +1032,8 @@ class ProcurementOrderPickerCenter {
             <th class="picker-col-sticky-2 picker-col-checkbox-th col-w-check">
                 <input type="checkbox" id="picker-select-all-header" class="picker-header-checkbox" title="全选或取消全选当前页" ${can_process ? "" : "disabled"}>
             </th>
+            <th class="picker-col-company col-w-company-badge">所属公司</th>
         `;
-
-        if (this.active_company === "All") {
-            ths += `<th class="picker-col-company col-w-company-badge">所属公司</th>`;
-        }
 
         if (stage === "item_to_mr") {
             if (mode === "doc") {
@@ -1325,7 +1328,8 @@ class ProcurementOrderPickerCenter {
                         <th class="picker-col-doc-details col-w-fluid">单据明细</th>
                         <th class="picker-col-money col-w-money cell-right">单据总额</th>
                         <th class="picker-col-money col-w-money cell-right">已付金额</th>
-                        <th class="picker-col-money col-w-money cell-right">待付金额</th>
+                        <th class="picker-col-money col-w-money cell-right">已占额度</th>
+                        <th class="picker-col-money col-w-money cell-right">剩余可报销/电汇</th>
                         <th class="picker-col-linked-doc col-w-linked-doc">关联整算单</th>
                         <th class="picker-col-user col-w-user text-center">制单人</th>
                     `;
@@ -1341,7 +1345,8 @@ class ProcurementOrderPickerCenter {
                         <th class="picker-col-qty-val col-w-qty cell-right">开票数量</th>
                         <th class="picker-col-rate col-w-rate cell-right">单价</th>
                         <th class="picker-col-money col-w-money cell-right">明细金额</th>
-                        <th class="picker-col-money col-w-money cell-right">待付金额</th>
+                        <th class="picker-col-money col-w-money cell-right">已占额度</th>
+                        <th class="picker-col-money col-w-money cell-right">剩余可报销/电汇</th>
                         <th class="picker-col-remarks col-w-remarks">备注</th>
                         <th class="picker-col-linked-doc col-w-linked-doc">关联整算单</th>
                         <th class="picker-col-user col-w-user text-center">制单人</th>
@@ -1452,7 +1457,6 @@ class ProcurementOrderPickerCenter {
 
         const stage = this.active_stage;
         const mode = this.view_modes[stage] || "doc";
-        const is_all_company = this.active_company === "All";
         const can_process = this.can_process_active_stage();
         const ms = (this.filters[stage] && this.filters[stage].match_status) || "pending";
 
@@ -1522,23 +1526,18 @@ class ProcurementOrderPickerCenter {
             
             const is_draft_row = r.docstatus === 0 || r.status === "Draft";
 
+            const compMeta = window.AshanUI?.formatCompanyShort
+                ? AshanUI.formatCompanyShort(r.company)
+                : { html: `<span class="picker-company-badge">${frappe.utils.escape_html(r.company || "-")}</span>` };
+
             let tr_html = `
                 <tr class="ashan-row-clickable ${is_selected ? 'row-selected si-row-checked' : ''} ${is_completed ? 'picker-row-completed' : ''} ${is_draft_row ? 'ashan-row-draft si-row-draft' : ''} ${is_hidden_by_lock ? 'picker-row-company-hidden' : ''}" data-key="${key}" data-company="${frappe.utils.escape_html(r.company || '')}" ${primary_doc_attrs}>
                     <td class="picker-col-sticky-1">${idx + 1}</td>
                     <td class="picker-col-sticky-2">
                         <input type="checkbox" class="picker-row-checkbox" data-key="${key}" ${checkbox_attr}>
                     </td>
+                    <td class="picker-col-company">${compMeta.html}</td>
             `;
-
-            if (is_all_company) {
-                const comp_short = (r.company || "").includes("祺富") ? "祺富" : ((r.company || "").includes("吉众") ? "吉众" : (r.company || ""));
-                const comp_cls = (r.company || "").includes("祺富") ? "picker-company-badge-qifu" : "picker-company-badge-jizhong";
-                tr_html += `
-                    <td class="picker-col-company">
-                        <span class="picker-company-badge ${comp_cls}">${frappe.utils.escape_html(comp_short)}</span>
-                    </td>
-                `;
-            }
 
             const render_doc_details_td = (summaryText, fullText, itemCount) => {
                 if (window.AshanUI && typeof AshanUI.formatDocDetailsCell === "function") {
@@ -1860,6 +1859,10 @@ class ProcurementOrderPickerCenter {
                 } else {
                     if (mode === "doc") {
                         const inv_type_badge = `<span class="picker-plain-invoice-type">${frappe.utils.escape_html(r.invoice_type || "普通发票")}</span>`;
+                        const occAmt = flt(r.occupied_amount || 0);
+                        const occCell = occAmt > 0
+                            ? `<span class="ashan-quota-occupied-link picker-quota-inspect-btn" data-key="${frappe.utils.escape_html(this.get_row_key(r))}" data-pi="${frappe.utils.escape_html(r.pi_name)}" title="点击查看已占用单据">${this.fmt_money(occAmt)}</span>${r.is_overclaimed ? `<span class="ashan-quota-overclaimed-badge picker-quota-inspect-btn" data-key="${frappe.utils.escape_html(this.get_row_key(r))}" data-pi="${frappe.utils.escape_html(r.pi_name)}">超额</span>` : ""}`
+                            : `<span class="ashan-text-muted">${this.fmt_money(0)}</span>`;
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
@@ -1869,11 +1872,16 @@ class ProcurementOrderPickerCenter {
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.grand_total)}</strong></td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.grand_total - r.outstanding_amount)}</td>
+                            <td class="picker-col-money picker-money-cell">${occCell}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.net_available_amount)}</strong></td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_rr_names, "reimbursement-request")}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
                         `;
                     } else {
+                        const occAmt = flt(r.occupied_amount || 0);
+                        const occCell = occAmt > 0
+                            ? `<span class="ashan-quota-occupied-link picker-quota-inspect-btn" data-key="${frappe.utils.escape_html(this.get_row_key(r))}" data-pi="${frappe.utils.escape_html(r.pi_name)}" title="点击查看已占用单据">${this.fmt_money(occAmt)}</span>${r.is_overclaimed ? `<span class="ashan-quota-overclaimed-badge picker-quota-inspect-btn" data-key="${frappe.utils.escape_html(this.get_row_key(r))}" data-pi="${frappe.utils.escape_html(r.pi_name)}">超额</span>` : ""}`
+                            : `<span class="ashan-text-muted">${this.fmt_money(0)}</span>`;
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
@@ -1885,6 +1893,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-qty-val picker-qty-cell">${r.qty}</td>
                             <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.amount)}</td>
+                            <td class="picker-col-money picker-money-cell">${occCell}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.net_available_amount)}</strong></td>
                             <td class="picker-col-remarks">${frappe.utils.escape_html(r.remarks || "")}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_rr_names, "reimbursement-request")}</td>
@@ -2029,6 +2038,7 @@ class ProcurementOrderPickerCenter {
             buildExtraHtml: build_extra_html,
             emptyKey: `${this.active_stage}|${col_span}`,
             emptyHtml: empty_html,
+            resetSort: Boolean(this._pendingResetSort),
         });
         if (window.AshanUI && typeof AshanUI.bindHoverTooltip === "function" && this.$body && this.$body.length && !this.$body[0]._ashanHoverTooltipBound) {
             this.$body[0]._ashanHoverTooltipBound = true;
@@ -2044,7 +2054,6 @@ class ProcurementOrderPickerCenter {
         }
         const stage = this.active_stage;
         const mode = this.view_modes[stage] || "doc";
-        const is_all_company = this.active_company === "All";
         const ms = (this.filters[stage] && this.filters[stage].match_status) || "pending";
         let total_qty = 0;
         let total_ordered_qty = 0;
@@ -2067,7 +2076,7 @@ class ProcurementOrderPickerCenter {
             total_paid += flt(r.paid_amount || (r.grand_total ? (r.grand_total - (r.outstanding_amount || 0)) : 0));
         });
 
-        let prefix_cols = is_all_company ? 3 : 2;
+        const prefix_cols = 3;
         let foot_html = `
             <tr>
                 <td colspan="${prefix_cols}" class="picker-col-sticky-foot">
@@ -2244,12 +2253,13 @@ class ProcurementOrderPickerCenter {
                         <td colspan="6"></td>
                         <td class="picker-money-cell">${this.fmt_money(total_grand)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_paid)}</td>
+                        <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td colspan="2"></td>
                     `;
                 } else {
                     foot_html += `
-                        <td colspan="5"></td>
+                        <td colspan="7"></td>
                         <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
@@ -2424,6 +2434,11 @@ class ProcurementOrderPickerCenter {
             : `<button class="picker-btn-primary" id="picker-submit-btn" ${sel_count === 0 ? 'disabled' : ''}>
                     ${cfg.btn_label}${target_comp_suffix}
                </button>`;
+        const no_invoice_pr_btn = (stage === "pr_to_pi" && !is_all_view)
+            ? `<button class="picker-btn-secondary" id="picker-pr-no-invoice-btn" ${sel_count === 0 ? 'disabled' : ''} title="勾选无票供应商，按入库日期1:1自动生成无票采购发票">
+                    无票供应商开票
+               </button>`
+            : "";
 
         const html = `
             <div class="picker-summary-text">
@@ -2436,6 +2451,7 @@ class ProcurementOrderPickerCenter {
                 <button class="picker-btn-secondary" id="picker-clear-sel-btn">清空选择</button>
                 ${delete_button}
                 <button class="picker-btn-secondary" id="picker-refresh-btn">刷新</button>
+                ${no_invoice_pr_btn}
                 ${submit_button}
             </div>
         `;
@@ -2541,9 +2557,10 @@ class ProcurementOrderPickerCenter {
             }
         });
 
-        const default_company = window.AshanWorkContext
-            ? window.AshanWorkContext.getCompany()
-            : (this.active_company !== "All" ? this.active_company : (this.companies[0] || ""));
+        const compList = (self.companies && self.companies.length) ? self.companies : ["天津市祺富汽车配件有限公司", "天津吉众科技有限公司"];
+        const default_company = window.AshanWorkContext?.resolveDefaultCompany
+            ? window.AshanWorkContext.resolveDefaultCompany(compList)
+            : (this.active_company !== "All" ? this.active_company : (compList[0] || ""));
         const default_schedule_date = (typeof frappe !== "undefined" && frappe.datetime && frappe.datetime.add_months)
             ? frappe.datetime.add_months(frappe.datetime.nowdate(), 1)
             : "";
@@ -2747,8 +2764,7 @@ class ProcurementOrderPickerCenter {
             update_summary($wrap);
         };
 
-        let companyOptionsHtml = "";
-        const compList = (self.companies && self.companies.length) ? self.companies : ["天津市祺富汽车配件有限公司", "天津吉众科技有限公司"];
+        let companyOptionsHtml = default_company ? "" : `<option value="" selected>请选择所属公司...</option>`;
         compList.forEach(c => {
             const isSel = (c === default_company) ? "selected" : "";
             companyOptionsHtml += `<option value="${frappe.utils.escape_html(c)}" ${isSel}>${frappe.utils.escape_html(c)}</option>`;
@@ -2859,6 +2875,7 @@ class ProcurementOrderPickerCenter {
                     },
                 });
                 if (res && res.message && res.message.success) {
+                    window.AshanWorkContext?.recordLastOperatedCompany?.(comp_val);
                     const mr_name = res.message.name;
                     frappe.show_alert({
                         message: submit_doc
@@ -3154,6 +3171,64 @@ class ProcurementOrderPickerCenter {
         }
     }
 
+    async execute_pr_no_invoice_action() {
+        const self = this;
+        const selected_items = Array.from(this.selected_map.values());
+        if (!selected_items.length) {
+            frappe.msgprint(__("请至少选择一项入库记录。"));
+            return;
+        }
+        const target_comp = this.locked_company || (this.active_company !== "All" ? this.active_company : selected_items[0].company);
+        const payload = selected_items.map((it) => {
+            if (it.pri_name) {
+                return {
+                    pri_name: it.pri_name,
+                    pr_name: it.pr_name,
+                    qty: flt(it.this_qty || it.pending_qty || it.qty),
+                    this_qty: flt(it.this_qty || it.pending_qty || it.qty),
+                    rate: flt(it.rate),
+                    tax_rate: 0,
+                    tax_amount: 0,
+                };
+            }
+            return { pr_name: it.pr_name || it.name };
+        });
+
+        frappe.confirm(
+            __("确认将选中的 {0} 项入库记录按「无票供应商」开票？系统将为每张入库单分别生成一张入库日期相同、税率 0%、供应商为「无票供应商」的无票采购发票并直接提交。", [selected_items.length]),
+            async () => {
+                try {
+                    const res = await frappe.call({
+                        method: "ashan_cn_procurement.services.procurement_picker_service.make_purchase_invoices_from_pr_items",
+                        args: {
+                            company: target_comp,
+                            selected_items: payload,
+                            invoice_type: "无发票",
+                            no_invoice_supplier: 1,
+                        },
+                    });
+                    if (res && res.message && res.message.success) {
+                        const invoice_names = (res.message.invoices || []).map((i) => i.name).filter(Boolean);
+                        frappe.show_alert({
+                            message: __("已生成并提交 {0} 张无票供应商采购发票：{1}", [
+                                invoice_names.length,
+                                invoice_names.slice(0, 3).join("、") + (invoice_names.length > 3 ? " 等" : ""),
+                            ]),
+                            indicator: "green",
+                        }, 6);
+                        self.clear_selection();
+                        self.refresh_all();
+                        if (invoice_names.length === 1) {
+                            self.show_doc_detail_modal("Purchase Invoice", invoice_names[0]);
+                        }
+                    }
+                } catch (e) {
+                    frappe.msgprint(e.message || __("生成无票供应商采购发票失败"));
+                }
+            }
+        );
+    }
+
     show_generation_success_dialog(doc_title, docs_created, route_prefix) {
         if (!docs_created || !docs_created.length) return;
         const self = this;
@@ -3346,12 +3421,19 @@ class ProcurementOrderPickerCenter {
             canEdit: (doc) => Boolean(doc.can_quick_edit) && Boolean(doc.can_write),
             primaryActionsHtml: (doc) => {
                 const nextStep = self.build_detail_next_step_config(doc);
-                if (!nextStep) return "";
-                return `
-                    <button type="button" class="picker-btn-primary" id="picker-modal-next-step-btn">
-                        ${frappe.utils.escape_html(nextStep.label)}
-                    </button>
-                `;
+                const canQuickNoInvoicePr = (
+                    doc.doctype === "Purchase Receipt"
+                    && Number(doc.docstatus) === 1
+                    && doc.status !== "Completed"
+                    && !Number(doc.custom_no_invoice_supplier || 0)
+                );
+                const noInvBtn = canQuickNoInvoicePr
+                    ? `<button type="button" class="picker-btn-secondary" id="picker-modal-no-invoice-pr-btn">勾选无票供应商</button>`
+                    : "";
+                const nextBtn = nextStep
+                    ? `<button type="button" class="picker-btn-primary" id="picker-modal-next-step-btn">${frappe.utils.escape_html(nextStep.label)}</button>`
+                    : "";
+                return `${noInvBtn}${nextBtn}`;
             },
             onCopySupplierText: (doc) => {
                 const text = self.build_supplier_order_text(doc);
@@ -3386,6 +3468,26 @@ class ProcurementOrderPickerCenter {
                         nextStep.action(doc);
                     });
                 }
+                $drawer.on("click.wsContent", "#picker-modal-no-invoice-pr-btn", function () {
+                    frappe.confirm(
+                        __("确认将该入库单【{0}】勾选为「无票供应商」，并自动生成入库日期（{1}）相同、供应商为「无票供应商」的无票采购发票？", [doc.name, doc.date || ""]),
+                        async () => {
+                            try {
+                                const res = await frappe.call({
+                                    method: "ashan_cn_procurement.services.procurement_picker_service.update_quick_purchase_receipt",
+                                    args: { name: doc.name, no_invoice_supplier: 1 },
+                                });
+                                if (res && res.message && res.message.success) {
+                                    frappe.show_alert({ message: res.message.message, indicator: "green" }, 5);
+                                    self.refresh_all();
+                                    self.show_doc_detail_modal("Purchase Receipt", doc.name);
+                                }
+                            } catch (e) {
+                                frappe.msgprint(e.message || __("无票供应商自动生票失败"));
+                            }
+                        }
+                    );
+                });
             },
         });
     }
@@ -4461,7 +4563,7 @@ class ProcurementOrderPickerCenter {
         const self = this;
         const default_company = doc.company || this.active_company;
         const default_supplier = doc.supplier || "";
-        const default_posting_date = doc.date || frappe.datetime.get_today();
+        const default_posting_date = doc.date || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
 
         let rows_data = (doc.items || []).map((it) => ({
             item_code: it.item_code || "",
@@ -4550,6 +4652,10 @@ class ProcurementOrderPickerCenter {
                             <input type="date" class="ashan-po-input" id="field-pr-posting-date" value="${default_posting_date}">
                         </div>
                     </div>
+                    <label class="ashan-smart-toggle-box" id="field-pr-no-invoice-wrap">
+                        <input type="checkbox" id="field-pr-no-invoice-supplier" ${Number(doc.custom_no_invoice_supplier || 0) ? "checked" : ""} />
+                        <span><strong>无票供应商</strong>：保存生效后自动生成入库同日、供应商为「无票供应商」的无票采购发票</span>
+                    </label>
                 </div>
 
                 <!-- 2. 实收物料明细工作表 -->
@@ -4599,6 +4705,7 @@ class ProcurementOrderPickerCenter {
             primary_action_label: doc.docstatus === 1 ? __("保存修改并重新生效") : __("保存修改并正式发布"),
             primary_action: async () => {
                 const posting_date = ($wrap.find("#field-pr-posting-date").val() || "").trim();
+                const no_invoice_supplier = $wrap.find("#field-pr-no-invoice-supplier").is(":checked") ? 1 : 0;
                 if (!posting_date) {
                     frappe.msgprint(__("请选择实际入库日期。"));
                     return;
@@ -4619,6 +4726,7 @@ class ProcurementOrderPickerCenter {
                             name: doc.name,
                             posting_date: posting_date,
                             items: valid_items,
+                            no_invoice_supplier: no_invoice_supplier,
                         },
                     });
                     if (res && res.message && res.message.success) {
@@ -4688,8 +4796,16 @@ class ProcurementOrderPickerCenter {
         const self = this;
         const default_company = doc.company || this.active_company;
         const default_supplier = doc.supplier || "";
-        const default_posting_date = doc.date || frappe.datetime.get_today();
+        const default_posting_date = doc.date || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
         const default_bill_no = doc.bill_no || "";
+        let linked_ti = null;
+        let selected_bill_date = doc.bill_date || "";
+        let selected_invoice_type = doc.custom_invoice_type || "";
+        let tiPicker = null;
+        let cleanupTiInput = null;
+        const edit_tax_ratio = flt(doc.total) > 0 && flt(doc.grand_total) > 0
+            ? flt(doc.grand_total) / flt(doc.total)
+            : 1.0;
 
         let rows_data = (doc.items || []).map((it) => ({
             item_code: it.item_code || "",
@@ -4703,6 +4819,13 @@ class ProcurementOrderPickerCenter {
             remarks: it.description || it.remarks || "",
         }));
 
+        const get_estimated_grand_total = () => {
+            const sub = rows_data.reduce((s, r) => s + flt(r.amount), 0);
+            return flt(sub * edit_tax_ratio, 2);
+        };
+
+        let refreshEditTiBar = null;
+
         const update_bottom_summary = ($wrapper) => {
             let total_qty = 0;
             let total_amount = 0;
@@ -4712,6 +4835,9 @@ class ProcurementOrderPickerCenter {
             });
             $wrapper.find("#modal-sum-pi-qty").text(total_qty.toFixed(2));
             $wrapper.find("#modal-sum-pi-amt").text(self.fmt_money(total_amount));
+            if (typeof refreshEditTiBar === "function") {
+                refreshEditTiBar();
+            }
         };
 
         const render_rows = (dialog) => {
@@ -4772,9 +4898,19 @@ class ProcurementOrderPickerCenter {
                             <label class="ashan-po-label"><strong>开票单位</strong> <span class="ashan-req">*</span></label>
                             <input type="text" class="ashan-po-input ashan-po-input-readonly" id="field-pi-supplier" value="${frappe.utils.escape_html(default_supplier)}" readonly tabindex="-1">
                         </div>
-                        <div class="ashan-po-form-group">
-                            <label class="ashan-po-label"><strong>发票号码</strong> <span class="ashan-req">*</span></label>
-                            <input type="text" class="ashan-po-input" id="field-pi-bill-no" placeholder="输入发票代码或发票号码..." value="${frappe.utils.escape_html(default_bill_no)}">
+                        <div class="ashan-po-form-group" id="edit-pi-bill-no-group">
+                            <div class="ashan-po-label-row">
+                                <label class="ashan-po-label"><strong>发票号码</strong> <span class="ashan-req">*</span></label>
+                                <span class="ashan-ti-btn-row">
+                                    <span id="edit-pi-ti-upload-status" class="ashan-ti-upload-status"></span>
+                                    <button type="button" class="ashan-btn-quick-create-link" id="btn-edit-pi-pick-ti">筛选/选择</button>
+                                    <button type="button" class="ashan-btn-quick-create-link" id="btn-edit-pi-upload-ti">上传</button>
+                                    <input type="file" id="edit-pi-ti-file-input" class="ashan-ti-hidden" accept=".pdf,.zip" multiple>
+                                </span>
+                            </div>
+                            <div class="ashan-suggest-wrapper">
+                                <input type="text" class="ashan-po-input" id="field-pi-bill-no" placeholder="输入发票尾号即时联想，或点击筛选/上传..." value="${frappe.utils.escape_html(default_bill_no)}" autocomplete="off">
+                            </div>
                         </div>
                         <div class="ashan-po-form-group">
                             <label class="ashan-po-label"><strong>发票入账日期</strong> <span class="ashan-req">*</span></label>
@@ -4782,6 +4918,8 @@ class ProcurementOrderPickerCenter {
                         </div>
                     </div>
                 </div>
+
+                <div id="edit-pi-ti-bar" class="ashan-ti-bar-host ashan-ti-hidden"></div>
 
                 <!-- 2. 发票商品明细工作表 -->
                 <div class="picker-modal-item-table-wrap">
@@ -4819,6 +4957,9 @@ class ProcurementOrderPickerCenter {
             size: "extra-large",
             static: true,
             onBack: parent_dialog ? () => this.show_doc_detail_modal(doc.doctype, doc.name) : undefined,
+            onHide: () => {
+                if (typeof cleanupTiInput === "function") cleanupTiInput();
+            },
             fields: [
                 {
                     fieldtype: "HTML",
@@ -4841,6 +4982,17 @@ class ProcurementOrderPickerCenter {
                     return;
                 }
 
+                if (bill_no && selected_invoice_type !== "无发票" && tiPicker) {
+                    const ok = await tiPicker.verifyBeforeSubmit({
+                        billNo: bill_no,
+                        docname: doc.name,
+                        linkedTi: linked_ti,
+                        dialogTotal: get_estimated_grand_total(),
+                        dialogSupplier: default_supplier,
+                    });
+                    if (!ok) return;
+                }
+
                 const $btn = d.get_primary_btn();
                 $btn.prop("disabled", true);
                 try {
@@ -4849,12 +5001,15 @@ class ProcurementOrderPickerCenter {
                         args: {
                             name: doc.name,
                             bill_no: bill_no,
+                            bill_date: selected_bill_date || undefined,
                             posting_date: posting_date,
+                            invoice_type: selected_invoice_type || undefined,
                             remarks: doc.custom_doc_details || "",
                             items: valid_items,
                         },
                     });
                     if (res && res.message && res.message.success) {
+                        if (typeof cleanupTiInput === "function") cleanupTiInput();
                         frappe.show_alert({
                             message: (res.message && res.message.message) || __("成功修改采购发票：{0}", [doc.name]),
                             indicator: "green",
@@ -4872,6 +5027,7 @@ class ProcurementOrderPickerCenter {
 
         d.set_secondary_action_label(__("✕ 关闭"));
         d.set_secondary_action(() => {
+            if (typeof cleanupTiInput === "function") cleanupTiInput();
             d.hide();
         });
 
@@ -4879,6 +5035,85 @@ class ProcurementOrderPickerCenter {
         d.show();
 
         const $wrap = d.get_field("content_html").$wrapper;
+        const $billInput = $wrap.find("#field-pi-bill-no");
+        const $tiBarHost = $wrap.find("#edit-pi-ti-bar");
+
+        tiPicker = new AshanUI.TaxInvoicePicker({
+            company: default_company,
+            supplier: default_supplier,
+        });
+        tiPicker.preload();
+
+        refreshEditTiBar = () => {
+            tiPicker.renderComparisonBar($tiBarHost, linked_ti, {
+                dialogTotal: get_estimated_grand_total(),
+                dialogSupplier: default_supplier,
+                showRecalc: false,
+                onDetach: () => {
+                    linked_ti = null;
+                    refreshEditTiBar();
+                },
+            });
+        };
+
+        const applyTaxDocToEdit = (taxDoc) => {
+            if (!taxDoc) return;
+            linked_ti = taxDoc;
+            $billInput.val(taxDoc.invoice_no || "");
+            if (taxDoc.issue_date) {
+                selected_bill_date = String(taxDoc.issue_date).slice(0, 10);
+            }
+            selected_invoice_type = tiPicker.mapInvoiceType(taxDoc.invoice_type);
+            refreshEditTiBar();
+            frappe.show_alert({
+                message: __("已关联税局发票【{0}】（{1}）", [
+                    taxDoc.invoice_no,
+                    AshanUI.formatMoney ? AshanUI.formatMoney(flt(taxDoc.payable_total || 0)) : flt(taxDoc.payable_total || 0).toFixed(2),
+                ]),
+                indicator: "green",
+            }, 4);
+        };
+
+        cleanupTiInput = tiPicker.wireInput($billInput, {
+            onManualChange: (val) => {
+                if (linked_ti && val !== String(linked_ti.invoice_no || "").trim()) {
+                    linked_ti = null;
+                    refreshEditTiBar();
+                }
+            },
+            onSelect: applyTaxDocToEdit,
+        });
+
+        $wrap.on("click", "#btn-edit-pi-pick-ti", () => {
+            tiPicker.openPickerModal({ onSelect: applyTaxDocToEdit });
+        });
+
+        $wrap.on("click", "#btn-edit-pi-upload-ti", () => {
+            $wrap.find("#edit-pi-ti-file-input").val("").trigger("click");
+        });
+
+        $wrap.on("change", "#edit-pi-ti-file-input", function () {
+            if (this.files && this.files.length) {
+                tiPicker.handleUpload(this.files, {
+                    $status: $wrap.find("#edit-pi-ti-upload-status"),
+                    onSelect: applyTaxDocToEdit,
+                });
+            }
+        });
+
+        // Silently load comparison bar if doc already carries an invoice number
+        if (default_bill_no && /^\d{8,}$/.test(default_bill_no.trim())) {
+            frappe.call({
+                method: "ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.get_tax_invoice_detail",
+                args: { invoice_no: default_bill_no.trim() },
+            }).then((r) => {
+                if (r && r.message && $billInput.val().trim() === default_bill_no.trim()) {
+                    linked_ti = r.message;
+                    refreshEditTiBar();
+                }
+            }).catch(() => {});
+        }
+
         render_rows(d);
 
         $wrap.on("click", ".picker-modal-del-btn", function () {
@@ -5808,6 +6043,12 @@ class ProcurementOrderPickerCenter {
                     reqd: 1,
                 },
                 {
+                    fieldtype: "Check",
+                    fieldname: "no_invoice_supplier",
+                    label: __("无票供应商（入库提交后自动生成入库同日、供应商为「无票供应商」的无票发票）"),
+                    default: 0,
+                },
+                {
                     fieldtype: "Section Break",
                     label: __("入库物料明细与核算 (可确认实收数与金额)"),
                 },
@@ -5909,15 +6150,19 @@ class ProcurementOrderPickerCenter {
                             selected_items: valid_items,
                             warehouse_override: vals.warehouse,
                             posting_date: vals.posting_date,
+                            no_invoice_supplier: d.get_value("no_invoice_supplier") ? 1 : 0,
                         },
                     });
                     if (res && res.message && res.message.success) {
                         const receipt_names = (res.message.receipts || []).map((r) => r.name).filter(Boolean);
+                        const inv_names = res.message.generated_invoices || [];
                         const first_pr = receipt_names[0];
+                        const inv_suffix = inv_names.length ? `，并自动生成无票发票 ${inv_names.join("、")}` : "";
                         frappe.show_alert({
-                            message: __("成功生成并正式提交采购入库单 <b>{0}</b>{1}", [
+                            message: __("成功生成并正式提交采购入库单 <b>{0}</b>{1}{2}", [
                                 first_pr || "",
                                 receipt_names.length > 1 ? ` 等 ${receipt_names.length} 张单据` : "",
+                                inv_suffix,
                             ]),
                             indicator: "green",
                         }, 6);
@@ -6037,6 +6282,12 @@ class ProcurementOrderPickerCenter {
 
         const bill_no_val = this.$body.find("#picker-opt-bill-no").val() || "";
         const default_supplier = expanded_items[0].supplier || "";
+        const default_pr_date = expanded_items[0].pr_date || (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today());
+        let linked_ti = null;
+        let user_modified_tax_rate = false;
+        let refreshTiBarFn = null;
+        let tiPicker = null;
+        let cleanupTiInput = null;
 
         let rows_data = expanded_items.map((it) => {
             const q = flt(it.this_qty || it.pending_qty || it.qty || 1.0);
@@ -6090,6 +6341,9 @@ class ProcurementOrderPickerCenter {
             $wrapper.find("#modal-sum-amt").text(this.fmt_money(total_amt));
             $wrapper.find("#modal-sum-tax").text(this.fmt_money(total_tax));
             $wrapper.find("#modal-sum-total").text(this.fmt_money(grand_total));
+            if (typeof refreshTiBarFn === "function") {
+                refreshTiBarFn(grand_total);
+            }
         };
 
         const recalculate_and_sync_row = ($tr, field_changed, $wrapper) => {
@@ -6165,7 +6419,13 @@ class ProcurementOrderPickerCenter {
             const $tbody = $wrapper.find("#picker-modal-item-tbody");
             $tbody.empty();
 
+            const is_no_inv_mode = dialog && dialog.get_value && dialog.get_value("invoice_type") === "无发票";
             rows_data.forEach((r, idx) => {
+                if (is_no_inv_mode) {
+                    r.tax_rate = 0;
+                    r.tax_amount = 0;
+                    r.total_amount = r.amount;
+                }
                 recalculate_row_state(r);
                 const tr = `
                     <tr data-idx="${idx}">
@@ -6189,10 +6449,10 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0" class="modal-input-amount" value="${flt(r.amount).toFixed(2)}">
                         </td>
                         <td>
-                            <input type="number" step="any" min="0" max="100" class="modal-input-tax-rate" value="${r.tax_rate}">
+                            <input type="number" step="any" min="0" max="100" class="modal-input-tax-rate ${is_no_inv_mode ? 'modal-input-disabled' : ''}" value="${r.tax_rate}" ${is_no_inv_mode ? 'readonly disabled' : ''}>
                         </td>
                         <td>
-                            <input type="number" step="any" min="0" class="modal-input-tax-amount" value="${flt(r.tax_amount).toFixed(2)}">
+                            <input type="number" step="any" min="0" class="modal-input-tax-amount ${is_no_inv_mode ? 'modal-input-disabled' : ''}" value="${flt(r.tax_amount).toFixed(2)}" ${is_no_inv_mode ? 'readonly disabled' : ''}>
                         </td>
                         <td>
                             <input type="number" step="any" min="0" class="modal-input-total-amount" value="${flt(r.total_amount).toFixed(2)}">
@@ -6216,6 +6476,9 @@ class ProcurementOrderPickerCenter {
             size: "extra-large",
             static: true,
             onBack: source_doc ? () => self.show_doc_detail_modal(source_doc.doctype, source_doc.name) : undefined,
+            onHide: () => {
+                if (typeof cleanupTiInput === "function") cleanupTiInput();
+            },
             fields: [
                 {
                     fieldtype: "Select",
@@ -6240,12 +6503,37 @@ class ProcurementOrderPickerCenter {
                     options: ["专用发票", "普通发票", "无发票"].join("\n"),
                     default: "专用发票",
                     reqd: 1,
-                },
-                {
-                    fieldtype: "Data",
-                    fieldname: "bill_no",
-                    label: __("发票号码 (无发票账单可留空)"),
-                    default: bill_no_val,
+                    onchange: () => {
+                        const invType = d.get_value("invoice_type");
+                        const $billWrap = d.get_field("bill_no_html")?.$wrapper;
+                        if (invType === "无发票") {
+                            linked_ti = null;
+                            if (typeof refreshTiBarFn === "function") refreshTiBarFn();
+                            d.set_value("supplier", "无票供应商");
+                            if ($billWrap && $billWrap.length) {
+                                $billWrap.find("#pi-bill-no-input").val("").prop("readonly", true).prop("disabled", true);
+                                $billWrap.find("#btn-pi-pick-ti, #btn-pi-upload-ti").prop("disabled", true);
+                            }
+                            d.set_value("bill_date", default_pr_date);
+                            rows_data.forEach((r) => {
+                                r.tax_rate = 0;
+                                r.tax_amount = 0;
+                                r.total_amount = r.amount;
+                            });
+                        } else {
+                            d.set_value("supplier", default_supplier);
+                            if ($billWrap && $billWrap.length) {
+                                $billWrap.find("#pi-bill-no-input").prop("readonly", false).prop("disabled", false);
+                                $billWrap.find("#btn-pi-pick-ti, #btn-pi-upload-ti").prop("disabled", false);
+                            }
+                            rows_data.forEach((r) => {
+                                if (flt(r.tax_rate) === 0) {
+                                    r.tax_rate = 13.0;
+                                }
+                            });
+                        }
+                        render_rows(d);
+                    },
                 },
                 {
                     fieldtype: "Date",
@@ -6253,6 +6541,31 @@ class ProcurementOrderPickerCenter {
                     label: __("账单 / 开票日期"),
                     default: window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today(),
                     reqd: 1,
+                },
+                {
+                    fieldtype: "HTML",
+                    fieldname: "bill_no_html",
+                    options: `
+                        <div class="ashan-po-form-group" id="pi-bill-no-group">
+                            <div class="ashan-po-label-row">
+                                <label class="ashan-po-label"><strong>发票号码 (无发票账单可留空)</strong></label>
+                                <span class="ashan-ti-btn-row">
+                                    <span id="pi-ti-upload-status" class="ashan-ti-upload-status"></span>
+                                    <button type="button" class="ashan-btn-quick-create-link" id="btn-pi-pick-ti">筛选/选择税局发票</button>
+                                    <button type="button" class="ashan-btn-quick-create-link" id="btn-pi-upload-ti">上传发票</button>
+                                    <input type="file" id="pi-ti-file-input" class="ashan-ti-hidden" accept=".pdf,.zip" multiple>
+                                </span>
+                            </div>
+                            <div class="ashan-suggest-wrapper">
+                                <input type="text" id="pi-bill-no-input" class="ashan-po-input" value="${frappe.utils.escape_html(bill_no_val)}" placeholder="输入发票尾号/中间号段即时联想，或右侧筛选/上传..." autocomplete="off">
+                            </div>
+                        </div>
+                    `,
+                },
+                {
+                    fieldtype: "HTML",
+                    fieldname: "ti_bar_html",
+                    options: `<div id="pi-ti-bar" class="ashan-ti-bar-host ashan-ti-hidden"></div>`,
                 },
                 {
                     fieldtype: "Section Break",
@@ -6323,11 +6636,21 @@ class ProcurementOrderPickerCenter {
             primary_action: async () => {
                 const raw_values = d.get_values() || {};
                 const required_fields = [{ fieldname: "bill_date", label: "账单 / 开票日期" }];
-                if (raw_values.invoice_type !== "无发票") {
-                    required_fields.unshift({ fieldname: "bill_no", label: "发票号码" });
-                }
                 const vals = this.validate_and_get_dialog_values(d, required_fields);
                 if (!vals) return;
+
+                const $billWrap = d.get_field("bill_no_html").$wrapper;
+                const $billInput = $billWrap.find("#pi-bill-no-input");
+                const billNo = ($billInput.val() || "").trim();
+                const isNoInv = raw_values.invoice_type === "无发票";
+                if (!isNoInv && !billNo) {
+                    $billWrap.find("#pi-bill-no-group").addClass("ashan-field-flash-error");
+                    setTimeout(() => $billWrap.find("#pi-bill-no-group").removeClass("ashan-field-flash-error"), 2600);
+                    $billInput.focus();
+                    frappe.msgprint(__("请填写或选择发票号码（无发票请选择“无发票”类型）。"));
+                    return;
+                }
+                vals.bill_no = isNoInv ? "" : billNo;
 
                 const valid_items = rows_data.filter((r) => (r.item_code || "").trim().length > 0);
                 if (!valid_items.length) {
@@ -6344,6 +6667,17 @@ class ProcurementOrderPickerCenter {
                             return;
                         }
                     }
+                }
+
+                if (!isNoInv && tiPicker) {
+                    const dialogTotal = valid_items.reduce((s, r) => s + flt(r.total_amount), 0);
+                    const ok = await tiPicker.verifyBeforeSubmit({
+                        billNo: vals.bill_no,
+                        linkedTi: linked_ti,
+                        dialogTotal,
+                        dialogSupplier: d.get_value("supplier") || default_supplier,
+                    });
+                    if (!ok) return;
                 }
 
                 const items_payload = valid_items.map((r) => ({
@@ -6373,9 +6707,11 @@ class ProcurementOrderPickerCenter {
                             bill_no: vals.bill_no,
                             bill_date: vals.bill_date,
                             invoice_type: vals.invoice_type || "专用发票",
+                            no_invoice_supplier: vals.invoice_type === "无发票" ? 1 : 0,
                         },
                     });
                     if (res && res.message && res.message.success) {
+                        if (typeof cleanupTiInput === "function") cleanupTiInput();
                         const invoice_names = (res.message.invoices || []).map((i) => i.name).filter(Boolean);
                         const first_pi = invoice_names[0];
                         frappe.show_alert({
@@ -6402,14 +6738,109 @@ class ProcurementOrderPickerCenter {
 
         d.set_secondary_action_label(__("✕ 关闭"));
         d.set_secondary_action(() => {
+            if (typeof cleanupTiInput === "function") cleanupTiInput();
             d.hide();
         });
 
         d.$wrapper.addClass("picker-create-mr-modal");
         d.show();
-        render_rows(d);
 
         const $wrap = d.get_field("items_html").$wrapper;
+        const $billWrap = d.get_field("bill_no_html").$wrapper;
+        const $billInput = $billWrap.find("#pi-bill-no-input");
+        const $tiBarHost = d.get_field("ti_bar_html").$wrapper.find("#pi-ti-bar");
+
+        tiPicker = new AshanUI.TaxInvoicePicker({
+            company: target_comp,
+            supplier: default_supplier,
+        });
+        tiPicker.preload();
+
+        refreshTiBarFn = (overrideTotal) => {
+            const dialogTotal = overrideTotal !== undefined
+                ? flt(overrideTotal, 2)
+                : rows_data.reduce((s, r) => s + flt(r.total_amount), 0);
+            tiPicker.renderComparisonBar($tiBarHost, linked_ti, {
+                dialogTotal,
+                dialogSupplier: d.get_value("supplier") || default_supplier,
+                showRecalc: true,
+                onRecalc: () => {
+                    if (!linked_ti) return;
+                    const rate = tiPicker.computeTaxRate(linked_ti);
+                    if (rate > 0) {
+                        rows_data.forEach((r) => { r.tax_rate = rate; });
+                        user_modified_tax_rate = false;
+                        render_rows(d);
+                    }
+                },
+                onDetach: () => {
+                    linked_ti = null;
+                    refreshTiBarFn();
+                },
+            });
+        };
+
+        const applyTaxDocToDialog = (taxDoc) => {
+            if (!taxDoc) return;
+            linked_ti = taxDoc;
+            $billInput.val(taxDoc.invoice_no || "");
+            const mappedType = tiPicker.mapInvoiceType(taxDoc.invoice_type);
+            if (d.get_value("invoice_type") === "无发票") {
+                d.set_value("supplier", default_supplier);
+                $billInput.prop("readonly", false).prop("disabled", false);
+                $billWrap.find("#btn-pi-pick-ti, #btn-pi-upload-ti").prop("disabled", false);
+            }
+            d.set_value("invoice_type", mappedType);
+            if (taxDoc.issue_date) {
+                d.set_value("bill_date", String(taxDoc.issue_date).slice(0, 10));
+            }
+            if (!user_modified_tax_rate) {
+                const tiRate = tiPicker.computeTaxRate(taxDoc);
+                if (tiRate > 0) {
+                    rows_data.forEach((r) => { r.tax_rate = tiRate; });
+                }
+            }
+            render_rows(d);
+            frappe.show_alert({
+                message: __("已关联税局发票【{0}】（{1}）", [
+                    taxDoc.invoice_no,
+                    AshanUI.formatMoney ? AshanUI.formatMoney(flt(taxDoc.payable_total || 0)) : flt(taxDoc.payable_total || 0).toFixed(2),
+                ]),
+                indicator: "green",
+            }, 4);
+        };
+
+        cleanupTiInput = tiPicker.wireInput($billInput, {
+            isDisabled: () => d.get_value("invoice_type") === "无发票",
+            onManualChange: (val) => {
+                if (linked_ti && val !== String(linked_ti.invoice_no || "").trim()) {
+                    linked_ti = null;
+                    refreshTiBarFn();
+                }
+            },
+            onSelect: applyTaxDocToDialog,
+        });
+
+        $billWrap.on("click", "#btn-pi-pick-ti", () => {
+            if (d.get_value("invoice_type") === "无发票") return;
+            tiPicker.openPickerModal({ onSelect: applyTaxDocToDialog });
+        });
+
+        $billWrap.on("click", "#btn-pi-upload-ti", () => {
+            if (d.get_value("invoice_type") === "无发票") return;
+            $billWrap.find("#pi-ti-file-input").val("").trigger("click");
+        });
+
+        $billWrap.on("change", "#pi-ti-file-input", function () {
+            if (this.files && this.files.length) {
+                tiPicker.handleUpload(this.files, {
+                    $status: $billWrap.find("#pi-ti-upload-status"),
+                    onSelect: applyTaxDocToDialog,
+                });
+            }
+        });
+
+        render_rows(d);
 
         $wrap.on("click", "#picker-modal-add-row-btn", () => {
             rows_data.push({ item_code: "", item_name: "", spec: "", qty: 1.0, rate: 0.0, amount: 0.0, tax_rate: 13.0, tax_amount: 0.0, total_amount: 0.0, description: "" });
@@ -6433,9 +6864,11 @@ class ProcurementOrderPickerCenter {
             recalculate_and_sync_row($(this).closest("tr"), "amount", $wrap);
         });
         $wrap.on("input change", ".modal-input-tax-rate", function () {
+            user_modified_tax_rate = true;
             recalculate_and_sync_row($(this).closest("tr"), "tax_rate", $wrap);
         });
         $wrap.on("input change", ".modal-input-tax-amount", function () {
+            user_modified_tax_rate = true;
             recalculate_and_sync_row($(this).closest("tr"), "tax_amount", $wrap);
         });
         $wrap.on("input change", ".modal-input-total-amount", function () {
@@ -6449,30 +6882,38 @@ class ProcurementOrderPickerCenter {
         const invoice_names = Array.from(new Set(selected_items.map((item) => item.pi_name).filter(Boolean)));
         const invoice_item_names = Array.from(new Set(selected_items.map((item) => item.pii_name).filter(Boolean)));
         const is_item_selection = invoice_item_names.length > 0;
+        const esc = frappe.utils.escape_html;
         const total_claim = selected_items.reduce(
             (sum, item) => sum + flt(item.this_amount || item.net_available_amount || item.outstanding_amount),
             0,
         );
         const settlement_rows = selected_items.map((item, index) => {
-            const source_amount = item.this_amount || item.net_available_amount || item.outstanding_amount;
+            const source_amount = flt(item.this_amount || item.net_available_amount || item.outstanding_amount, 2);
             const invoice_total = item.invoice_grand_total || item.grand_total || item.amount || 0;
+            const occupied_amt = flt(item.occupied_amount || 0, 2);
             const invoice_type = item.invoice_type || "普通发票";
             const invoice_label = invoice_type === "无发票" ? "无发票账单" : invoice_type;
+            const rowKey = item.pii_name || item.pi_name;
             return `
                 <tr>
                     <td class="picker-modal-cell-center">${index + 1}</td>
-                    <td><strong>${frappe.utils.escape_html(item.pi_name || "-")}</strong></td>
-                    <td>${frappe.utils.escape_html(item.supplier || "-")}</td>
-                    <td>${frappe.utils.escape_html(invoice_label)}</td>
+                    <td><strong>${esc(item.pi_name || "-")}</strong>${item.bill_no ? ` <span class="ashan-text-muted">(${esc(item.bill_no)})</span>` : ""}</td>
+                    <td>${esc(item.supplier || "-")}</td>
+                    <td>${esc(invoice_label)}</td>
                     <td>${item.bill_date || item.posting_date || "-"}</td>
                     <td class="picker-money-cell">${this.fmt_money(invoice_total)}</td>
-                    <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(source_amount)}</strong></td>
+                    <td class="picker-money-cell">${this.fmt_money(occupied_amt)}</td>
+                    <td class="picker-money-cell">${this.fmt_money(source_amount)}</td>
+                    <td class="picker-money-cell cell-row-amt">
+                        <input type="number" class="ashan-quota-split-input picker-rr-split-input" data-key="${esc(rowKey)}" data-max="${source_amount.toFixed(2)}" value="${source_amount.toFixed(2)}" min="0.01" max="${source_amount.toFixed(2)}" step="0.01" />
+                    </td>
                 </tr>
             `;
         }).join("");
 
+        let cachedPayees = [];
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
-            title: __("新建采购整算单 · 归集确认与支付方式"),
+            title: __("新建整算单 · 报销/直接支出确认"),
             size: "extra-large",
             static: true,
             onBack: source_doc ? () => self.show_doc_detail_modal(source_doc.doctype, source_doc.name) : undefined,
@@ -6488,35 +6929,51 @@ class ProcurementOrderPickerCenter {
                 {
                     fieldtype: "Select",
                     fieldname: "settlement_method",
-                    label: __("结算方式"),
-                    options: ["现金支付", "电汇支付"].join("\n"),
-                    default: "电汇支付",
+                    label: __("支出方式"),
+                    options: ["报销", "现金", "电汇"].join("\n"),
+                    default: "电汇",
                     reqd: 1,
                 },
                 {
-                    fieldtype: "Link",
-                    options: "Employee",
-                    fieldname: "applicant",
-                    label: __("经手 / 申请人"),
-                    default: applicant_val,
+                    fieldtype: "HTML",
+                    fieldname: "reimbursement_payee_selector_html",
+                    options: `
+                        <div class="ashan-po-form-group ashan-hidden" id="picker-rr-payee-group">
+                            <div class="ashan-po-label-row">
+                                <label class="ashan-po-label"><strong>报销人</strong> <span class="ashan-req">*</span></label>
+                                <button type="button" class="ashan-btn-quick-create-link" id="picker-rr-manage-payees-btn">报销人管理</button>
+                            </div>
+                            <div class="ashan-suggest-wrapper ashan-payee-suggest-wrap">
+                                <input type="text" id="picker-rr-payee-input" class="ashan-po-input" placeholder="搜索或选择报销人（支持快捷新增）..." autocomplete="off" />
+                            </div>
+                        </div>
+                    `,
                 },
                 {
                     fieldtype: "Data",
                     fieldname: "purpose",
-                    label: __("结算事由"),
+                    label: __("整算事由"),
                     default: `采购发票整算 (${invoice_names.length} 张发票${is_item_selection ? "，按已选明细" : ""})`,
                     reqd: 1,
                 },
                 {
                     fieldtype: "Date",
                     fieldname: "posting_date",
-                    label: __("整算日期"),
+                    label: __("单据日期"),
                     default: window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today(),
                     reqd: 1,
                 },
+                ...(frappe.boot && frappe.boot.ashan_can_manage_bill_folding ? [
+                    {
+                        fieldtype: "Check",
+                        fieldname: "collapse_in_bill",
+                        label: __("账单折叠（在祺富与吉众账单中不展开明细，仅展示整算标题）"),
+                        default: 0,
+                    },
+                ] : []),
                 {
                     fieldtype: "Section Break",
-                    label: __("关联采购发票与无发票账单明细"),
+                    label: __("关联采购发票与本次分摊额度"),
                 },
                 {
                     fieldtype: "HTML",
@@ -6531,8 +6988,10 @@ class ProcurementOrderPickerCenter {
                                         <th>供应商</th>
                                         <th>账单类型</th>
                                         <th>账单日期</th>
-                                        <th>发票 / 账单总额</th>
-                                        <th>本次整算金额</th>
+                                        <th>发票总额</th>
+                                        <th>已占额度</th>
+                                        <th>剩余可用</th>
+                                        <th id="picker-rr-method-col-header">本次电汇金额</th>
                                     </tr>
                                 </thead>
                                 <tbody>${settlement_rows}</tbody>
@@ -6542,21 +7001,52 @@ class ProcurementOrderPickerCenter {
                             <span>合计汇总:</span>
                             <div class="picker-modal-summary-items">
                                 <span>发票数: <strong class="picker-summary-highlight">${invoice_names.length} 张</strong></span>
-                                <span>整算总额: <strong class="picker-summary-highlight">${this.fmt_money(total_claim)}</strong></span>
+                                <span><span id="picker-rr-method-amt-label">本次电汇总额</span>: <strong class="picker-summary-highlight" id="picker-rr-split-total">${this.fmt_money(total_claim)}</strong></span>
                             </div>
                         </div>
                     `,
                 },
             ],
-            primary_action_label: __("生成并正式提交采购整算单"),
+            primary_action_label: __("生成并正式提交整算单"),
             primary_action: async () => {
                 const values = this.validate_and_get_dialog_values(d, [
-                    { fieldname: "settlement_method", label: "结算方式" },
-                    { fieldname: "applicant", label: "整算申请人" },
-                    { fieldname: "purpose", label: "结算事由" },
-                    { fieldname: "posting_date", label: "整算日期" },
+                    { fieldname: "settlement_method", label: "支出方式" },
+                    { fieldname: "purpose", label: "整算事由" },
+                    { fieldname: "posting_date", label: "单据日期" },
                 ]);
                 if (!values) return;
+
+                const isPayeeMode = values.settlement_method === "报销";
+                const rawPayeeText = payeeSelector ? payeeSelector.getRawText() : "";
+                const payeeVal = isPayeeMode && payeeSelector ? payeeSelector.getValue() : "";
+                if (isPayeeMode) {
+                    if (!rawPayeeText) {
+                        frappe.msgprint(__("选择「报销」时请先选择已保存的报销人（可在输入框下拉底部快捷新增）。"));
+                        return;
+                    }
+                    if (!payeeVal) {
+                        frappe.msgprint(__("报销人【{0}】尚未保存到名录，请点击下拉底部「+ 新增报销人「{0}」」新增后再提交。", [rawPayeeText]));
+                        return;
+                    }
+                }
+
+                const requestedAmounts = {};
+                let invalidInput = false;
+                d.$wrapper.find(".picker-rr-split-input").each(function () {
+                    const key = String($(this).attr("data-key") || "");
+                    const maxVal = flt($(this).attr("data-max") || 0);
+                    const val = flt($(this).val());
+                    if (!val || val <= 0 || val > maxVal + 0.01) {
+                        invalidInput = true;
+                        frappe.msgprint(__("请填写有效的本次金额（须大于 0 且不超过剩余可用额度 {0}）。", [self.fmt_money(maxVal)]));
+                        return false;
+                    }
+                    if (key) requestedAmounts[key] = flt(val, 2);
+                });
+                if (invalidInput) return;
+
+                const collapseInBill = (frappe.boot && frappe.boot.ashan_can_manage_bill_folding && d.get_value("collapse_in_bill")) ? 1 : 0;
+                const foldRemark = "";
 
                 const $btn = d.get_primary_btn();
                 $btn.prop("disabled", true);
@@ -6567,15 +7057,19 @@ class ProcurementOrderPickerCenter {
                             company: target_comp,
                             selected_invoices: invoice_names,
                             selected_invoice_items: is_item_selection ? invoice_item_names : [],
+                            requested_amounts: requestedAmounts,
                             settlement_method: values.settlement_method,
-                            applicant: values.applicant,
+                            reimbursement_payee: payeeVal,
+                            applicant: applicant_val,
                             purpose: values.purpose,
+                            collapse_in_bill: collapseInBill,
+                            fold_remark: foldRemark,
                         },
                     });
                     if (response?.message?.success) {
                         const settlement_name = response.message.reimbursement_name;
                         frappe.show_alert({
-                            message: __("成功生成采购整算单 <b>{0}</b>，结算方式：{1}", [
+                            message: __("成功生成整算单 <b>{0}</b>，支出方式：{1}", [
                                 settlement_name,
                                 response.message.settlement_method || values.settlement_method,
                             ]),
@@ -6589,7 +7083,15 @@ class ProcurementOrderPickerCenter {
                         }
                     }
                 } catch (error) {
-                    frappe.msgprint(error.message || __("生成采购整算单失败"));
+                    const handled = window.AshanUI && typeof AshanUI.tryShowQuotaErrorModal === "function"
+                        ? AshanUI.tryShowQuotaErrorModal(error, {
+                            pi_name: invoice_names[0] || "",
+                            onOpenDoc: (dt, nm) => self.show_doc_detail_modal(dt, nm),
+                        })
+                        : false;
+                    if (!handled) {
+                        frappe.msgprint(error.message || __("生成整算单失败"));
+                    }
                 } finally {
                     $btn.prop("disabled", false);
                 }
@@ -6599,7 +7101,62 @@ class ProcurementOrderPickerCenter {
         d.set_secondary_action_label(__("关闭"));
         d.set_secondary_action(() => d.hide());
         d.$wrapper.addClass("picker-create-mr-modal");
+        let payeeSelector = null;
         d.show();
+        payeeSelector = AshanUI.mountReimbursementPayeeSelector({
+            $input: d.$wrapper.find("#picker-rr-payee-input"),
+            getPayees: () => cachedPayees,
+            setPayees: (list) => {
+                cachedPayees = Array.isArray(list) ? list : [];
+            },
+            initialValue: "",
+        });
+
+        const syncPayeeSelectOptions = (list, selectedName = null) => {
+            cachedPayees = Array.isArray(list) ? list : [];
+            if (payeeSelector) {
+                payeeSelector.setPayees(cachedPayees);
+                if (selectedName !== null) {
+                    payeeSelector.setValue(selectedName);
+                }
+            }
+        };
+
+        frappe.call({
+            method: "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_payees",
+            args: { txt: "", limit: 200 },
+        }).then((r) => {
+            syncPayeeSelectOptions((r && r.message) || []);
+        }).catch(() => {});
+
+        d.$wrapper.on("click", "#picker-rr-manage-payees-btn", () => {
+            AshanUI.openReimbursementPayeeManagerDialog({
+                initialPayees: cachedPayees,
+                onChanged: (list) => syncPayeeSelectOptions(list),
+                onSelect: (nm) => syncPayeeSelectOptions(cachedPayees, nm),
+            });
+        });
+
+        const syncMethodLabels = () => {
+            const m = d.get_value("settlement_method") || "电汇";
+            const isPayeeMode = m === "报销";
+            const word = isPayeeMode ? "报销" : (m === "现金" ? "现金" : "电汇");
+            d.$wrapper.find("#picker-rr-method-col-header").text(`本次${word}金额`);
+            d.$wrapper.find("#picker-rr-method-amt-label").text(`本次${word}总额`);
+            d.$wrapper.find("#picker-rr-payee-group").toggleClass("ashan-hidden", !isPayeeMode);
+            if (!isPayeeMode && payeeSelector) {
+                payeeSelector.setValue("");
+            }
+        };
+        d.$wrapper.on("change", 'select[data-fieldname="settlement_method"]', syncMethodLabels);
+        d.$wrapper.on("input change", ".picker-rr-split-input", () => {
+            let sum = 0;
+            d.$wrapper.find(".picker-rr-split-input").each(function () {
+                sum += flt($(this).val());
+            });
+            d.$wrapper.find("#picker-rr-split-total").text(self.fmt_money(sum));
+        });
+        syncMethodLabels();
     }
 
     async open_create_payment_entry_dialog(selected_items, target_comp) {
@@ -6718,7 +7275,7 @@ class ProcurementOrderPickerCenter {
                     fieldtype: "Date",
                     fieldname: "posting_date",
                     label: __("付款日期"),
-                    default: frappe.datetime.get_today(),
+                    default: window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()),
                     reqd: 1,
                 },
                 {

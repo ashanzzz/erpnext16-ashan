@@ -33,13 +33,13 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
     const html = `
     <div class="jz-wb-wrapper ashan-domain-workbench ashan-jizhong-workbench">
         <!-- 顶部 Header -->
-        <div class="jz-header">
+        <div class="jz-header ashan-payroll-header">
             <div>
-                <div class="jz-title">
+                <div class="jz-title ashan-payroll-title">
                     <span>吉众人事薪酬工作台</span>
                     <span class="jz-title-badge">月度核定</span>
                 </div>
-                <div class="jz-subtitle">
+                <div class="jz-subtitle ashan-payroll-subtitle">
                     <span>月度薪酬闭环</span>
                     <span class="jz-subtitle-context">
                         核定账期 <strong id="jz-payroll-period-text">${current_month}</strong>
@@ -48,8 +48,9 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                     </span>
                 </div>
             </div>
-            <div class="jz-header-actions">
+            <div class="jz-header-actions ashan-payroll-header-actions">
                 <div id="jz-period-selector-mount" class="ashan-period-mount"></div>
+                <span id="jz-period-lock-tip" class="ashan-period-lock-badge">账期检测中...</span>
                 <input type="hidden" id="jz-month-select" value="${current_month}">
                 <button type="button" class="btn btn-default btn-sm jz-btn-reset-month" id="btn-jz-reset-month" title="重置本月：清空本月考勤、已上传文件及测算数据，并重置确认进度">重置本月</button>
                 <button type="button" class="btn btn-primary btn-sm jz-btn-lock-month" id="btn-jz-header-lock">核定本月数据</button>
@@ -102,8 +103,11 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             <div class="jz-toolbar jz-employee-toolbar">
                 <div class="jz-toolbar-left">
                     <button class="btn btn-primary btn-sm jz-btn-blue" id="btn-jz-add-emp">新建员工档案</button>
-                    <button class="btn btn-default btn-sm" id="btn-jz-adjust-param" title="调整已选员工薪酬参数（可单选或多选批量调整）">
+                    <button class="btn btn-default btn-sm" id="btn-jz-adjust-param" title="调整已选员工薪酬参数（可单选或多选批量调整）" disabled>
                         调整薪酬参数 <span class="jz-selected-count-badge" id="jz-selected-count">0</span>
+                    </button>
+                    <button class="btn btn-default btn-sm jz-btn-danger-outline" id="btn-jz-batch-resign" title="批量办理已选员工本月离职或撤销离职" disabled>
+                        批量办理离职
                     </button>
                     <button class="btn btn-default btn-sm" id="btn-jz-employee-type-rules">用工性质规则设置</button>
                     <button class="btn btn-default btn-sm" id="btn-jz-export-employees">导出薪资信息表</button>
@@ -155,6 +159,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                         <col class="jz-emp-col-social-security">
                         <col class="jz-emp-col-hf-mode">
                         <col class="jz-emp-col-housing-fund">
+                        <col class="jz-emp-col-hf-cycle">
                         <col class="jz-emp-col-deduction">
                         <col class="jz-emp-col-ret-age">
                         <col class="jz-emp-col-ret-orig-period">
@@ -202,7 +207,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                         </tr>
                     </thead>
                     <tbody id="tbody-jz-employees">
-                        <tr><td colspan="27" class="jz-empty-cell">正在加载员工薪资信息档案...</td></tr>
+                        <tr><td colspan="31" class="jz-empty-cell">正在加载员工薪资信息档案...</td></tr>
                     </tbody>
                     <tfoot id="tfoot-jz-employees"></tfoot>
                 </table>
@@ -549,6 +554,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
 
                 </div>
                 <div class="jz-toolbar-right">
+                    <button class="btn btn-default btn-sm" id="btn-jz-print-payroll-summary">打印工资汇总表</button>
                     <button class="btn btn-default btn-sm" id="btn-jz-export-payroll">导出工资核定表</button>
                 </div>
             </div>
@@ -610,7 +616,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             </div>
 
             <div class="jz-table-box" id="box-jz-tax">
-                <table class="jz-table jz-tax-68-table" id="table-jz-tax">
+                <table class="jz-table jz-tax-68-table ashan-payroll-dual-header" id="table-jz-tax">
                     <thead id="thead-jz-tax"></thead>
                     <tbody id="tbody-jz-tax">
                         <tr><td colspan="68" class="jz-empty-cell">正在读取吉众个人所得税 68 列核算数据...</td></tr>
@@ -745,14 +751,27 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         return pageQuery(selector, context === undefined ? pageRoot : context);
     };
 
-    function setup_jz_period_selector() {
+    function setup_jz_period_selector(allowed_max) {
         if (!window.AshanUI || typeof window.AshanUI.renderPeriodSelector !== "function") return;
         const $mount = $("#jz-period-selector-mount");
         if (!$mount.length) return;
+        $mount.empty();
 
         jz_period_selector = window.AshanUI.renderPeriodSelector($mount, {
             period: current_month,
             align: "right",
+            beforeChange: function(targetY, targetM) {
+                const targetPeriod = `${targetY}-${String(targetM).padStart(2, '0')}`;
+                if (allowed_max && targetPeriod > allowed_max) {
+                    frappe.msgprint({
+                        title: "账期未解锁",
+                        message: `<strong>${targetPeriod}</strong> 账期尚未解锁。<br><br>必须先完成并封账 <strong>${allowed_max}</strong> 账期后，下一个账期才会自动解锁。<br><br>当前最大可操作账期：<strong>${allowed_max}</strong>`,
+                        indicator: "red"
+                    });
+                    return false;
+                }
+                return true;
+            },
             onChange: function(y, m, periodStr) {
                 current_month = periodStr;
                 $("#jz-month-select").val(current_month);
@@ -764,7 +783,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             }
         });
     }
-    setup_jz_period_selector();
+    setup_jz_period_selector(null);
     const esc = value => frappe.utils.escape_html(String(value ?? ''));
     const allowed_tabs = new Set([
         'employees', 'attendance', 'social_insurance', 'housing_fund', 'tax', 'payroll', 'cash_bills', 'history'
@@ -1304,9 +1323,11 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         return 'min';
     }
 
+    const JZ_EXEMPT_EMP_TYPES = ['返聘工', '退休返聘', '退休返聘人员', '其他-返聘工', '外籍工', '其他-外籍工', '其他类型员工', '临时工', '零工', '其他'];
+
     function format_social_insurance_mode_label(it) {
         const etype = String(it.employee_type || '').trim();
-        if (['退休返聘人员', '其他类型员工', '临时工', '其他'].includes(etype)) {
+        if (JZ_EXEMPT_EMP_TYPES.includes(etype)) {
             return '不参保';
         }
         const rawMode = String(it.social_security_base_mode || '').trim();
@@ -1322,7 +1343,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
     function format_housing_fund_base_mode_label(it) {
         const etype = String(it.employee_type || '').trim();
         const policy = String(it.housing_fund_policy || '').trim();
-        if (['退休返聘人员', '其他类型员工', '临时工', '其他'].includes(etype) || policy === '不缴纳' || policy === '固定停缴') {
+        if (JZ_EXEMPT_EMP_TYPES.includes(etype) || policy === '不缴纳' || policy === '固定停缴') {
             return '不缴纳';
         }
         const rawMode = String(it.housing_fund_base_mode || '').trim();
@@ -1345,7 +1366,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
     function format_housing_fund_cycle_label(it) {
         const etype = String(it.employee_type || '').trim();
         const policy = String(it.housing_fund_policy || '').trim();
-        if (['退休返聘人员', '其他类型员工', '临时工', '其他'].includes(etype) || policy === '不缴纳' || policy === '固定停缴') {
+        if (JZ_EXEMPT_EMP_TYPES.includes(etype) || policy === '不缴纳' || policy === '固定停缴') {
             return '不缴纳';
         }
         if (policy === '每月正常缴纳' || policy === '固定缴纳' || policy === '正常缴纳') {
@@ -3430,7 +3451,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         `);
     }
 
-    // 上传考勤 Excel 弹窗 (点击直接弹出本地文件选择器，杜绝二级弹窗)
+    // 上传考勤 Excel：点击直接弹出本地文件选择器并即时上传解析，杜绝二级中转弹窗
     $('#btn-jz-upload-attendance').on('click', function() {
         const empStep = get_workflow_step('employees');
         if (!empStep || !empStep.is_confirmed) {
@@ -3452,188 +3473,97 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             });
             return;
         }
-        let selected_file = null;
 
-        const d = window.AshanUI.createDialog({
-            title: '上传吉众月度考勤表',
-            fields: [
-                {
-                    label: '考勤所属月份',
-                    fieldname: 'period_month',
-                    fieldtype: 'Data',
-                    default: current_month,
-                    read_only: 1,
-                    reqd: 1,
-                    description: '格式如 2026-07 或 2026-06（根据本月核定账期自动锁定，防误操作）'
-                },
-                {
-                    fieldname: 'file_section',
-                    fieldtype: 'HTML',
-                    options: `
-                        <div class="form-group">
-                            <label class="control-label">考勤文件 (员工考勤表-*.xlsx) <span class="text-danger">*</span></label>
-                            <div class="jz-att-upload-box">
-                                <input type="file" id="jz-att-file-input" accept=".xlsx" class="jz-hidden">
-                                <div class="jz-att-upload-card" id="jz-att-upload-card" role="button" tabindex="0" title="点击直接打开本地文件选择窗口">
-                                    <div class="jz-att-upload-icon-wrap" id="jz-att-upload-icon">
-                                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                            <polyline points="17 8 12 3 7 8"></polyline>
-                                            <line x1="12" y1="3" x2="12" y2="15"></line>
-                                        </svg>
-                                    </div>
-                                    <div class="jz-att-upload-info">
-                                        <div class="jz-att-upload-title" id="jz-att-upload-title">点击直接选择本地考勤 Excel 文件</div>
-                                        <div class="jz-att-upload-desc" id="jz-att-upload-desc">点击直接弹出选择附件，支持《员工考勤表-2026年7月.xlsx》等月度全员5行多日打卡表</div>
-                                    </div>
-                                </div>
+        const $btn = $('#btn-jz-upload-attendance');
+        if ($btn.prop('disabled')) return;
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.xlsx,.xlsm';
+        input.className = 'jz-hidden';
+        document.body.appendChild(input);
+
+        input.onchange = function() {
+            const selected_file = input.files && input.files[0];
+            document.body.removeChild(input);
+            if (!selected_file) return;
+            const lowerName = selected_file.name.toLowerCase();
+            if (!lowerName.endsWith('.xlsx') && !lowerName.endsWith('.xlsm')) {
+                frappe.msgprint('仅支持上传 .xlsx 或 .xlsm 格式的考勤 Excel 文件。');
+                return;
+            }
+            const origText = $btn.text();
+            const targetPeriod = current_month;
+            $btn.prop('disabled', true).text('正在解析考勤…');
+
+            const formData = new FormData();
+            formData.append('file', selected_file);
+            formData.append('company', COMPANY);
+            formData.append('period_month', targetPeriod);
+            if (frappe.csrf_token) {
+                formData.append('csrf_token', frappe.csrf_token);
+            }
+
+            fetch('/api/method/ashan_cn_procurement.services.jizhong_attendance_service.upload_and_parse_attendance', {
+                method: 'POST',
+                body: formData,
+                headers: {
+                    'X-Frappe-CSRF-Token': frappe.csrf_token || (frappe.boot && frappe.boot.csrf_token) || ''
+                }
+            })
+            .then(response => response.json())
+            .then(r => {
+                if (r.exc || r.exception || !r.message) {
+                    let errMsg = '考勤解析失败，请检查文件格式。';
+                    if (r._server_messages) {
+                        try {
+                            const msgs = JSON.parse(r._server_messages);
+                            errMsg = JSON.parse(msgs[0]).message;
+                        } catch(e) {}
+                    } else if (r.message) {
+                        errMsg = r.message;
+                    } else if (r.exception) {
+                        errMsg = r.exception;
+                    }
+                    frappe.msgprint({ title: '考勤解析失败', indicator: 'red', message: errMsg });
+                    return;
+                }
+                const res = r.message || {};
+                const filePeriodText = res.file_period_text || `${targetPeriod.replace('-', '年')}月`;
+                const curPeriodText = res.current_period_text || `${targetPeriod.replace('-', '年')}月`;
+                const verifyStatus = res.verification_status || '通过';
+
+                frappe.msgprint({
+                    title: '考勤解析成功',
+                    indicator: 'green',
+                    message: `
+                        <div class="jz-verify-msg-box">
+                            <div class="jz-verify-header"><strong>文件考勤日期：</strong>${esc(filePeriodText)}，<strong>当前核定月：</strong>${esc(curPeriodText)}，<span class="text-success font-weight-bold">${esc(verifyStatus)}</span></div>
+                            <div class="jz-verify-body">
+                                <div>共识别入库 <strong>${cint(res.employee_count)}</strong> 人，基本出勤工时 <strong>${res.total_work_hours || res.total_regular_hours || 0}h</strong>，加班 <strong>${flt(res.total_ot_1_5) + flt(res.total_ot_2_0) + flt(res.total_ot_3_0)}h</strong>，餐补 <strong>${cint(res.total_meals)} 次</strong>。</div>
+                                ${flt(res.total_sick_days) > 0 ? `<div class="text-warning mt-1">识别到病假打卡记录：共 ${flt(res.total_sick_days)} 天（默认按个人事假处理，请在考勤表上方完成人工核定）。</div>` : ''}
                             </div>
                         </div>
                     `
-                }
-            ],
-            primary_action_label: '开始解析入库',
-            primary_action: function(vals) {
-                if (!selected_file) {
-                    frappe.show_alert({ message: '请先选择考勤 Excel 文件！', indicator: 'orange' });
-                    d.$wrapper.find('#jz-att-file-input').click();
-                    return;
-                }
-                const $btn = d.get_primary_btn();
-                $btn.prop('disabled', true).text('正在解析考勤…');
-
-                const targetPeriod = d.get_value('period_month') || vals.period_month || current_month;
-
-                const formData = new FormData();
-                formData.append('file', selected_file);
-                formData.append('company', COMPANY);
-                formData.append('period_month', targetPeriod);
-                if (frappe.csrf_token) {
-                    formData.append('csrf_token', frappe.csrf_token);
-                }
-
-                fetch('/api/method/ashan_cn_procurement.services.jizhong_attendance_service.upload_and_parse_attendance', {
-                    method: 'POST',
-                    body: formData,
-                    headers: {
-                        'X-Frappe-CSRF-Token': frappe.csrf_token || (frappe.boot && frappe.boot.csrf_token) || ''
-                    }
-                })
-                .then(response => {
-                    $btn.prop('disabled', false).text('开始解析入库');
-                    return response.json();
-                })
-                .then(r => {
-                    if (r.exc || r.exception || !r.message) {
-                        let errMsg = '考勤解析失败，请检查文件格式。';
-                        if (r._server_messages) {
-                            try {
-                                const msgs = JSON.parse(r._server_messages);
-                                errMsg = JSON.parse(msgs[0]).message;
-                            } catch(e) {}
-                        } else if (r.message) {
-                            errMsg = r.message;
-                        } else if (r.exception) {
-                            errMsg = r.exception;
-                        }
-                        frappe.msgprint({ title: '考勤解析失败', indicator: 'red', message: errMsg });
-                        return;
-                    }
-                    const res = r.message || {};
-                    const filePeriodText = res.file_period_text || `${targetPeriod.replace('-', '年')}月`;
-                    const curPeriodText = res.current_period_text || `${targetPeriod.replace('-', '年')}月`;
-                    const verifyStatus = res.verification_status || '通过';
-
-                    frappe.msgprint({
-                        title: '考勤解析成功',
-                        indicator: 'green',
-                        message: `
-                            <div class="jz-verify-msg-box">
-                                <div class="jz-verify-header"><strong>文件考勤日期：</strong>${filePeriodText}，<strong>当前核定月：</strong>${curPeriodText}，<span class="text-success font-weight-bold">${verifyStatus}</span></div>
-                                <div class="jz-verify-body">
-                                    <div>共识别入库 <strong>${res.employee_count}</strong> 人，基本出勤工时 <strong>${res.total_work_hours || res.total_regular_hours || 0}h</strong>，加班 <strong>${flt(res.total_ot_1_5) + flt(res.total_ot_2_0) + flt(res.total_ot_3_0)}h</strong>，餐补 <strong>${res.total_meals} 次</strong>。</div>
-                                    ${flt(res.total_sick_days) > 0 ? `<div class="text-warning mt-1">识别到病假打卡记录：共 ${flt(res.total_sick_days)} 天（默认按个人事假处理，请在考勤表上方完成人工核定）。</div>` : ''}
-                                </div>
-                            </div>
-                        `
-                    });
-                    d.hide();
-                    current_month = targetPeriod;
-                    $('#jz-month-select').val(current_month);
-                    if (jz_period_selector) {
-                        jz_period_selector.setPeriod(current_month);
-                    }
-                    $('#jz-payroll-period-text').text(current_month);
-                    $('#jz-payment-period-text').text(next_period(current_month));
-                    load_attendance_data();
-                    load_workflow_status();
-                })
-                .catch(err => {
-                    $btn.prop('disabled', false).text('开始解析入库');
-                    frappe.msgprint({ title: '考勤解析失败', indicator: 'red', message: err.message || '网络或接口异常' });
                 });
-            }
-        });
-
-        // 绑定原位文件选择与拖拽事件
-        d.$wrapper.on('click', '#jz-att-upload-card', function(e) {
-            e.preventDefault();
-            d.$wrapper.find('#jz-att-file-input').click();
-        });
-
-        d.$wrapper.on('change', '#jz-att-file-input', function(e) {
-            const file = e.target.files && e.target.files[0];
-            if (!file) return;
-            if (!file.name.toLowerCase().endsWith('.xlsx')) {
-                frappe.msgprint('仅支持上传 .xlsx 格式的考勤 Excel 文件！');
-                return;
-            }
-            selected_file = file;
-
-            // 考勤所属月份严格锁定为当前工作台核定月份
-            d.set_value('period_month', current_month);
-
-            const sizeKb = (file.size / 1024).toFixed(1);
-            d.$wrapper.find('#jz-att-upload-card').addClass('has-file');
-            d.$wrapper.find('#jz-att-upload-title').text(`已选择：${file.name} (${sizeKb} KB)`);
-            d.$wrapper.find('#jz-att-upload-desc').text('点击可更换文件；确认月份后点击下方按钮开始解析入库');
-        });
-
-        // 支持拖拽文件
-        const $card = d.$wrapper.find('#jz-att-upload-card');
-        $card.on('dragover dragenter', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            $(this).addClass('is-dragover');
-        });
-        $card.on('dragleave dragend drop', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            $(this).removeClass('is-dragover');
-        });
-        $card.on('drop', function(e) {
-            const dt = e.originalEvent.dataTransfer;
-            if (dt && dt.files && dt.files.length) {
-                const file = dt.files[0];
-                if (!file.name.toLowerCase().endsWith('.xlsx')) {
-                    frappe.msgprint('仅支持上传 .xlsx 格式的考勤 Excel 文件！');
-                    return;
+                current_month = targetPeriod;
+                $('#jz-month-select').val(current_month);
+                if (jz_period_selector) {
+                    jz_period_selector.setPeriod(current_month);
                 }
-                selected_file = file;
-                const monthMatch = file.name.match(/(\d{4})[年\-_](\d{1,2})月?/) || file.name.match(/(\d{4})(\d{2})/);
-                if (monthMatch) {
-                    const year = monthMatch[1];
-                    const month = String(monthMatch[2]).padStart(2, '0');
-                    d.set_value('period_month', `${year}-${month}`);
-                }
-                const sizeKb = (file.size / 1024).toFixed(1);
-                $card.addClass('has-file');
-                d.$wrapper.find('#jz-att-upload-title').text(`已选择：${file.name} (${sizeKb} KB)`);
-                d.$wrapper.find('#jz-att-upload-desc').text('点击可更换文件；确认月份后点击下方按钮开始解析入库');
-            }
-        });
+                $('#jz-payroll-period-text').text(current_month);
+                $('#jz-payment-period-text').text(next_period(current_month));
+                load_attendance_data();
+                load_workflow_status();
+            })
+            .catch(err => {
+                frappe.msgprint({ title: '考勤解析失败', indicator: 'red', message: (err && err.message) || '网络或接口异常' });
+            })
+            .finally(() => {
+                $btn.prop('disabled', false).text(origText);
+            });
+        };
 
-        configure_jizhong_dialog_close_actions(d).show();
+        input.click();
     });
 
     $('#btn-jz-download-attendance-file').on('click', function() {
@@ -4184,313 +4114,31 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         );
     }
 
-    function print_a4_slips() {
+    function open_jizhong_schema_print(defaultTplCode, titleLabel) {
         const items = cash_cache.length ? cash_cache : payroll_cache;
         if (!items.length) {
-            frappe.msgprint('本月尚未生成工资条，请先完成薪酬测算。');
+            frappe.msgprint('本月尚未生成工资数据，请先完成薪酬测算。');
             return;
         }
-        const printWindow = window.open('', '_blank', 'noopener,noreferrer');
-        if (!printWindow) {
-            frappe.msgprint('浏览器阻止了打印窗口，请允许弹出窗口后重试。');
-            return;
-        }
-        const money = value => window.AshanUI.formatMoney(value);
-        const slips = items.map(it => `
-            <section class="jz-print-slip">
-                <h1>天津吉众科技有限公司员工工资签收单</h1>
-                <p class="jz-print-period">核定账期：${esc(current_month)}　实际缴费所属期：${esc(next_period(current_month))}</p>
-                <div class="jz-print-meta">
-                    <span>工号：<b>${esc(it.employee_no)}</b></span>
-                    <span>姓名：<b>${esc(it.employee_name)}</b></span>
-                    <span>用工性质：${esc(it.employee_type || '正式员工')}</span>
-                </div>
-                <table><tbody>
-                    <tr><th>应发薪资</th><td>${money(it.gross_salary)}</td><th>个人社保</th><td>${money(it.ss_person_total)}</td></tr>
-                    <tr><th>个人公积金</th><td>${money(it.hf_person_total)}</td><th>代扣个税</th><td>${money(it.tax_amount)}</td></tr>
-                    <tr class="jz-row-highlight"><th>实发工资</th><td>${money(it.net_salary)}</td><th>现金发放</th><td>${money(it.cash_pay || it.net_salary)}</td></tr>
-                </tbody></table>
-                <div class="jz-print-bills-box">
-                    <strong>现金配钞明细：</strong>
-                    <span>100元×${it.bills_100 || 0}张</span>
-                    <span>50元×${it.bills_50 || 0}张</span>
-                    <span>10元×${it.bills_10 || 0}张</span>
-                    <span>5元×${it.bills_5 || 0}张</span>
-                    <span>1元×${it.bills_1 || 0}张</span>
-                </div>
-                <p class="jz-print-sign">本人确认以上工资及代扣项目无误。　员工签字：________________　签收日期：2026年___月___日</p>
-            </section>
-        `).join('');
+        const docName = (current_payroll_settlement && current_payroll_settlement.name) || `${COMPANY}-${current_month}`;
+        window.AshanUI.openPrintSchemaPreview({
+            target_doctype: 'Payroll Jizhong',
+            company: COMPANY,
+            doc_name: docName,
+            template_name: defaultTplCode,
+            title: `${titleLabel} · ${current_month}`,
+        });
+    }
 
-        printWindow.document.open();
-        printWindow.document.write(`<!doctype html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>吉众A4工资签收单 ${esc(current_month)}</title>
-    <style>
-        * { box-sizing: border-box; }
-        html, body {
-            margin: 0;
-            padding: 0;
-            background: #fff;
-            color: #111827;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
-        }
-        @page {
-            size: A4 portrait;
-            margin: 15mm 20mm;
-        }
-        .jz-print-slip {
-            min-height: 240mm;
-            padding-top: 10mm;
-            page-break-after: always;
-            break-after: page;
-            display: flex;
-            flex-direction: column;
-            justify-content: flex-start;
-        }
-        .jz-print-slip:last-child {
-            page-break-after: auto;
-            break-after: auto;
-        }
-        h1 {
-            margin: 0 0 6mm;
-            text-align: center;
-            font-size: 20px;
-            font-weight: 700;
-            letter-spacing: 0.5px;
-        }
-        p {
-            margin: 3mm 0;
-            font-size: 13px;
-        }
-        .jz-print-period {
-            display: flex;
-            justify-content: space-between;
-            color: #475569;
-            font-size: 12px;
-            margin-bottom: 4mm;
-        }
-        .jz-print-meta {
-            display: flex;
-            justify-content: space-between;
-            font-size: 14px;
-            margin-bottom: 5mm;
-            padding-bottom: 2mm;
-            border-bottom: 1.5px solid #0f172a;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 4mm;
-        }
-        th, td {
-            border: 1px solid #334155;
-            padding: 4mm 5mm;
-            font-size: 13.5px;
-        }
-        th {
-            width: 20%;
-            text-align: left;
-            background: #f8fafc;
-            font-weight: 600;
-        }
-        td {
-            width: 30%;
-            text-align: right;
-            font-variant-numeric: tabular-nums;
-        }
-        .jz-row-highlight th, .jz-row-highlight td {
-            font-weight: 700;
-            color: #047857;
-            background: #f0fdf4;
-        }
-        .jz-print-bills-box {
-            margin-top: 6mm;
-            padding: 3mm 5mm;
-            background: #f8fafc;
-            border: 1px dashed #94a3b8;
-            font-size: 12.5px;
-            display: flex;
-            gap: 15px;
-        }
-        .jz-print-sign {
-            margin-top: 18mm;
-            font-size: 13.5px;
-            color: #0f172a;
-        }
-    </style>
-</head>
-<body>
-    ${slips}
-</body>
-</html>`);
-        printWindow.document.close();
-        printWindow.focus();
-        printWindow.setTimeout(() => printWindow.print(), 250);
+    function print_a4_slips() {
+        open_jizhong_schema_print('PAYROLL-JZ-SUMMARY-A4', '吉众月度工资签收表');
     }
 
     function print_dl_envelope() {
-        const items = cash_cache.length ? cash_cache : payroll_cache;
-        if (!items.length) {
-            frappe.msgprint('本月尚未生成工资条，请先完成薪酬测算。');
-            return;
-        }
-        const printWindow = window.open('', '_blank', 'noopener,noreferrer');
-        if (!printWindow) {
-            frappe.msgprint('浏览器阻止了打印窗口，请允许弹出窗口后重试。');
-            return;
-        }
-        const money = value => window.AshanUI.formatMoney(value);
-        const slips = items.map(it => `
-            <section class="jz-dl-envelope">
-                <div class="jz-dl-header">
-                    <div class="jz-dl-title">天津吉众科技有限公司员工工资条</div>
-                    <div class="jz-dl-period">${esc(current_month)}</div>
-                </div>
-                <div class="jz-dl-meta">
-                    <span>工号：<b>${esc(it.employee_no)}</b></span>
-                    <span>姓名：<b>${esc(it.employee_name)}</b></span>
-                    <span>用工性质：${esc(it.employee_type || '正式员工')}</span>
-                </div>
-                <table class="jz-dl-table"><tbody>
-                    <tr>
-                        <th>应发薪资</th><td>${money(it.gross_salary)}</td>
-                        <th>个人社保</th><td>${money(it.ss_person_total)}</td>
-                    </tr>
-                    <tr>
-                        <th>个人公积金</th><td>${money(it.hf_person_total)}</td>
-                        <th>代扣个税</th><td>${money(it.tax_amount)}</td>
-                    </tr>
-                    <tr class="jz-dl-highlight">
-                        <th>实发现金</th><td colspan="3">${money(it.cash_pay || it.net_salary)}</td>
-                    </tr>
-                </tbody></table>
-                <div class="jz-dl-cash-breakdown">
-                    <strong>现金配钞：</strong>
-                    <span>100元×${it.bills_100 || 0}</span>
-                    <span>50元×${it.bills_50 || 0}</span>
-                    <span>10元×${it.bills_10 || 0}</span>
-                    <span>5元×${it.bills_5 || 0}</span>
-                    <span>1元×${it.bills_1 || 0}</span>
-                </div>
-                <div class="jz-dl-footer">
-                    <span>现金请当面点清，妥善保管。</span>
-                    <span>发放日期：2026年___月___日</span>
-                </div>
-            </section>
-        `).join('');
-
-        printWindow.document.open();
-        printWindow.document.write(`<!doctype html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>吉众DL信封工资条 ${esc(current_month)}</title>
-    <style>
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            padding: 0;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
-            color: #0f172a;
-        }
-        @page {
-            size: 220mm 110mm;
-            margin: 5mm 8mm;
-        }
-        .jz-dl-envelope {
-            width: 204mm;
-            height: 98mm;
-            padding: 5mm 6mm;
-            page-break-after: always;
-            break-after: page;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }
-        .jz-dl-envelope:last-child {
-            page-break-after: auto;
-            break-after: auto;
-        }
-        .jz-dl-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 2px solid #0f172a;
-            padding-bottom: 2mm;
-        }
-        .jz-dl-title {
-            font-size: 15px;
-            font-weight: 700;
-            letter-spacing: 0.5px;
-        }
-        .jz-dl-period {
-            font-size: 12px;
-            font-weight: 600;
-            color: #334155;
-        }
-        .jz-dl-meta {
-            display: flex;
-            justify-content: space-between;
-            font-size: 12px;
-            margin: 2mm 0;
-        }
-        .jz-dl-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 11px;
-            margin: 1mm 0;
-        }
-        .jz-dl-table th, .jz-dl-table td {
-            border: 1px solid #475569;
-            padding: 1.8mm 3mm;
-        }
-        .jz-dl-table th {
-            background: #f8fafc;
-            text-align: left;
-            width: 22%;
-            font-weight: 600;
-        }
-        .jz-dl-table td {
-            text-align: right;
-            width: 28%;
-            font-variant-numeric: tabular-nums;
-        }
-        .jz-dl-table .jz-dl-highlight td {
-            font-size: 13px;
-            font-weight: 700;
-            color: #047857;
-            text-align: left;
-        }
-        .jz-dl-cash-breakdown {
-            display: flex;
-            gap: 12px;
-            font-size: 11px;
-            background: #f1f5f9;
-            padding: 2mm 3mm;
-            border-radius: 3px;
-            border: 1px dashed #94a3b8;
-        }
-        .jz-dl-footer {
-            display: flex;
-            justify-content: space-between;
-            font-size: 10px;
-            color: #64748b;
-            padding-top: 1mm;
-        }
-    </style>
-</head>
-<body>
-    ${slips}
-</body>
-</html>`);
-        printWindow.document.close();
-        printWindow.focus();
-        printWindow.setTimeout(() => printWindow.print(), 250);
+        open_jizhong_schema_print('PAYROLL-JZ-SLIP-DL', '吉众个人工资条 (DL信封一页一人)');
     }
 
+    $('#btn-jz-print-payroll-summary').on('click', () => open_jizhong_schema_print('PAYROLL-JZ-SUMMARY-A4', '吉众月度工资汇总表'));
     $('#btn-jz-print-a4-slips').on('click', print_a4_slips);
     $('#btn-jz-print-dl-envelope').on('click', print_dl_envelope);
 
@@ -4598,7 +4246,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         const stickyThClass = idx => idx === 0 ? "jz-col-seq" : (idx === 1 ? "jz-col-no" : (idx === 2 ? "jz-col-name" : ""));
         const stickyTdClass = idx => idx === 0 ? "jz-col-seq" : (idx === 1 ? "jz-col-no" : (idx === 2 ? "jz-col-name" : ""));
 
-        const row1 = `<tr class="jz-tax-group-row">
+        const row1 = `<tr class="jz-tax-group-row ashan-payroll-tax-group-row">
             <th colspan="3" class="jz-col-sticky-group">员工基本信息</th>
             <th colspan="8" class="jz-tax-group-th">员工基本信息与本月基数</th>
             <th colspan="3" class="jz-tax-group-th jz-grp-amber">工资扣除(本月)</th>
@@ -4804,7 +4452,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 }
             }
 
-            const isExcluded = ["退休返聘人员", "其他类型员工", "临时工", "其他"].includes(etype);
+            const isExcluded = JZ_EXEMPT_EMP_TYPES.includes(etype);
             if (!isExcluded) {
                 const ssMode = it.social_security_base_mode;
                 const ssBase = flt(it.effective_social_security_base || it.social_security_base);
@@ -4907,47 +4555,49 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         const count = selected_emp_nos.size;
         $('#jz-selected-count').text(count);
         const $btnAdjust = $('#btn-jz-adjust-param');
-        const $btnAdd = $('#btn-jz-add-emp');
+        const $btnResign = $('#btn-jz-batch-resign');
 
         if (count > 0) {
             $btnAdjust.removeClass('jz-hidden')
                 .prop('disabled', false)
                 .removeClass('disabled btn-default')
                 .addClass('btn-primary jz-btn-active-selection')
-                .attr('title', `点击调整已勾选的 ${count} 位员工薪酬参数`);
+                .attr('title', `调整已勾选的 ${count} 位员工薪酬参数`);
 
-            // 检查已勾选员工离职状态
             const selectedEmps = employees_cache.filter(it => selected_emp_nos.has(it.employee_no));
             const allResigned = selectedEmps.length > 0 && selectedEmps.every(it => it.employment_status === '本月离职');
 
             if (allResigned) {
-                $btnAdd
+                $btnResign
+                    .prop('disabled', false)
                     .text(`撤销离职标记 (${count})`)
-                    .attr('title', `点击将已勾选的 ${count} 位员工恢复为【在职】状态`)
-                    .removeClass('btn-primary jz-btn-blue btn-danger jz-btn-mark-resigned')
+                    .attr('title', `将已勾选的 ${count} 位员工恢复为在职状态`)
+                    .removeClass('jz-btn-danger-outline')
                     .addClass('btn-warning jz-btn-unmark-resigned')
                     .data('action-mode', 'unmark_resigned');
             } else {
-                $btnAdd
+                $btnResign
+                    .prop('disabled', false)
                     .text(`标记本月离职 (${count})`)
-                    .attr('title', `点击将已勾选的 ${count} 位员工标记为【本月离职】（当月发薪，次月自动减员）`)
-                    .removeClass('btn-primary jz-btn-blue btn-warning jz-btn-unmark-resigned')
-                    .addClass('btn-danger jz-btn-mark-resigned')
+                    .attr('title', `将已勾选的 ${count} 位员工标记为本月离职（当月发薪，次月自动减员）`)
+                    .removeClass('btn-warning jz-btn-unmark-resigned')
+                    .addClass('jz-btn-danger-outline')
                     .data('action-mode', 'mark_resigned');
             }
         } else {
             $btnAdjust.removeClass('jz-hidden')
-                .prop('disabled', false)
-                .removeClass('disabled btn-primary jz-btn-active-selection')
-                .addClass('btn-default')
-                .attr('title', '调整已选员工薪酬参数（请先在表格左侧勾选人员）');
+                .prop('disabled', true)
+                .removeClass('btn-primary jz-btn-active-selection')
+                .addClass('disabled btn-default')
+                .attr('title', '请先在表格左侧勾选员工');
 
-            $btnAdd
-                .text('新建员工档案')
-                .attr('title', '新建吉众员工档案')
-                .removeClass('btn-danger jz-btn-mark-resigned btn-warning jz-btn-unmark-resigned')
-                .addClass('btn-primary jz-btn-blue')
-                .data('action-mode', 'create');
+            $btnResign
+                .prop('disabled', true)
+                .text('批量办理离职')
+                .attr('title', '请先在表格左侧勾选需要办理离职的人员')
+                .removeClass('btn-warning jz-btn-unmark-resigned')
+                .addClass('jz-btn-danger-outline')
+                .data('action-mode', 'mark_resigned');
         }
 
         const totalCheckboxes = $('#tbody-jz-employees .jz-emp-row-check').length;
@@ -5429,7 +5079,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         $('#jz-emp-kpi-ss').text(window.AshanUI.formatMoney(tot_ss));
         $('#jz-emp-kpi-hf').text(window.AshanUI.formatMoney(tot_hf));
 
-        // 底部合计行
+        // 底部合计行（严格对齐 31 列：前4列合并 + 8列属性 + 4项薪资 + 餐补 + 调薪 + 社保方式/基数 + 公积金方式/基数/周期 + 专项扣除 + 6列退休与在职 + 操作）
         $('#tfoot-jz-employees').html(`
             <tr>
                 <td colspan="4" class="jz-col-foot-label">合计 (${filtered.length}人)</td>
@@ -5437,9 +5087,6 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 <td>-</td>
                 <td>-</td>
                 <td>-</td>
-                <td>-</td>
-                <td>-</td>
-
                 <td>-</td>
                 <td>-</td>
                 <td>-</td>
@@ -5456,7 +5103,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 <td class="jz-money-cell">${window.AshanUI.formatMoney(tot_hf)}</td>
                 <td class="jz-emp-col-hf-cycle jz-text-center">-</td>
                 <td class="jz-money-cell jz-text-warn">${window.AshanUI.formatMoney(tot_ded)}</td>
-                <td class="jz-text-center">-</td>
+                <td>-</td>
+                <td>-</td>
+                <td>-</td>
+                <td>-</td>
+                <td>-</td>
+                <td>-</td>
                 <td class="jz-col-action">-</td>
             </tr>
         `);
@@ -5538,7 +5190,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 { fieldtype: 'Currency', fieldname: 'salary_adjustment', label: '工资调整 (元)', default: emp_data.salary_adjustment || 0, description: '正数为增加工资，负数为扣除工资。税前工资算入税前，税后工资算入税后。' },
 
                 { fieldtype: 'Section Break', label: '社会保险方式与基数' },
-                { fieldtype: 'Select', fieldname: 'social_security_base_mode', label: '社保方式', options: ['最低基数','固定基数','动态基数(税前工资20%)','不参保'], default: format_social_insurance_mode_label(emp_data), reqd: 1, description: '最低基数联动年度政策；固定基数由输入金额决定；动态基数按税前工资5%核定（当前公司公积金缴费比例5%）。' },
+                { fieldtype: 'Select', fieldname: 'social_security_base_mode', label: '社保方式', options: ['最低基数','固定基数','动态基数(税前工资20%)','不参保'], default: format_social_insurance_mode_label(emp_data), reqd: 1, description: '最低基数联动年度政策；固定基数由输入金额决定；动态基数按税前工资20%核定。' },
                 { fieldtype: 'Currency', fieldname: 'custom_social_security_base', label: '固定社保基数 (元)', default: emp_data.custom_social_security_base || emp_data.social_security_base || 0, depends_on: 'eval:doc.social_security_base_mode=="固定基数"' },
 
                 { fieldtype: 'Section Break', label: '住房公积金方式与基数' },
@@ -5818,26 +5470,31 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         document.body.removeChild(link);
     });
 
-    // 新建员工薪酬档案 / 动态变身为【标记本月离职】 / 【撤销离职】
-            $(pageRoot).on('click', '#btn-jz-employee-type-rules', function() {
-            frappe.set_route('List', 'Jizhong Employee Type Policy', { company: COMPANY });
-        });
-        $('#btn-jz-add-emp').on('click', function() {
-        const mode = $(this).data('action-mode') || 'create';
-        if (mode === 'create') {
-            open_jizhong_employee_edit_dialog({}, true);
-            return;
-        }
+    $(pageRoot).on('click', '#btn-jz-employee-type-rules', function() {
+        frappe.set_route('List', 'Jizhong Employee Type Policy', { company: COMPANY });
+    });
 
+    // 新建员工档案按钮固定不变，拒绝按钮变身
+    $('#btn-jz-add-emp').on('click', function() {
+        open_jizhong_employee_edit_dialog({}, true);
+    });
+
+    // 独立批量办理离职 / 撤销离职按钮
+    $('#btn-jz-batch-resign').on('click', function() {
+        const $btn = $(this);
+        const mode = $btn.data('action-mode') || 'mark_resigned';
         const count = selected_emp_nos.size;
         const empNos = Array.from(selected_emp_nos);
-        if (!count || !empNos.length) return;
+        if (!count || !empNos.length) {
+            frappe.msgprint('请先在表格左侧勾选需要办理离职的人员。');
+            return;
+        }
 
         if (mode === 'mark_resigned') {
             frappe.confirm(
                 `确定要将已勾选的 ${count} 位员工标记为【本月离职】吗？\n当月仍正常计薪，次月重置时将自动转为已离职并停止计薪。`,
                 function() {
-                    run_write_action($('#btn-jz-add-emp'), {
+                    run_write_action($btn, {
                         method: 'ashan_cn_procurement.services.jizhong_payroll_service.mark_jizhong_employees_resigned',
                         args: {
                             company: COMPANY,
@@ -5861,7 +5518,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             frappe.confirm(
                 `确定要将已勾选的 ${count} 位员工恢复为【在职】状态吗？`,
                 function() {
-                    run_write_action($('#btn-jz-add-emp'), {
+                    run_write_action($btn, {
                         method: 'ashan_cn_procurement.services.jizhong_payroll_service.cancel_jizhong_employee_resignation',
                         args: {
                             company: COMPANY,
@@ -7157,14 +6814,16 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         open_insurance_rate_dialog('housing_fund');
     });
 
-            // 标题行鼠标滚轮转横向滚动支持 (Mousewheel-to-Horizontal Scroll: 表头滚轮左右横向平滑滚动)
+            // 标题行鼠标滚轮转横向滚动支持 (防双倍滚动)
         pageRoot.on('wheel', '.jz-table thead, .jz-table-box thead', function(e) {
             const raw = e.originalEvent || e;
+            if (raw._ashanWheelHandled || raw.defaultPrevented) return;
             const dy = raw.deltaY;
             const dx = raw.deltaX;
             if (Math.abs(dy) > Math.abs(dx) && dy !== 0) {
                 const $box = $(this).closest('.jz-table-box');
                 if ($box.length && $box[0].scrollWidth > $box[0].clientWidth) {
+                    raw._ashanWheelHandled = true;
                     $box[0].scrollLeft += dy;
                     e.preventDefault();
                 }
@@ -7195,6 +6854,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         if (!r || r.exc || !r.message) {
             can_configure_insurance = false;
             $('#btn-jz-edit-social-insurance, #btn-jz-edit-housing-fund').addClass('jz-hidden');
+            $('#jz-period-lock-tip').text(`当前核定账期: ${current_month}`);
             render_workflow_error(r, '吉众工作台初始化失败，请刷新后重试。');
             load_workflow_status();
             load_employees_data();
@@ -7205,12 +6865,17 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         if (r.message.default_period) {
             current_month = r.message.default_period;
             $('#jz-month-select').val(current_month);
-            if (jz_period_selector) {
-                jz_period_selector.setPeriod(current_month);
-            }
             $('#jz-payroll-period-text').text(current_month);
             $('#jz-payment-period-text').text(next_period(current_month));
         }
+        const latestLocked = r.message.latest_locked || '';
+        const allowedMax = latestLocked ? next_period(latestLocked) : (r.message.default_period || current_month);
+        setup_jz_period_selector(allowedMax);
+        $('#jz-period-lock-tip').text(
+            latestLocked
+                ? `${latestLocked} 已封账 · 可操作: ${allowedMax}`
+                : `尚无已封账月份 · 可操作: ${allowedMax}`
+        );
         load_workflow_status();
         load_employees_data();
     }
