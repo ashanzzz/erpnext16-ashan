@@ -486,6 +486,200 @@
         "task_hub_service.py"
       ],
       "why_existing_cannot_extend": "procurement_execution_workbench blocks regular employees without PO/PI/Payment permissions, while task_hub_service only aggregates monthly/compliance deadlines rather than multi-branch procurement flow topology and sanitized requester progress."
+    },
+    {
+      "id": "ashan-print-template-doctype",
+      "kind": "doctype",
+      "domain": "platform",
+      "responsibility": "Print template configuration DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_print_template/ashan_print_template.json"
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
+    },
+    {
+      "id": "ashan-print-template-version-doctype",
+      "kind": "doctype",
+      "domain": "platform",
+      "responsibility": "Print template version history DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_print_template_version/ashan_print_template_version.json"
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
+    },
+    {
+      "id": "reimbursement-payee-doctype",
+      "kind": "doctype",
+      "domain": "reimbursement",
+      "responsibility": "Reimbursement payee directory DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/reimbursement_payee/reimbursement_payee.json"
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
+    },
+    {
+      "id": "print-template-studio-page",
+      "kind": "page",
+      "domain": "platform",
+      "responsibility": "WYSIWYG A4 print template studio page",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/print_template_studio/print_template_studio.json"
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
+    },
+    {
+      "id": "print-template-service",
+      "kind": "service",
+      "domain": "platform",
+      "responsibility": "Print template management and rendering service",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/print_template_service.py"
+      ],
+      "reuse_searches": [
+        "print_template",
+        "reimbursement_payee",
+        "ashan_ui_kit"
+      ],
+      "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
+    },
+    {
+      "id": "ashan-doc-map-doctype",
+      "kind": "doctype",
+      "domain": "platform",
+      "responsibility": "Dynamic ERPNext 15<->16 document identity registry DocType",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_doc_map/ashan_doc_map.json"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "ashan-doc-map-log-doctype",
+      "kind": "doctype",
+      "domain": "platform",
+      "responsibility": "Immutable audit log DocType for ERPNext 15<->16 mapping changes",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/ashan_doc_map_log/ashan_doc_map_log.json"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "doc-mapping-service",
+      "kind": "service",
+      "domain": "platform",
+      "responsibility": "Dynamic ERPNext 15<->16 mapping query and audit service",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/doc_mapping_service.py"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "line-remark-guard-service",
+      "kind": "service",
+      "domain": "procurement",
+      "responsibility": "Mandatory line-remark backfill and validation hook service",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/line_remark_guard.py"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "line-tax-normalize-service",
+      "kind": "service",
+      "domain": "procurement",
+      "responsibility": "No-invoice receipt tax normalization and ledger tax alignment service",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/line_tax_normalize.py"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "mr-invoice-coverage-service",
+      "kind": "service",
+      "domain": "procurement",
+      "responsibility": "Material Request invoice coverage tracking to prevent duplicate reimbursement generation",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/mr_invoice_coverage.py"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "reimbursement-invoice-guard-service",
+      "kind": "service",
+      "domain": "reimbursement",
+      "responsibility": "Reimbursement Request duplicate invoice line guard hook service",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_invoice_guard.py"
+      ],
+      "reuse_searches": [
+        "doc_mapping",
+        "line_remark",
+        "line_tax",
+        "mr_invoice_coverage",
+        "reimbursement_invoice"
+      ],
+      "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
     }
   ]
 }

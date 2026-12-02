@@ -359,6 +359,405 @@
       "permission_guard": "Authenticated session plus authorization_service company scope; returns full documents only when frappe.has_permission(doctype, 'read') holds, otherwise strictly sanitized progress rows scoped to owner=current_user upstream requests with prices, amounts, and supplier names omitted.",
       "company_scope": "required",
       "reason": "Fetch drill-down progress rows for a selected procurement flow node with role-appropriate redaction."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.overrides.purchase_invoice_tax.check_bill_no_duplicate",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Standard procurement read/check"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.get_print_studio_bootstrap",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Print studio bootstrap"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.list_sample_documents",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "List sample documents"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.preview_print_schema",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Preview print schema"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.save_print_template",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Save print template"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.duplicate_print_template",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Duplicate print template"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.set_default_print_template",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Set default print template"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.reset_print_template_factory",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Reset print template factory"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.get_print_template_versions",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Get print template versions"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.preview_print_template_version",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Preview print template version"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.rollback_print_template_version",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Rollback print template version"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.delete_print_template",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Delete print template"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.import_xlsx_to_print_schema",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Import xlsx to print schema"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.toggle_print_template_active",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Toggle print template active"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.export_print_template_json",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Export print template JSON"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.import_print_template_json",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Import print template JSON"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.print_template_service.get_print_preview_payload",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Get print preview payload"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.delete_procurement_document",
+      "domain": "procurement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Delete procurement document"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.quick_create_reimbursement_supplier",
+      "domain": "reimbursement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Quick create reimbursement supplier"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_payees",
+      "domain": "reimbursement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Get reimbursement payees"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.quick_create_reimbursement_payee",
+      "domain": "reimbursement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Quick create reimbursement payee"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.delete_reimbursement_payee",
+      "domain": "reimbursement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Delete reimbursement payee"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_detail_for_edit",
+      "domain": "reimbursement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Get reimbursement detail for edit"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.record_reimbursement_print",
+      "domain": "reimbursement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Record reimbursement print"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.wire_transfer_service.create_wire_transfer_reimbursement_request",
+      "domain": "reimbursement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / centralized authorization",
+      "company_scope": "required",
+      "reason": "Create wire transfer reimbursement request"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.doc_mapping_service.list_mappings",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "List ERPNext 15<->16 document mappings"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.doc_mapping_service.history",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Read Ashan Doc Map audit history"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.doc_mapping_service.remove_mapping",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Soft-delete an Ashan Doc Map entry (System Manager only)"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.doc_mapping_service.restore_mapping",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Restore a Removed Ashan Doc Map entry (System Manager only)"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.doc_mapping_service.mapping_health",
+      "domain": "platform",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Summary health metrics of Ashan Doc Map"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.doc_mapping_service.backfill_from_custom_field",
+      "domain": "platform",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Backfill Ashan Doc Map from custom_v15_voucher_no (System Manager only)"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.line_tax_normalize.repair_no_invoice_tax",
+      "domain": "procurement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Repair zero-tax lines on no-invoice Purchase Receipts"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.line_tax_normalize.apply_ledger_taxes",
+      "domain": "procurement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Align invoiced lines with Tax Invoice ledger"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.mr_invoice_coverage.preview_backfill",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "Preview Material Request invoice coverage backfill"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.get_pending_payment_reimbursement_rows",
+      "domain": "reimbursement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
+      "company_scope": "required",
+      "reason": "List pending Reimbursement Requests for payment picker"
     }
   ]
 }
