@@ -225,6 +225,24 @@
         "migration",
         "duplicate-file"
       ]
+    },
+    {
+      "id": "ARCH-2026-1202",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "合并 2026-11 生产基线到 main：含税单据税率以税局底账为准、发票覆盖登记、整算单付款口径与作废不传染等生产已验证修复需要结构性改写 purchase_invoice_tax.py 与 reimbursement/service.py。本次为等价合并，不新增业务能力。",
+      "allowed_domains": [
+        "unclassified",
+        "reimbursement",
+        "procurement"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/overrides/purchase_invoice_tax.py",
+        "ashan_cn_procurement/ashan_cn_procurement/reimbursement/service.py"
+      ],
+      "capabilities": [
+        "large-rewrite"
+      ]
     }
   ]
 }
