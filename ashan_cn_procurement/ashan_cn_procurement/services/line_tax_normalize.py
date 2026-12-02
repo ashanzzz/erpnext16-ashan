@@ -141,12 +141,13 @@ def on_no_invoice_invoice_change(doc, method=None):
 			frappe.logger("line_tax").error(f"normalize failed for {name}", exc_info=True)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def repair_no_invoice_tax(dry_run: int = 1) -> dict:
 	"""一次性修复历史无票入库单的行税率。
 
 	dry_run=1 只出清单，dry_run=0 才写库。
 	"""
+	frappe.only_for("System Manager")
 	receipts = frappe.get_all(
 		"Purchase Receipt",
 		filters={"docstatus": 1},
@@ -357,7 +358,7 @@ def _apply_to_linked_receipts(invoice_name: str, dry_run: bool) -> int:
 	return fixed
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def apply_ledger_taxes(dry_run: int = 1, limit: int = 500) -> dict:
 	"""把含票单据的行税率统一到税局发票底账。
 
@@ -365,6 +366,7 @@ def apply_ledger_taxes(dry_run: int = 1, limit: int = 500) -> dict:
 	- 无发票单据按税后价处理，税率 0（由 `repair_no_invoice_tax` 负责）；
 	- 含发票单据一律以底账（Tax Invoice）为准，底账未收录的保持原值并单独列出。
 	"""
+	frappe.only_for("System Manager")
 	invoices = frappe.db.sql(
 		"""
 		SELECT name FROM `tabPurchase Invoice`

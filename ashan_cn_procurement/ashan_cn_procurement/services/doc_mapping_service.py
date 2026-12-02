@@ -226,13 +226,13 @@ def history(doc_key=None, target_doctype=None, limit=200):
 	)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def remove_mapping(target_doctype, v16_name, reason="手工删除"):
 	frappe.only_for("System Manager")
 	return set_removed(target_doctype, v16_name, reason)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def restore_mapping(target_doctype, v16_name):
 	frappe.only_for("System Manager")
 	return restore(target_doctype, v16_name)
@@ -270,7 +270,7 @@ def mapping_health():
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def backfill_from_custom_field(dry_run=1, doctypes=None):
 	"""把历史单据上已有的 custom_v15_voucher_no 全部登记进映射表。
 
