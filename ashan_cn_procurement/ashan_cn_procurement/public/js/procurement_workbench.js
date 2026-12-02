@@ -1929,7 +1929,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.reference_name}">${frappe.utils.escape_html(r.reference_name)}</span> ${r.bill_no ? `<span class="ashan-tag-badge ashan-tag-blue">${frappe.utils.escape_html(r.bill_no)}</span>` : ''}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.total_amount)}</td>
-                            <td class="picker-col-money picker-money-cell cell-row-amt" style="color:#059669; font-weight:700;"><strong>${this.fmt_money(r.allocated_amount)}</strong></td>
+                            <td class="picker-col-money picker-money-cell cell-row-amt picker-allocated-amt"><strong>${this.fmt_money(r.allocated_amount)}</strong></td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.outstanding_amount)}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
                         `;
@@ -1971,7 +1971,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.paid_amount)}</td>
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.outstanding_amount)}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">
-                                <input type="number" class="picker-input-qty picker-cell-input" value="${r.this_amount !== undefined ? r.this_amount : r.outstanding_amount}" min="0.01" max="${r.outstanding_amount}" step="0.01" style="width:90px; text-align:right;">
+                                <input type="number" class="picker-input-qty picker-cell-input picker-input-qty--wide" value="${r.this_amount !== undefined ? r.this_amount : r.outstanding_amount}" min="0.01" max="${r.outstanding_amount}" step="0.01">
                             </td>
                             <td class="picker-col-status">${status_badge}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.paid_via_pe_names, "payment-entry")}</td>
@@ -1994,7 +1994,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.grand_total)}</strong></td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.paid_amount)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">
-                                <input type="number" class="picker-input-qty picker-cell-input" value="${r.this_amount !== undefined ? r.this_amount : r.outstanding_amount}" min="0.01" max="${r.outstanding_amount}" step="0.01" style="width:90px; text-align:right;">
+                                <input type="number" class="picker-input-qty picker-cell-input picker-input-qty--wide" value="${r.this_amount !== undefined ? r.this_amount : r.outstanding_amount}" min="0.01" max="${r.outstanding_amount}" step="0.01">
                             </td>
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.outstanding_amount)}</strong></td>
                             <td class="picker-col-status">${status_badge}</td>
@@ -3097,7 +3097,7 @@ class ProcurementOrderPickerCenter {
 
             frappe.msgprint({
                 title: __("请填写必填项"),
-                message: __("以下必填项尚未填写，请补充完整：<br><br>• <strong style='color:#dc2626; font-size:13px;'>{0}</strong>", [
+                message: __("以下必填项尚未填写，请补充完整：<br><br>• <strong class='ashan-required-missing'>{0}</strong>", [
                     missing.map((m) => m.label).join("、")
                 ]),
                 indicator: "orange"
@@ -7359,15 +7359,15 @@ class ProcurementOrderPickerCenter {
                     <td class="picker-money-cell">${this.fmt_money(it.grand_total)}</td>
                     <td class="picker-money-cell">${this.fmt_money(out_amt)}</td>
                     <td class="picker-money-cell">
-                        <input type="number" class="modal-input-pay-amt" data-pi="${frappe.utils.escape_html(it.pi_name)}" value="${this_pay.toFixed(2)}" min="0.01" max="${out_amt}" step="0.01" style="width:110px; text-align:right; font-weight:700;">
+                        <input type="number" class="modal-input-pay-amt" data-pi="${frappe.utils.escape_html(it.pi_name)}" value="${this_pay.toFixed(2)}" min="0.01" max="${out_amt}" step="0.01">
                     </td>
                 </tr>
             `;
         }).join("");
 
         const bank_info_html = supplier_bank.bank || supplier_bank.bank_account_no
-            ? `<div class="ashan-callout-info" style="margin-bottom:12px; padding:8px 12px; background:#eff6ff; border-radius:4px; border:1px solid #bfdbfe; font-size:12px;"><strong>供应商开户行信息:</strong> ${frappe.utils.escape_html(supplier_bank.bank || '')} ｜ <strong>账号:</strong> <code>${frappe.utils.escape_html(supplier_bank.bank_account_no || '')}</code></div>`
-            : `<div class="ashan-callout-warning" style="margin-bottom:12px; padding:8px 12px; background:#fffbeb; border-radius:4px; border:1px solid #fef3c7; font-size:12px;">提示：该供应商档案中暂未配置银行开户账号信息，提交后可在付款凭证中核对。</div>`;
+            ? `<div class="ashan-callout-info"><strong>供应商开户行信息:</strong> ${frappe.utils.escape_html(supplier_bank.bank || '')} ｜ <strong>账号:</strong> <code>${frappe.utils.escape_html(supplier_bank.bank_account_no || '')}</code></div>`
+            : `<div class="ashan-callout-warning">提示：该供应商档案中暂未配置银行开户账号信息，提交后可在付款凭证中核对。</div>`;
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
             title: __("新建对公电汇付款单 · 银行转账与发票核销"),
@@ -7772,7 +7772,7 @@ class ProcurementOrderPickerCenter {
         ]);
 
         if (draft_docs.length > 0) {
-            confirm_msg += `<br><br><span style="color:var(--ashan-color-amber-600, #d97706);">提示：所选单据中包含草稿（${draft_docs.join('、')}），撤单将仅对已提交的正式申请单生效。</span>`;
+            confirm_msg += `<br><br><span class="ashan-hint-amber">提示：所选单据中包含草稿（${draft_docs.join('、')}），撤单将仅对已提交的正式申请单生效。</span>`;
         }
 
         frappe.confirm(confirm_msg, async () => {

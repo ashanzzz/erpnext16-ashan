@@ -33,13 +33,13 @@ class TestQifuEmployeeTypePolicy(unittest.TestCase):
 		self.assertIn("participate_housing_fund", fields)
 		self.assertIn("participate_workshop_roster", fields)
 
-		# Employee type must include Qifu specific roles
+		# Employee type must use the canonical employment taxonomy.
 		emp_type_options = [x.strip() for x in fields["employee_type"]["options"].splitlines() if x.strip()]
 		self.assertIn("正式工", emp_type_options)
 		self.assertIn("返聘工", emp_type_options)
+		self.assertIn("其他-正式工", emp_type_options)
+		self.assertIn("其他-返聘工", emp_type_options)
 		self.assertIn("临时工", emp_type_options)
-		self.assertIn("劳务派遣", emp_type_options)
-		self.assertIn("实习生", emp_type_options)
 
 
 if __name__ == "__main__":
