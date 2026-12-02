@@ -36,7 +36,7 @@ NODE_META = {
     "rr": {"doctype": "Reimbursement Request", "label": "4. 整算单"},
     "pe": {"doctype": "Payment Entry", "label": "5. 付款核销"},
     "monthly": {"doctype": "Purchase Receipt", "label": "月结补录"},
-    "reim": {"doctype": "Reimbursement Request", "label": "报销申请"},
+    "reim": {"doctype": "Reimbursement Request", "label": "整算申请"},
     "wire": {"doctype": "Purchase Invoice", "label": "自办电汇"},
 }
 

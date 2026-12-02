@@ -26,22 +26,134 @@ SYSTEM_MANAGEMENT_URLS = {
     "/desk/system-settings",
 }
 
-# Navigation visibility follows actual ERPNext read permission instead of a
-# second hard-coded role matrix. Mutation capability remains server-authoritative
-# in procurement_picker_service.
-PROCUREMENT_PAGE_READ_DOCTYPES = {
-    "material-request-workbench": ("Material Request",),
-    "procurement-execution-workbench": (
+# Navigation visibility follows actual ERPNext read permission and module policy
+# instead of a second hard-coded role matrix. Mutation capability remains
+# server-authoritative in each service.
+PAGE_READ_DOCTYPES = {
+    "procurement-flow-overview": (
         "Material Request",
+        "Purchase Order",
         "Purchase Receipt",
         "Purchase Invoice",
     ),
-    "material-receipt-workbench": ("Purchase Order",),
+    "material-request-workbench": ("Material Request",),
+    "procurement-execution-workbench": (
+        "Material Request",
+        "Purchase Order",
+        "Purchase Receipt",
+        "Purchase Invoice",
+    ),
+    "material-receipt-workbench": ("Purchase Order", "Purchase Receipt"),
+    "contract-workbench": ("Purchase Order",),
+    "monthly-settlement-picker": (
+        "Purchase Order",
+        "Purchase Receipt",
+        "Purchase Invoice",
+    ),
+    "wire-transfer-picker": ("Purchase Invoice", "Payment Entry"),
+    "reimbursement-picker": ("Reimbursement Request",),
+    "stock-issue-workbench": ("Stock Entry",),
+    "stock-ledger-workbench": ("Stock Entry",),
+    "qifu-billing-workbench": ("Purchase Invoice", "Reimbursement Request", "Payment Entry"),
+    "jizhong-billing-workbench": ("Purchase Invoice", "Reimbursement Request", "Payment Entry"),
+}
+
+PAGE_MODULE_POLICY = {
+    "tax-invoice-center": ("tax_invoice", ("Tax Invoice",)),
+    "meal-settlement-workbench": ("payroll", ("Ashan Monthly Meal Settlement", "Purchase Invoice")),
+    "qifu-hr-salary-workbench": ("payroll", ()),
+    "jizhong-hr-salary-workbench": ("payroll", ()),
+    "property-settlement-workbench": ("property", ("Property Monthly Settlement",)),
+    "lease-settlement-workbench": ("property", ("Property Lease", "Property Monthly Settlement")),
+    "oil-card-ledger": ("oil_card", ("Oil Card",)),
+    "vehicle-toll-ledger": ("oil_card", ("Vehicle Toll Monthly Sheet", "Oil Card")),
+    "environmental-management": ("compliance", ("Environmental Compliance Item",)),
+    "special-equipment-center": ("compliance", ("Special Equipment",)),
 }
 
 
 def _can_read_any(doctypes: tuple[str, ...]) -> bool:
-    return any(frappe.has_permission(doctype, "read") for doctype in doctypes)
+    return any(
+        frappe.db.exists("DocType", doctype) and frappe.has_permission(doctype, "read")
+        for doctype in doctypes
+    )
+
+
+def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_route: str) -> bool:
+    """Determine if one workspace sidebar item should be visible to the current user."""
+    if is_system_manager:
+        return True
+
+    link_type = str(item.get("link_type") or "")
+    link_to = str(item.get("link_to") or "").strip()
+
+    if link_type == "Workspace":
+        # Dedicated single-module operators (e.g. Oil Card Operator landing on oil-card-ledger)
+        # do not need a distracting global Home workspace shortcut.
+        if link_to == "Home" and home_route != "/desk/Workspaces/Home":
+            return False
+        return True
+
+    if link_type == "Page":
+        if link_to in PAGE_READ_DOCTYPES:
+            return _can_read_any(PAGE_READ_DOCTYPES[link_to])
+        if link_to == "monthly-closing-center":
+            from ashan_cn_procurement.services.authorization_service import can_module_access
+
+            return (
+                any(
+                    can_module_access(mod, "read", user=user)
+                    for mod in ("payroll", "oil_card", "property", "tax_invoice")
+                )
+                or _can_read_any(("Purchase Invoice",))
+            )
+        if link_to in PAGE_MODULE_POLICY:
+            from ashan_cn_procurement.services.authorization_service import can_module_access
+
+            module_key, fallback_doctypes = PAGE_MODULE_POLICY[link_to]
+            return can_module_access(module_key, "read", user=user) or (
+                bool(fallback_doctypes) and _can_read_any(fallback_doctypes)
+            )
+        return True
+
+    if link_type == "DocType" and link_to:
+        return bool(frappe.db.exists("DocType", link_to) and frappe.has_permission(link_to, "read"))
+
+    if link_type == "Report" and link_to:
+        ref_doctype = frappe.db.get_value("Report", link_to, "ref_doctype")
+        if ref_doctype:
+            return bool(frappe.has_permission(ref_doctype, "read"))
+        return True
+
+    return True
+
+
+def _prune_empty_sections(items: list[dict]) -> list[dict]:
+    """Drop Section Breaks that have zero visible child links."""
+    pruned: list[dict] = []
+    pending_section: dict | None = None
+    pending_children: list[dict] = []
+
+    def flush_section():
+        nonlocal pending_section, pending_children
+        if pending_section is not None and pending_children:
+            pruned.append(pending_section)
+            pruned.extend(pending_children)
+        pending_section = None
+        pending_children = []
+
+    for item in items:
+        if item.get("type") == "Section Break":
+            flush_section()
+            pending_section = item
+        elif pending_section is not None and item.get("child"):
+            pending_children.append(item)
+        else:
+            flush_section()
+            pruned.append(item)
+
+    flush_section()
+    return pruned
 
 
 def set_login_redirect(*args, **kwargs):
@@ -74,6 +186,8 @@ def boot_session(bootinfo):
 
     bootinfo.ashan_is_system_manager = is_system_manager
     bootinfo.ashan_home_route = home_route
+    from ashan_cn_procurement.services.authorization_service import can_manage_bill_folding
+    bootinfo.ashan_can_manage_bill_folding = can_manage_bill_folding(user)
 
     if user and user != "Guest":
         from ashan_cn_procurement.services.work_context_service import get_work_context
@@ -88,6 +202,11 @@ def boot_session(bootinfo):
     for sidebar_name, sidebar in (bootinfo.get("workspace_sidebar_item") or {}).items():
         if not isinstance(sidebar, dict) or "items" not in sidebar:
             continue
+
+        is_business_sidebar = sidebar_name.lower() in BUSINESS_SIDEBAR_NAMES
+        if is_business_sidebar:
+            sidebar["title"] = "我的业务"
+            sidebar["label"] = "我的业务"
 
         items = sidebar.get("items", [])
         new_items = []
@@ -109,13 +228,27 @@ def boot_session(bootinfo):
             ):
                 continue
 
-            if not is_system_manager and sidebar_name.lower() in BUSINESS_SIDEBAR_NAMES:
+            # Underlying Tax Invoice DocTypes are consolidated inside tax-invoice-center.
+            if (
+                link_to in {"Tax Invoice", "Tax Invoice Import Batch", "Tax Invoice Settings"}
+                or item.get("label") in {"税局发票档案", "发票导入批次", "发票匹配设置"}
+            ):
+                continue
+
+            if not is_system_manager and is_business_sidebar:
                 if item.get("label") == SYSTEM_MANAGEMENT_LABEL or url in SYSTEM_MANAGEMENT_URLS:
                     continue
 
-            read_doctypes = PROCUREMENT_PAGE_READ_DOCTYPES.get(link_to)
-            if read_doctypes and not is_system_manager and not _can_read_any(read_doctypes):
+            if is_business_sidebar and not _can_view_sidebar_item(
+                item, user=user, is_system_manager=is_system_manager, home_route=home_route
+            ):
                 continue
+
+            if is_business_sidebar and item.get("type") == "Section Break":
+                # Keep native section icons visible in both expanded mode and collapsed rail.
+                item["show_arrow"] = 0
+                if item.get("label") == "销售与收款" and item.get("icon") == "shopping-cart":
+                    item["icon"] = "trending-up"
 
             if "property-settlement-workbench" in link_to or "property-settlement-workbench" in url:
                 item["label"] = "水电费月结工作台"
@@ -137,4 +270,4 @@ def boot_session(bootinfo):
             else:
                 new_items.append(item)
 
-        sidebar["items"] = new_items
+        sidebar["items"] = _prune_empty_sections(new_items) if is_business_sidebar else new_items

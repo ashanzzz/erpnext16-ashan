@@ -88,13 +88,17 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 	kpi_query = f"""
 		SELECT
 			SUM(CASE WHEN business_status = '待录入'
-				AND COALESCE(parse_status, '已解析') = '已解析' THEN 1 ELSE 0 END) AS pending_count,
+				AND COALESCE(parse_warning, '') NOT LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS pending_count,
+			SUM(CASE WHEN business_status = '待录入'
+				AND COALESCE(parse_status, '已解析') = '已解析'
+				AND COALESCE(parse_warning, '') NOT LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS pending_normal_count,
 			SUM(CASE WHEN business_status = '已录入'
 				AND COALESCE(parse_warning, '') NOT LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS entered_count,
 			SUM(CASE WHEN business_status = '已对冲'
 				AND COALESCE(parse_warning, '') NOT LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS offset_count,
 			SUM(CASE WHEN business_status = '已废弃'
 				AND COALESCE(parse_warning, '') NOT LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS abandoned_count,
+			SUM(CASE WHEN COALESCE(parse_warning, '') NOT LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS workflow_total_count,
 			SUM(CASE WHEN parse_status = '需复核' THEN 1 ELSE 0 END) AS review_count,
 			SUM(CASE WHEN parse_warning LIKE %(buyer_error_pattern)s THEN 1 ELSE 0 END) AS buyer_error_count,
 			SUM(CASE WHEN parse_status = '需复核'
@@ -107,9 +111,11 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 	kpi_values["buyer_error_pattern"] = buyer_error_pattern
 	kpi_res = frappe.db.sql(kpi_query, kpi_values, as_dict=True)[0]
 
-	# 2. 查询列表数据
+	# 2. 查询列表数据与当前筛选全口径汇总
+	safe_start = max(cint(start), 0)
+	safe_page_length = min(max(cint(page_length or 50), 1), 500)
 	list_conditions = []
-	list_values = {"start": cint(start), "page_length": cint(page_length)}
+	list_values = {"start": safe_start, "page_length": safe_page_length}
 
 	if filters.get("company"):
 		list_conditions.append("company = %(company)s")
@@ -147,6 +153,18 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 	if filters.get("seller_name"):
 		list_conditions.append("seller_name LIKE %(seller_name)s")
 		list_values["seller_name"] = f"%{filters['seller_name']}%"
+	if filters.get("invoice_no_suffix"):
+		raw_suffix = str(filters.get("invoice_no_suffix") or "").strip()
+		if raw_suffix:
+			escaped_suffix = raw_suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+			list_conditions.append("invoice_no LIKE %(inv_suffix)s")
+			list_values["inv_suffix"] = f"%{escaped_suffix}"
+	if filters.get("invoice_no_contains"):
+		raw_part = str(filters.get("invoice_no_contains") or "").strip()
+		if raw_part:
+			escaped_part = raw_part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+			list_conditions.append("invoice_no LIKE %(inv_contains)s")
+			list_values["inv_contains"] = f"%{escaped_part}%"
 	if filters.get("search_text"):
 		list_conditions.append("""
 			(invoice_no LIKE %(st)s
@@ -159,6 +177,21 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 		list_values["st"] = f"%{filters['search_text']}%"
 
 	list_where = ("WHERE " + " AND ".join(list_conditions)) if list_conditions else ""
+	order_clause = (
+		"ORDER BY (CASE WHEN business_status = '待录入' AND COALESCE(is_red_invoice, 0) = 0 THEN 0 ELSE 1 END) ASC, issue_date DESC, creation DESC"
+		if (filters.get("invoice_no_suffix") or filters.get("invoice_no_contains") or filters.get("seller_name"))
+		else "ORDER BY issue_date DESC, creation DESC"
+	)
+
+	agg_res = frappe.db.sql(f"""
+		SELECT
+			COUNT(*) AS filtered_count,
+			COALESCE(SUM(amount_without_tax), 0) AS total_amount_without_tax,
+			COALESCE(SUM(tax_amount), 0) AS total_tax_amount,
+			COALESCE(SUM(payable_total), 0) AS total_payable_amount
+		FROM `tabTax Invoice`
+		{list_where}
+	""", list_values, as_dict=True)[0]
 
 	invoices = frappe.db.sql(f"""
 		SELECT
@@ -176,21 +209,107 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 			import_batch, original_filename, imported_at, remark
 		FROM `tabTax Invoice`
 		{list_where}
-		ORDER BY issue_date DESC, creation DESC
+		{order_clause}
 		LIMIT %(start)s, %(page_length)s
 	""", list_values, as_dict=True)
 	invoices = filter_rows_by_doctype_permission(invoices, "Tax Invoice", "name")
+	pi_names = list({str(inv.get("matched_purchase_invoice") or "").strip() for inv in invoices if inv.get("matched_purchase_invoice")})
+	valid_pi_set = set()
+	if pi_names:
+		valid_pi_set = set(
+			frappe.get_all(
+				"Purchase Invoice",
+				filters={"name": ["in", pi_names], "docstatus": ["<", 2]},
+				pluck="name",
+			)
+		)
+		stale_tis = [
+			inv["name"]
+			for inv in invoices
+			if inv.get("business_status") == "已录入"
+			and inv.get("matched_purchase_invoice")
+			and inv["matched_purchase_invoice"] not in valid_pi_set
+		]
+		if stale_tis:
+			from ashan_cn_procurement.services.tax_invoice_matcher import update_tax_invoice_match_state
+			healed_map = {}
+			for ti_name in stale_tis:
+				healed_doc = update_tax_invoice_match_state(ti_name)
+				if healed_doc:
+					healed_map[ti_name] = healed_doc
+			for inv in invoices:
+				if inv["name"] in healed_map:
+					hd = healed_map[inv["name"]]
+					inv["business_status"] = hd.business_status
+					inv["matched_purchase_invoice"] = hd.matched_purchase_invoice
+					inv["purchase_invoice_docstatus"] = hd.purchase_invoice_docstatus
+					inv["match_status"] = hd.match_status
+			pi_names = [p for p in pi_names if p in valid_pi_set]
+	inv_nos = list({str(inv.get("invoice_no") or "").strip() for inv in invoices if inv.get("invoice_no") and inv.get("business_status") == "已录入"})
+	rr_by_pi = {}
+	rr_by_bill = {}
+	if (pi_names or inv_nos) and frappe.db.table_exists("Reimbursement Request"):
+		cond_parts = []
+		q_params = {}
+		if pi_names:
+			cond_parts.append("rii.source_pi IN %(pi_names)s")
+			q_params["pi_names"] = pi_names
+		if inv_nos:
+			cond_parts.append("TRIM(COALESCE(rii.invoice_no, '')) IN %(inv_nos)s")
+			q_params["inv_nos"] = inv_nos
+		rr_rows = frappe.db.sql(
+			f"""
+			SELECT rr.name AS rr_name, rr.title, rr.docstatus, rr.posting_date, rr.owner,
+			       rii.source_pi, TRIM(COALESCE(rii.invoice_no, '')) AS bill_no
+			FROM `tabReimbursement Invoice Item` rii
+			INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
+			WHERE rr.docstatus < 2 AND ({" OR ".join(cond_parts)})
+			ORDER BY rr.docstatus DESC, rr.posting_date DESC, rr.name DESC
+			""",
+			q_params,
+			as_dict=True,
+		)
+		for row in rr_rows:
+			if row.source_pi:
+				rr_by_pi.setdefault(row.source_pi, [])
+				if row.rr_name not in rr_by_pi[row.source_pi]:
+					rr_by_pi[row.source_pi].append(row.rr_name)
+			if row.bill_no:
+				rr_by_bill.setdefault(row.bill_no, [])
+				if row.rr_name not in rr_by_bill[row.bill_no]:
+					rr_by_bill[row.bill_no].append(row.rr_name)
+	for inv in invoices:
+		matched_pi = str(inv.get("matched_purchase_invoice") or "").strip()
+		bill_no = str(inv.get("invoice_no") or "").strip()
+		linked_rrs = list(dict.fromkeys((rr_by_pi.get(matched_pi) or []) + (rr_by_bill.get(bill_no) or [])))
+		inv["linked_rr_names"] = linked_rrs
+		inv["linked_rr_name"] = linked_rrs[0] if linked_rrs else ""
+	filtered_count = cint(agg_res.filtered_count or 0)
 
 	return {
 		"kpis": {
 			"pending_count": cint(kpi_res.pending_count or 0),
+			"pending_normal_count": cint(kpi_res.pending_normal_count or 0),
 			"entered_count": cint(kpi_res.entered_count or 0),
 			"offset_count": cint(kpi_res.offset_count or 0),
 			"abandoned_count": cint(kpi_res.abandoned_count or 0),
+			"workflow_total_count": cint(kpi_res.workflow_total_count or 0),
 			"review_count": cint(kpi_res.review_count or 0),
 			"buyer_error_count": cint(kpi_res.buyer_error_count or 0),
 			"data_review_count": cint(kpi_res.data_review_count or 0),
 			"total_count": cint(kpi_res.total_count or 0)
+		},
+		"totals": {
+			"count": filtered_count,
+			"amount_without_tax": float(agg_res.total_amount_without_tax or 0),
+			"tax_amount": float(agg_res.total_tax_amount or 0),
+			"payable_total": float(agg_res.total_payable_amount or 0),
+		},
+		"pagination": {
+			"start": safe_start,
+			"page_length": safe_page_length,
+			"total_filtered_count": filtered_count,
+			"has_more": (safe_start + len(invoices)) < filtered_count,
 		},
 		"invoices": invoices,
 		"permissions": {
@@ -200,9 +319,38 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 
 @frappe.whitelist()
 def get_tax_invoice_detail(invoice_no):
-	"""获取单张税局发票完整明细与子表"""
+	"""获取单张税局发票完整明细与子表及上下游全链路追溯"""
 	doc = _load_authorized_tax_invoice(invoice_no, "read")
-	return doc.as_dict()
+	data = doc.as_dict()
+	seller_name = (doc.seller_name or "").strip()
+	matched_supp = None
+	if seller_name and frappe.has_permission("Supplier", "read"):
+		matched_supp = frappe.db.get_value(
+			"Supplier",
+			{"name": seller_name, "disabled": 0},
+			["name", "supplier_name"],
+			as_dict=True,
+		) or frappe.db.get_value(
+			"Supplier",
+			{"supplier_name": seller_name, "disabled": 0},
+			["name", "supplier_name"],
+			as_dict=True,
+		)
+	data["matched_supplier"] = matched_supp.name if matched_supp else ""
+	data["matched_supplier_name"] = (matched_supp.supplier_name or matched_supp.name) if matched_supp else ""
+	data["other_supplier"] = "其他供应商"
+	data["can_create_supplier"] = bool(frappe.has_permission("Supplier", "create"))
+	try:
+		from ashan_cn_procurement.services.procurement_picker_service import build_document_traceability
+		trace = build_document_traceability("Tax Invoice", doc.name, root_doc=doc)
+		data["linked_upstream"] = trace["linked_upstream"]
+		data["linked_downstream"] = trace["linked_downstream"]
+		data["flow_trace"] = trace["flow_trace"]
+	except Exception:
+		data["linked_upstream"] = []
+		data["linked_downstream"] = []
+		data["flow_trace"] = {"nodes": [], "cancelled_history": []}
+	return data
 
 
 def _unlink_deleted_invoice_offset(invoice):

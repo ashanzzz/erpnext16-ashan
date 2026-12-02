@@ -439,7 +439,7 @@ def parse_tax_invoice_pdf(pdf_bytes, filename=""):
 				"vehicle_type": None,
 				"passage_start": None,
 				"passage_end": None,
-				"source_note": "PDF 无法提取完整逐行金额，保留票面合计，禁止平均分摊",
+				"source_note": None,
 			})
 
 	# 8. 置信度评估

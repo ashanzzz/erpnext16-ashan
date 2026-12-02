@@ -189,7 +189,7 @@
       "search_index": 0,
       "not_nullable": 0,
       "mask": 0,
-      "options": "标准采购\n采购申请\n报销申请\n现金报销\n电汇申请\n月结补录",
+      "options": "标准采购\n采购申请\n现金\n报销\n报销申请\n现金报销\n电汇申请\n自办电汇\n月结补录",
       "sort_options": 0,
       "show_dashboard": 0,
       "fetch_if_empty": 0,
@@ -242,6 +242,42 @@
       "label": "关联合同分期阶段",
       "in_list_view": 0,
       "doctype": "DocField"
+    },
+    {
+      "fieldname": "custom_collapse_in_bill",
+      "fieldtype": "Check",
+      "label": "账单折叠",
+      "description": "勾选后在祺富账单与吉众账单中不展开明细，仅按整算标题单行汇总呈现",
+      "default": "0",
+      "allow_on_submit": 1,
+      "permlevel": 1,
+      "in_list_view": 0,
+      "doctype": "DocField"
+    },
+    {
+      "fieldname": "custom_fold_remark",
+      "fieldtype": "Data",
+      "label": "折叠备注",
+      "description": "启用账单折叠时必填，在祺富账单与吉众账单折叠行中作为备注显示",
+      "depends_on": "eval:doc.custom_collapse_in_bill==1",
+      "allow_on_submit": 1,
+      "permlevel": 1,
+      "in_list_view": 0,
+      "doctype": "DocField"
+    },
+    {
+      "fieldname": "reimbursement_payee",
+      "fieldtype": "Data",
+      "label": "报销人",
+      "depends_on": "eval:!['现金','现金支付','现金直付','电汇','电汇申请','自办电汇'].includes(doc.custom_biz_mode || '')",
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "search_index": 1,
+      "translatable": 0,
+      "doctype": "DocField",
+      "parent": "Reimbursement Request",
+      "parentfield": "fields",
+      "parenttype": "DocType"
     },
     {
       "name": "nht1e4tgr8",
@@ -1455,6 +1491,51 @@
       "doctype": "DocField"
     },
     {
+      "fieldname": "print_count",
+      "fieldtype": "Int",
+      "label": "已打印次数",
+      "default": "0",
+      "read_only": 1,
+      "allow_on_submit": 1,
+      "no_copy": 1,
+      "print_hide": 1,
+      "in_list_view": 0,
+      "idx": 25,
+      "doctype": "DocField",
+      "parent": "Reimbursement Request",
+      "parentfield": "fields",
+      "parenttype": "DocType"
+    },
+    {
+      "fieldname": "last_printed_by",
+      "fieldtype": "Link",
+      "label": "最近打印人",
+      "options": "User",
+      "read_only": 1,
+      "allow_on_submit": 1,
+      "no_copy": 1,
+      "print_hide": 1,
+      "idx": 26,
+      "doctype": "DocField",
+      "parent": "Reimbursement Request",
+      "parentfield": "fields",
+      "parenttype": "DocType"
+    },
+    {
+      "fieldname": "last_printed_at",
+      "fieldtype": "Datetime",
+      "label": "最近打印时间",
+      "read_only": 1,
+      "allow_on_submit": 1,
+      "no_copy": 1,
+      "print_hide": 1,
+      "idx": 27,
+      "doctype": "DocField",
+      "parent": "Reimbursement Request",
+      "parentfield": "fields",
+      "parenttype": "DocType"
+    },
+    {
       "fieldname": "amended_from",
       "fieldtype": "Link",
       "label": "Amended From",
@@ -1462,7 +1543,7 @@
       "options": "Reimbursement Request",
       "print_hide": 1,
       "read_only": 1,
-      "idx": 27,
+      "idx": 28,
       "doctype": "DocField",
       "parent": "Reimbursement Request",
       "parentfield": "fields",
@@ -1564,6 +1645,24 @@
       "parent": "Reimbursement Request",
       "parentfield": "permissions",
       "parenttype": "DocType",
+      "doctype": "DocPerm"
+    },
+    {
+      "role": "System Manager",
+      "permlevel": 1,
+      "read": 1,
+      "write": 1,
+      "report": 1,
+      "export": 1,
+      "doctype": "DocPerm"
+    },
+    {
+      "role": "Accounts Manager",
+      "permlevel": 1,
+      "read": 1,
+      "write": 1,
+      "report": 1,
+      "export": 1,
       "doctype": "DocPerm"
     }
   ],

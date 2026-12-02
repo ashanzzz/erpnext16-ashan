@@ -1,0 +1,118 @@
+{
+ "name": "Ashan Doc Map",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Ashan CN Procurement",
+ "custom": 0,
+ "autoname": "field:doc_key",
+ "track_changes": 1,
+ "field_order": [
+  "doc_key",
+  "target_doctype",
+  "v16_name",
+  "v15_name",
+  "status",
+  "source",
+  "company",
+  "removed_on",
+  "removed_reason",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "doc_key",
+   "fieldtype": "Data",
+   "label": "映射键",
+   "unique": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "自动生成：ERPNext15->16::<DocType>::<v16 单号>"
+  },
+  {
+   "fieldname": "target_doctype",
+   "fieldtype": "Link",
+   "label": "单据类型",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "v16_name",
+   "fieldtype": "Data",
+   "label": "ERPNext16 单号",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "v15_name",
+   "fieldtype": "Data",
+   "label": "ERPNext15 单号",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "状态",
+   "options": "Active\nRemoved",
+   "default": "Active",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "来源",
+   "options": "Auto\nSync\nManual\nBackfill",
+   "default": "Auto",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "公司",
+   "options": "Company",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "removed_on",
+   "fieldtype": "Datetime",
+   "label": "删除时间",
+   "read_only": 1
+  },
+  {
+   "fieldname": "removed_reason",
+   "fieldtype": "Small Text",
+   "label": "删除原因",
+   "read_only": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "备注"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "share": 1,
+   "print": 1,
+   "email": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "index_web_pages_for_search": 0
+}

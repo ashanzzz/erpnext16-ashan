@@ -44,7 +44,7 @@ const PFO_NODE_LABELS = {
     rr: "4. 整算单",
     pe: "5. 付款核销",
     monthly: "支线 A · 月结补录",
-    reim: "支线 B · 报销申请",
+    reim: "支线 B · 整算申请",
     wire: "支线 C · 自办电汇",
 };
 
@@ -324,8 +324,8 @@ class ProcurementFlowOverview {
         const reimCard = this.build_node_card_html({
             key: "reim",
             step: "B",
-            title: "报销申请",
-            sub: "无申请无订单，填报销单自动反写采购入库单+采购发票",
+            title: "整算申请",
+            sub: "无申请无订单，填整算单（现金报销/电汇）自动反写采购入库单+采购发票",
             routeKey: "reim",
         });
         const wireCard = this.build_node_card_html({
@@ -380,12 +380,12 @@ class ProcurementFlowOverview {
                     <div class="pfo-lane-header">
                         <div class="pfo-lane-title-wrap">
                             <span class="pfo-lane-tag pfo-lane-tag-teal">支线 B · 跳过申请与订单</span>
-                            <span class="pfo-lane-title">直接报销（自动反写入库+发票）</span>
+                            <span class="pfo-lane-title">直接整算（自动反写入库+发票）</span>
                         </div>
                     </div>
                     <div class="pfo-bypass-flow">
                         ${reimCard}
-                        <div class="pfo-merge-badge">流向说明：直接填报销单，提交后系统自动反写「采购发票」与库存品「采购入库单」（勾选即入即出可同步全部出库），等待财务结款。</div>
+                        <div class="pfo-merge-badge">流向说明：直接填整算单（可选现金报销或电汇），提交后系统自动反写「采购发票」与库存品「采购入库单」（勾选即入即出可同步全部出库），等待财务结款。</div>
                     </div>
                 </div>
 
@@ -451,12 +451,11 @@ class ProcurementFlowOverview {
     render_detail_table(res) {
         const rows = res.rows || [];
         const redacted = Boolean(res.redacted);
-        const showCompany = !this.active_company || this.active_company === "All";
 
         let headHtml = `
             <tr>
                 <th class="col-w-seq cell-center">#</th>
-                ${showCompany ? `<th class="col-w-company-badge">所属公司</th>` : ""}
+                <th class="picker-col-company col-w-company-badge">所属公司</th>
                 <th class="col-w-docname">单据编号</th>
                 <th class="col-w-date cell-center">单据日期</th>
                 ${redacted ? `<th class="col-w-date cell-center">预计交期</th>` : ""}
@@ -467,15 +466,20 @@ class ProcurementFlowOverview {
                 ${redacted ? "" : `<th class="col-w-supplier">供应商</th><th class="col-w-money cell-right">单据金额</th><th class="col-w-user cell-center">制单人</th>`}
             </tr>
         `;
-        this.$body.find("#pfo-table-thead").html(headHtml);
+        const $thead = this.$body.find("#pfo-table-thead");
+        if (window.AshanUI?.keyedTable?.syncHeader) {
+            AshanUI.keyedTable.syncHeader($thead[0], `${redacted ? "REDACTED" : "FULL"}`, headHtml);
+        } else {
+            $thead.html(headHtml);
+        }
         if (window.AshanUI?.keyedTable?.bindWheelScroll) {
             AshanUI.keyedTable.bindWheelScroll(
                 this.$body.find("#pfo-table-scroll")[0],
-                this.$body.find("#pfo-table-thead")[0]
+                $thead[0]
             );
         }
 
-        const colCount = 7 + (showCompany ? 1 : 0) + (redacted ? 1 : 3);
+        const colCount = 8 + (redacted ? 1 : 3);
         const $tbody = this.$body.find("#pfo-table-tbody");
 
         if (!rows.length) {
@@ -516,10 +520,14 @@ class ProcurementFlowOverview {
                 ? (window.AshanUI?.formatUser ? AshanUI.formatUser(row.owner) : frappe.utils.escape_html(row.owner))
                 : "-";
 
+            const compCellHtml = window.AshanUI?.formatCompanyShort
+                ? AshanUI.formatCompanyShort(row.company).html
+                : frappe.utils.escape_html(row.company || "-");
+
             return `
                 <tr>
                     <td class="cell-center">${idx + 1}</td>
-                    ${showCompany ? `<td>${frappe.utils.escape_html(row.company || "-")}</td>` : ""}
+                    <td class="picker-col-company">${compCellHtml}</td>
                     <td>${docCell}</td>
                     <td class="cell-center font-mono">${frappe.utils.escape_html(row.posting_date || "-")}</td>
                     ${redacted ? `<td class="cell-center font-mono">${frappe.utils.escape_html(row.eta_date || "-")}</td>` : ""}
@@ -537,5 +545,14 @@ class ProcurementFlowOverview {
         }).join("");
 
         $tbody.html(bodyHtml);
+        const detailTable = this.$body.find("#pfo-detail-table")[0];
+        const detailScroll = detailTable ? detailTable.closest(".ashan-table-wrapper, .pfo-table-wrap") : null;
+        if (detailTable && window.AshanUI?.keyedTable) {
+            AshanUI.keyedTable.resetSort(detailTable);
+            AshanUI.keyedTable.syncStickyOffsets(detailTable);
+            if (detailScroll) {
+                AshanUI.keyedTable.scheduleViewportHeight(detailScroll, 24, 340);
+            }
+        }
     }
 }

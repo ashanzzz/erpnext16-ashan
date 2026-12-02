@@ -47,7 +47,16 @@ class WireTransferPicker {
 
     show() {
         this.adjust_table_height();
-        if (this.table_data === null || this.table_data === undefined) {
+        const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
+        let companyChanged = false;
+        if (globalComp && (this.companies.some((c) => c.name === globalComp) || globalComp === "All") && this.active_company !== globalComp) {
+            this.active_company = globalComp;
+            this.locked_company = null;
+            this.selected_map.clear();
+            $("#wire-company-select").val(globalComp);
+            companyChanged = true;
+        }
+        if (companyChanged || this.table_data === null || this.table_data === undefined) {
             this.refresh_all();
         } else {
             this.load_table_data();
@@ -179,7 +188,7 @@ class WireTransferPicker {
                 self.selected_map.clear();
                 self.refresh_all();
             },
-            onContextChange: (selectedCompany) => {
+            onContextChange: (selectedCompany, detail) => {
                 if (selectedCompany === self.active_company) return;
                 if (selectedCompany !== "All" && !self.companies.some((company) => company.name === selectedCompany)) return;
                 self.active_company = selectedCompany;
@@ -341,10 +350,39 @@ class WireTransferPicker {
                         }
                     } catch (err) {
                         frappe.dom.unfreeze();
-                        console.error("Failed to create reimbursement request:", err);
+                        const handled = window.AshanUI && typeof AshanUI.tryShowQuotaErrorModal === "function"
+                            ? AshanUI.tryShowQuotaErrorModal(err, { pi_name: pi_name })
+                            : false;
+                        if (!handled) {
+                            console.error("Failed to create reimbursement request:", err);
+                        }
                     }
                 }
             );
+        });
+
+        $(this.page.body).on("click", ".wire-quota-inspect-btn", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const key = String($(this).attr("data-key") || $(this).closest("tr").attr("data-key") || "");
+            const row = (self.table_data || []).find((r) => String(self.get_row_key(r)) === key);
+            if (row && (row.occupancies || row.occupied_amount > 0 || row.is_overclaimed)) {
+                AshanUI.showInvoiceQuotaOccupancyModal({
+                    pi_name: row.pi_name,
+                    bill_no: row.bill_no,
+                    grand_total: row.grand_total,
+                    occupied_amount: row.occupied_amount,
+                    available_amount: row.net_available_amount,
+                    is_overclaimed: row.is_overclaimed,
+                    overclaimed_amount: row.overclaimed_amount,
+                    occupancies: row.occupancies || [],
+                });
+                return;
+            }
+            const piName = $(this).attr("data-pi") || "";
+            if (piName) {
+                AshanUI.inspectInvoiceQuota({ pi_name: piName });
+            }
         });
 
         // 1-Click Create Payment Entry Button (【➕ 新建付款】)
@@ -360,23 +398,7 @@ class WireTransferPicker {
             }
         });
 
-        const $table_scroll = $("#wire-main-table-scroll");
-
-        // Mousewheel-to-Horizontal Scroll
-        const handle_wheel_to_horizontal = function (e) {
-            const raw_e = e.originalEvent || e;
-            const delta_y = raw_e.deltaY;
-            const delta_x = raw_e.deltaX;
-            if (Math.abs(delta_y) > Math.abs(delta_x) && delta_y !== 0) {
-                const el = $table_scroll[0];
-                if (el && el.scrollWidth > el.clientWidth) {
-                    el.scrollLeft += delta_y;
-                    e.preventDefault();
-                }
-            }
-        };
-
-        $(this.page.body).on("wheel", "#wire-table-thead", handle_wheel_to_horizontal);
+        this.get_table_runtime().bindWheel();
 
         // Row Checkbox Click
         $(this.page.body).on("change", ".picker-row-checkbox", function () {
@@ -493,12 +515,7 @@ class WireTransferPicker {
             });
             if (request_id !== this._table_request_id) return;
             this.table_data = (r.message && r.message.rows) ? r.message.rows : [];
-            this.render_table_header();
-            this.render_table_rows();
-            this.render_table_footer();
-            this.update_action_summary();
-            this.sync_top_scrollbar_width();
-            this.adjust_table_height();
+            this.get_table_runtime().render(this.table_data, { resetSort: true });
         } catch (e) {
             console.error("Failed to load wire transfer table data:", e);
         }
@@ -522,17 +539,13 @@ class WireTransferPicker {
                 tfoot: "#wire-table-tfoot",
             }),
             getRowKey: (r) => self.get_row_key(r),
-            getHeaderSpec: () => {
-                const is_all = self.active_company === "All";
-                return {
-                    key: `${self.view_mode}|${is_all ? "ALL" : "SINGLE"}`,
-                    html: self.build_header_html(),
-                };
-            },
+            getHeaderSpec: () => ({
+                key: `${self.view_mode}`,
+                html: self.build_header_html(),
+            }),
             buildRowHtml: (r, idx) => self.build_row_html(r, idx),
             getEmptySpec: () => {
-                const is_all = self.active_company === "All";
-                const col_span = self.view_mode === "doc" ? (is_all ? 17 : 16) : (is_all ? 18 : 17);
+                const col_span = self.view_mode === "doc" ? 17 : 18;
                 return {
                     key: `${self.view_mode}|${col_span}`,
                     html: `
@@ -564,16 +577,13 @@ class WireTransferPicker {
     }
 
     build_header_html() {
-        const is_all = this.active_company === "All";
         let ths = `
             <th class="picker-col-sticky-1">#</th>
             <th class="picker-col-sticky-2 picker-col-checkbox-th col-w-check">
                 <input type="checkbox" id="wire-select-all-header" class="picker-header-checkbox" title="全选/取消全选" />
             </th>
+            <th class="picker-col-company col-w-company-badge">所属公司</th>
         `;
-        if (is_all) {
-            ths += `<th class="picker-col-company col-w-company-badge">所属公司</th>`;
-        }
 
         if (this.view_mode === "doc") {
             ths += `
@@ -585,7 +595,8 @@ class WireTransferPicker {
                 <th class="picker-col-status col-w-status">票据类型</th>
                 <th class="picker-col-doc-details col-w-fluid">单据明细</th>
                 <th class="picker-col-money col-w-money">单据总额</th>
-                <th class="picker-col-money col-w-money">待付金额</th>
+                <th class="picker-col-money col-w-money">已占额度</th>
+                <th class="picker-col-money col-w-money">剩余可用</th>
                 <th class="picker-col-linked-doc col-w-linked-doc">关联入库单</th>
                 <th class="picker-col-linked-doc col-w-linked-doc">关联出库单</th>
                 <th class="picker-col-linked-doc col-w-linked-doc">关联整算单</th>
@@ -619,27 +630,23 @@ class WireTransferPicker {
     }
 
     render_table_header() {
-        const is_all = this.active_company === "All";
-        AshanUI.keyedTable.syncHeader("#wire-table-thead", `${this.view_mode}|${is_all ? "ALL" : "SINGLE"}`, this.build_header_html());
+        AshanUI.keyedTable.syncHeader("#wire-table-thead", `${this.view_mode}`, this.build_header_html());
     }
 
     build_row_html(r, idx) {
-        const is_all = this.active_company === "All";
         const key = this.get_row_key(r);
         const is_selected = this.selected_map.has(key);
+        const compMeta = window.AshanUI?.formatCompanyShort
+            ? AshanUI.formatCompanyShort(r.company)
+            : { html: `<span class="picker-company-badge">${frappe.utils.escape_html(r.company || "-")}</span>` };
         let tr_html = `
             <tr data-key="${key}" data-doctype="Purchase Invoice" data-name="${frappe.utils.escape_html(r.pi_name)}" class="ashan-row-clickable ${is_selected ? "row-selected" : ""}">
                 <td class="picker-col-sticky-1">${idx + 1}</td>
                 <td class="picker-col-sticky-2">
                     <input type="checkbox" class="picker-row-checkbox" data-key="${key}" ${is_selected ? "checked" : ""} />
                 </td>
+                <td class="picker-col-company">${compMeta.html}</td>
         `;
-
-        if (is_all) {
-            const comp_short = (r.company || "").includes("祺富") ? "祺富" : ((r.company || "").includes("吉众") ? "吉众" : (r.company || ""));
-            const comp_cls = (r.company || "").includes("祺富") ? "picker-company-badge-qifu" : "picker-company-badge-jizhong";
-            tr_html += `<td class="picker-col-company"><span class="picker-company-badge ${comp_cls}">${frappe.utils.escape_html(comp_short)}</span></td>`;
-        }
 
         const is_draft = (r.docstatus === 0);
         const lifecycle_badge = is_draft
@@ -679,6 +686,7 @@ class WireTransferPicker {
                     return `<td class="picker-col-doc-details col-w-fluid"${detailCell.attrs}>${detailCell.html}</td>`;
                 })()}
                 <td class="picker-col-money picker-money-cell">${this.fmt_money(r.grand_total)}</td>
+                <td class="picker-col-money picker-money-cell">${flt(r.occupied_amount) > 0 ? `<span class="ashan-quota-occupied-link wire-quota-inspect-btn" data-key="${frappe.utils.escape_html(key)}" data-pi="${frappe.utils.escape_html(r.pi_name)}" title="点击查看占用单据">${this.fmt_money(r.occupied_amount)}</span>` : `<span class="ashan-text-muted">${this.fmt_money(0)}</span>`}${r.is_overclaimed ? `<span class="ashan-quota-overclaimed-badge wire-quota-inspect-btn" data-key="${frappe.utils.escape_html(key)}" data-pi="${frappe.utils.escape_html(r.pi_name)}">超额</span>` : ""}</td>
                 <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.net_available_amount)}</strong></td>
                 <td class="picker-col-linked-doc">${this.render_linked_badges(r.linked_pr_names, "purchase-receipt", r.pi_name, r.supplier, null, r.has_stock_items)}</td>
                 <td class="picker-col-linked-doc">${this.render_linked_badges(r.linked_se_names, "stock-entry", r.pi_name, r.supplier, null, r.has_stock_items)}</td>
@@ -725,7 +733,6 @@ class WireTransferPicker {
     build_footer_spec(rows) {
         const list = rows || [];
         if (!list.length) return { key: "__EMPTY__", html: "" };
-        const is_all = this.active_company === "All";
         let total_qty = 0;
         let total_amt = 0;
         let total_tax = 0;
@@ -740,7 +747,7 @@ class WireTransferPicker {
             total_outstanding += flt(r.net_available_amount !== undefined ? r.net_available_amount : (r.outstanding_amount || 0));
         });
 
-        const prefix_cols = is_all ? 3 : 2;
+        const prefix_cols = 3;
         let foot_html = `
             <tr>
                 <td colspan="${prefix_cols}" class="picker-col-sticky-foot">合计 (共 ${list.length} 笔)</td>
@@ -750,6 +757,7 @@ class WireTransferPicker {
             foot_html += `
                 <td colspan="7"></td>
                 <td class="picker-money-cell"><strong>${this.fmt_money(total_grand)}</strong></td>
+                <td></td>
                 <td class="picker-money-cell"><strong>${this.fmt_money(total_outstanding)}</strong></td>
                 <td colspan="6"></td>
             `;
@@ -769,7 +777,7 @@ class WireTransferPicker {
 
         foot_html += `</tr>`;
         return {
-            key: `${this.view_mode}|${is_all ? "ALL" : "SINGLE"}|${list.length}|${total_qty.toFixed(2)}|${total_grand.toFixed(2)}|${total_outstanding.toFixed(2)}`,
+            key: `${this.view_mode}|${list.length}|${total_qty.toFixed(2)}|${total_grand.toFixed(2)}|${total_outstanding.toFixed(2)}`,
             html: foot_html,
         };
     }
@@ -1003,11 +1011,21 @@ update_action_summary() {
 
     open_complete_invoice_modal(pi_name, supplier, current_bill_no, source_doc = null) {
         const self = this;
+        const targetComp = (source_doc && source_doc.company)
+            || (this.active_company && this.active_company !== "All" ? this.active_company : "");
+        const docGrandTotal = source_doc && source_doc.grand_total !== undefined ? flt(source_doc.grand_total, 2) : null;
+        let linked_ti = null;
+        let tiPicker = null;
+        let cleanupTiInput = null;
+
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
             title: __("补录税局正式发票 · {0}", [pi_name]),
             size: "medium",
             static: true,
             onBack: source_doc ? () => self.show_doc_detail_modal(source_doc.doctype, source_doc.name) : undefined,
+            onHide: () => {
+                if (typeof cleanupTiInput === "function") cleanupTiInput();
+            },
             fields: [
                 {
                     fieldtype: "HTML",
@@ -1016,13 +1034,25 @@ update_action_summary() {
             ],
             primary_action_label: __("确认补录发票"),
             primary_action: async function () {
-                const bill_no = d.$wrapper.find("#modal-comp-bill-no").val().trim();
-                const bill_date = d.$wrapper.find("#modal-comp-bill-date").val();
-                const invoice_type = d.$wrapper.find("#modal-comp-inv-type").val();
+                const $wrap = d.fields_dict.inv_html.$wrapper;
+                const bill_no = ($wrap.find("#modal-comp-bill-no").val() || "").trim();
+                const bill_date = $wrap.find("#modal-comp-bill-date").val();
+                const invoice_type = $wrap.find("#modal-comp-inv-type").val();
 
-                if (!bill_no) {
+                if (invoice_type !== "无发票" && !bill_no) {
                     frappe.msgprint(__("请输入有效的正式发票号码！"));
                     return;
+                }
+
+                if (invoice_type !== "无发票" && bill_no && tiPicker) {
+                    const ok = await tiPicker.verifyBeforeSubmit({
+                        billNo: bill_no,
+                        docname: pi_name,
+                        linkedTi: linked_ti,
+                        dialogTotal: docGrandTotal,
+                        dialogSupplier: supplier,
+                    });
+                    if (!ok) return;
                 }
 
                 const $btn = d.get_primary_btn();
@@ -1038,6 +1068,7 @@ update_action_summary() {
                         },
                     });
                     if (r.message && r.message.success) {
+                        if (typeof cleanupTiInput === "function") cleanupTiInput();
                         frappe.show_alert({
                             message: r.message.message || __("正式发票登记成功！"),
                             indicator: "green",
@@ -1058,6 +1089,7 @@ update_action_summary() {
             },
             secondary_action_label: __("取消"),
             secondary_action: function () {
+                if (typeof cleanupTiInput === "function") cleanupTiInput();
                 d.hide();
             },
         });
@@ -1068,36 +1100,132 @@ update_action_summary() {
                     <p class="text-slate-600 text-xs mb-2">当前单据为暂估入库（原暂估号: <code>${frappe.utils.escape_html(current_bill_no || "-")}</code>），录入收到税局发票：</p>
                     <div class="ashan-smart-grid-2">
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">正式发票号码 <span class="req">*</span></label>
-                            <input type="text" class="ashan-smart-control" id="modal-comp-bill-no" placeholder="如 24122000000123456789..." />
+                            <div class="ashan-po-label-row">
+                                <label class="ashan-smart-field-label">正式发票号码 <span class="req">*</span></label>
+                                <span class="ashan-ti-btn-row">
+                                    <span id="comp-ti-upload-status" class="ashan-ti-upload-status"></span>
+                                    <button type="button" class="ashan-btn-quick-create-link" id="btn-comp-pick-ti">筛选/选择</button>
+                                    <button type="button" class="ashan-btn-quick-create-link" id="btn-comp-upload-ti">上传</button>
+                                    <input type="file" id="comp-ti-file-input" class="ashan-ti-hidden" accept=".pdf,.zip" multiple>
+                                </span>
+                            </div>
+                            <div class="ashan-suggest-wrapper">
+                                <input type="text" class="ashan-smart-control" id="modal-comp-bill-no" placeholder="输入发票尾号联想，或点击筛选/上传..." autocomplete="off" />
+                            </div>
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">单据日期</label>
-                            <input type="date" class="ashan-smart-control" id="modal-comp-bill-date" value="${frappe.datetime.nowdate()}" />
+                            <input type="date" class="ashan-smart-control" id="modal-comp-bill-date" value="${window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.nowdate())}" />
                         </div>
                         <div class="ashan-smart-field wire-detail-grid-span2">
                             <label class="ashan-smart-field-label">发票类型</label>
                             <div class="ashan-segmented-control">
                                 <button type="button" class="ashan-segment-btn modal-comp-type-btn active" data-type="专用发票">增值税专用发票</button>
                                 <button type="button" class="ashan-segment-btn modal-comp-type-btn" data-type="普通发票">普通发票</button>
+                                <button type="button" class="ashan-segment-btn modal-comp-type-btn" data-type="无发票">无发票</button>
                             </div>
                             <input type="hidden" id="modal-comp-inv-type" value="专用发票" />
                         </div>
                     </div>
+                    <div id="comp-ti-bar" class="ashan-ti-bar-host ashan-ti-hidden"></div>
                 </div>
             </div>
         `;
 
-        d.fields_dict.inv_html.$wrapper.html(html);
+        const $wrap = d.fields_dict.inv_html.$wrapper;
+        $wrap.html(html);
 
-        d.$wrapper.on("click", ".modal-comp-type-btn", function () {
+        const $billInput = $wrap.find("#modal-comp-bill-no");
+        const $tiBarHost = $wrap.find("#comp-ti-bar");
+
+        const refreshCompTiBar = () => {
+            if (!tiPicker) return;
+            tiPicker.renderComparisonBar($tiBarHost, linked_ti, {
+                dialogTotal: docGrandTotal,
+                dialogSupplier: supplier || "",
+                showRecalc: false,
+                onDetach: () => {
+                    linked_ti = null;
+                    refreshCompTiBar();
+                },
+            });
+        };
+
+        $wrap.on("click", ".modal-comp-type-btn", function () {
             const tp = $(this).attr("data-type");
-            d.$wrapper.find(".modal-comp-type-btn").removeClass("active");
+            $wrap.find(".modal-comp-type-btn").removeClass("active");
             $(this).addClass("active");
-            d.$wrapper.find("#modal-comp-inv-type").val(tp);
+            $wrap.find("#modal-comp-inv-type").val(tp);
+            if (tp === "无发票") {
+                linked_ti = null;
+                refreshCompTiBar();
+                $billInput.val("").prop("disabled", true);
+                $wrap.find("#btn-comp-pick-ti, #btn-comp-upload-ti").prop("disabled", true);
+            } else {
+                $billInput.prop("disabled", false);
+                $wrap.find("#btn-comp-pick-ti, #btn-comp-upload-ti").prop("disabled", false);
+            }
         });
 
         d.show();
+
+        tiPicker = new AshanUI.TaxInvoicePicker({
+            company: targetComp,
+            supplier: supplier || "",
+        });
+        tiPicker.preload();
+
+        const applyTaxDocToComp = (taxDoc) => {
+            if (!taxDoc) return;
+            linked_ti = taxDoc;
+            $billInput.val(taxDoc.invoice_no || "").prop("disabled", false);
+            $wrap.find("#btn-comp-pick-ti, #btn-comp-upload-ti").prop("disabled", false);
+            if (taxDoc.issue_date) {
+                $wrap.find("#modal-comp-bill-date").val(String(taxDoc.issue_date).slice(0, 10));
+            }
+            const mappedType = tiPicker.mapInvoiceType(taxDoc.invoice_type);
+            $wrap.find(".modal-comp-type-btn").removeClass("active");
+            $wrap.find(`.modal-comp-type-btn[data-type="${mappedType}"]`).addClass("active");
+            $wrap.find("#modal-comp-inv-type").val(mappedType);
+            refreshCompTiBar();
+            frappe.show_alert({
+                message: __("已关联税局发票【{0}】（{1}）", [
+                    taxDoc.invoice_no,
+                    AshanUI.formatMoney ? AshanUI.formatMoney(flt(taxDoc.payable_total || 0)) : flt(taxDoc.payable_total || 0).toFixed(2),
+                ]),
+                indicator: "green",
+            }, 4);
+        };
+
+        cleanupTiInput = tiPicker.wireInput($billInput, {
+            isDisabled: () => $wrap.find("#modal-comp-inv-type").val() === "无发票",
+            onManualChange: (val) => {
+                if (linked_ti && val !== String(linked_ti.invoice_no || "").trim()) {
+                    linked_ti = null;
+                    refreshCompTiBar();
+                }
+            },
+            onSelect: applyTaxDocToComp,
+        });
+
+        $wrap.on("click", "#btn-comp-pick-ti", () => {
+            if ($wrap.find("#modal-comp-inv-type").val() === "无发票") return;
+            tiPicker.openPickerModal({ onSelect: applyTaxDocToComp });
+        });
+
+        $wrap.on("click", "#btn-comp-upload-ti", () => {
+            if ($wrap.find("#modal-comp-inv-type").val() === "无发票") return;
+            $wrap.find("#comp-ti-file-input").val("").trigger("click");
+        });
+
+        $wrap.on("change", "#comp-ti-file-input", function () {
+            if (this.files && this.files.length) {
+                tiPicker.handleUpload(this.files, {
+                    $status: $wrap.find("#comp-ti-upload-status"),
+                    onSelect: applyTaxDocToComp,
+                });
+            }
+        });
     }
 
     // =========================================================================
@@ -1106,9 +1234,8 @@ update_action_summary() {
 
     open_create_wire_transfer_modal() {
         const self = this;
-        const contextCompany = window.AshanWorkContext?.getCompany?.();
-        let default_company = (contextCompany && contextCompany !== "All")
-            ? contextCompany
+        const default_company = window.AshanWorkContext?.resolveDefaultCompany
+            ? window.AshanWorkContext.resolveDefaultCompany(this.companies)
             : (this.active_company !== "All" ? this.active_company : (this.companies[0]?.name || ""));
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
@@ -1132,7 +1259,7 @@ update_action_summary() {
             },
         });
 
-        let company_options = this.companies.map((c) => `<option value="${c.name}" ${c.name === default_company ? 'selected' : ''}>${frappe.utils.escape_html(c.company_name || c.name)}</option>`).join("");
+        let company_options = `${default_company ? "" : '<option value="" selected>请选择公司</option>'}` + this.companies.map((c) => `<option value="${c.name}" ${c.name === default_company ? 'selected' : ''}>${frappe.utils.escape_html(c.company_name || c.name)}</option>`).join("");
 
         const form_html = `
             <div class="ashan-smart-modal-body">
@@ -1168,13 +1295,14 @@ update_action_summary() {
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">业务/发票日期</label>
-                            <input type="date" class="ashan-smart-control" id="modal-wire-bill-date" value="${frappe.datetime.nowdate()}" />
+                            <input type="date" class="ashan-smart-control" id="modal-wire-bill-date" value="${window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.nowdate())}" />
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">发票类型</label>
                             <div class="ashan-segmented-control" aria-label="发票类型">
                                 <button type="button" class="ashan-segment-btn wire-invoice-type-btn active" data-invoice-type="专用发票">专用发票</button>
                                 <button type="button" class="ashan-segment-btn wire-invoice-type-btn" data-invoice-type="普通发票">普通发票</button>
+                                <button type="button" class="ashan-segment-btn wire-invoice-type-btn" data-invoice-type="无发票">无发票</button>
                             </div>
                             <input type="hidden" id="modal-wire-inv-type" value="专用发票" />
                         </div>
@@ -1192,6 +1320,12 @@ update_action_summary() {
                         <input type="checkbox" id="modal-wire-auto-reim" checked />
                         <span><strong>整算单据</strong>：自动生成电汇付款整算单</span>
                     </div>
+                    ${(frappe.boot && frappe.boot.ashan_can_manage_bill_folding) ? `
+                    <div class="ashan-smart-toggle-box ashan-smart-toggle-item">
+                        <input type="checkbox" id="modal-wire-collapse-in-bill" />
+                        <span><strong>账单折叠</strong>：在祺富与吉众账单中不展开明细，仅展示整算标题</span>
+                    </div>
+                    ` : ""}
                 </div>
 
                 <!-- Section 2: Items Details Table (The Integrated Sheet & Ledger) -->
@@ -1279,6 +1413,27 @@ update_action_summary() {
             $formWrap.find(".wire-invoice-type-btn").removeClass("active");
             $(this).addClass("active");
             $formWrap.find("#modal-wire-inv-type").val(invoice_type);
+            const $supp = $formWrap.find("#modal-wire-supplier");
+            const $billNo = $formWrap.find("#modal-wire-bill-no");
+            if (invoice_type === "无发票") {
+                if ($supp.val().trim() && $supp.val().trim() !== "无票供应商") {
+                    $supp.data("prev-supplier", $supp.val().trim());
+                }
+                $supp.val("无票供应商").prop("disabled", true).prop("readonly", true);
+                $billNo.val("").prop("disabled", true);
+                $formWrap.find("#modal-wire-items-tbody .wire-item-tax-rate").val("0").prop("readonly", true);
+            } else {
+                const prevSupp = $supp.data("prev-supplier") || "";
+                $supp.val($supp.val().trim() === "无票供应商" ? prevSupp : $supp.val()).prop("disabled", false).prop("readonly", false);
+                if ($formWrap.find("#modal-wire-is-estimate").val() !== "1") {
+                    $billNo.prop("disabled", false);
+                }
+                $formWrap.find("#modal-wire-items-tbody .wire-item-tax-rate").prop("readonly", false);
+            }
+            $formWrap.find("#modal-wire-items-tbody tr").each(function () {
+                self.recalc_wire_modal_row($(this));
+            });
+            self.recalc_wire_modal_totals(d);
         });
 
         // Bind Add Row
@@ -1339,7 +1494,9 @@ update_action_summary() {
     }
 
     add_wire_modal_row(dialog) {
-        const $tbody = (dialog && dialog.$wrapper) ? dialog.$wrapper.find("#modal-wire-items-tbody") : $("#modal-wire-items-tbody");
+        const $wrap = (dialog && dialog.$wrapper) ? dialog.$wrapper : $(document);
+        const $tbody = $wrap.find("#modal-wire-items-tbody");
+        const isNoInv = $wrap.find("#modal-wire-inv-type").val() === "无发票";
         const row_idx = $tbody.find("tr").length + 1;
         const tr_html = `
             <tr>
@@ -1350,7 +1507,7 @@ update_action_summary() {
                 <td class="wire-col-uom"><input type="text" class="wire-table-input wire-item-uom text-center" value="Nos" /></td>
                 <td class="wire-col-qty"><input type="number" class="wire-table-input wire-item-qty text-right font-bold" value="1" min="0.001" step="any" /></td>
                 <td class="wire-col-rate"><input type="number" class="wire-table-input wire-item-rate text-right font-bold" value="0.00" min="0.01" step="any" /></td>
-                <td class="wire-col-tax-rate"><input type="number" class="wire-table-input wire-item-tax-rate text-center" value="13" min="0" max="100" /></td>
+                <td class="wire-col-tax-rate"><input type="number" class="wire-table-input wire-item-tax-rate text-center" value="${isNoInv ? 0 : 13}" min="0" max="100" ${isNoInv ? "readonly" : ""} /></td>
                 <td class="wire-col-amt"><input type="number" class="wire-table-input wire-item-amt text-right font-bold" value="0.00" readonly /></td>
                 <td class="wire-col-tax-amt"><input type="number" class="wire-table-input wire-item-tax-amt text-right" value="0.00" readonly /></td>
                 <td class="wire-col-total"><input type="number" class="wire-table-input wire-item-total text-right font-bold text-primary" value="0.00" readonly /></td>
@@ -1414,18 +1571,20 @@ update_action_summary() {
         const auto_receive = $wrapper.find("#modal-wire-auto-receive").is(":checked") ? 1 : 0;
         const auto_issue = $wrapper.find("#modal-wire-auto-issue").is(":checked") ? 1 : 0;
         const auto_reim = $wrapper.find("#modal-wire-auto-reim").is(":checked") ? 1 : 0;
+        const collapse_in_bill = (frappe.boot && frappe.boot.ashan_can_manage_bill_folding && $wrapper.find("#modal-wire-collapse-in-bill").is(":checked")) ? 1 : 0;
+        const fold_remark = "";
 
         if (!company) {
             frappe.msgprint(__("请选择所属公司！"));
             return;
         }
 
-        if (!supplier) {
+        if (!supplier && invoice_type !== "无发票") {
             frappe.msgprint(__("请输入供应商名称！"));
             return;
         }
 
-        if (!is_estimate && !bill_no) {
+        if (invoice_type !== "无发票" && !is_estimate && !bill_no) {
             frappe.msgprint(__("正式发票号码不能为空！"));
             return;
         }
@@ -1494,12 +1653,15 @@ update_action_summary() {
                     auto_receive_stock: auto_receive,
                     auto_issue_stock: auto_issue,
                     create_reimbursement_request: auto_reim,
+                    collapse_in_bill,
+                    fold_remark,
                     items,
                     submit_doc: submit_doc ? 1 : 0,
                 },
             });
 
             if (r.message && r.message.success) {
+                window.AshanWorkContext?.recordLastOperatedCompany?.(company);
                 frappe.show_alert({
                     message: r.message.message || __("成功生成自办电汇单据！"),
                     indicator: "green",
@@ -1525,11 +1687,43 @@ update_action_summary() {
     // Document Detail Modal & In-Place Contextual Actions
     // =========================================================================
 
-    open_create_payment_modal(pi_name, supplier, default_amt, grand_total = 0, source_doc = null) {
+    async open_create_payment_modal(pi_name, supplier, default_amt, grand_total = 0, source_doc = null) {
         const self = this;
         const outstandingAmt = flt(default_amt) > 0 ? flt(default_amt) : 0;
         const totalOrderAmt = flt(grand_total) > 0 ? flt(grand_total) : (outstandingAmt > 0 ? outstandingAmt : 0);
         const alreadyPaidAmt = Math.max(0, flt(totalOrderAmt - outstandingAmt, 2));
+
+        const rowMeta = (this.table_data || []).find((r) => r.pi_name === pi_name) || null;
+        let targetCompany = source_doc?.company || rowMeta?.company || (this.active_company !== "All" ? this.active_company : "");
+        if (!targetCompany && pi_name) {
+            try {
+                const compRes = await frappe.db.get_value("Purchase Invoice", pi_name, "company");
+                targetCompany = compRes?.message?.company || "";
+            } catch (err) {
+                console.warn("Failed to lookup Purchase Invoice company:", err);
+            }
+        }
+
+        let bankAccounts = [];
+        if (targetCompany) {
+            try {
+                const accRes = await frappe.call({
+                    method: "ashan_cn_procurement.reimbursement.api.get_quick_pay_accounts",
+                    args: { company: targetCompany },
+                });
+                const allAccs = (accRes && accRes.message && accRes.message.accounts) || [];
+                bankAccounts = allAccs.filter((a) => a.account_type === "Bank");
+            } catch (err) {
+                console.warn("Failed to load bank accounts for wire transfer:", err);
+            }
+        }
+
+        const bankOptions = bankAccounts.length
+            ? bankAccounts.map((a) => ({
+                label: `${a.account_name || a.label}（对公电汇）`,
+                value: a.paid_from_account,
+            }))
+            : [{ label: "银行（对公电汇）", value: "" }];
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
             title: __("自办电汇 · 智能分期付款"),
@@ -1549,18 +1743,19 @@ update_action_summary() {
                     reqd: 1,
                 },
                 {
-                    fieldname: "mode_of_payment",
-                    label: __("付款方式"),
+                    fieldname: "paid_from_account",
+                    label: __("付款账单（银行账户）"),
                     fieldtype: "Select",
-                    options: ["电汇", "银行转账", "现金", "支票", "Wire Transfer"],
-                    default: "电汇",
+                    options: bankOptions,
+                    default: bankOptions[0].value,
+                    read_only: bankOptions.length <= 1 ? 1 : 0,
                     reqd: 1,
                 },
                 {
                     fieldname: "posting_date",
                     label: __("付款/出账日期"),
                     fieldtype: "Date",
-                    default: frappe.datetime.get_today(),
+                    default: window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()),
                     reqd: 1,
                 },
                 {
@@ -1599,7 +1794,8 @@ update_action_summary() {
                         args: {
                             pi_name: pi_name,
                             paid_amount: values.paid_amount,
-                            mode_of_payment: values.mode_of_payment,
+                            paid_from_account: values.paid_from_account || bankOptions[0].value || "",
+                            mode_of_payment: "电汇",
                             posting_date: values.posting_date,
                             reference_no: values.reference_no,
                             remarks: values.remarks,
@@ -1727,6 +1923,8 @@ update_action_summary() {
             name,
             navStack: nav_stack,
             formatMoney: (val) => self.fmt_money(val),
+            onAfterMutate: () => self.refresh_all(),
+            onNavigate: (nextDt, nextName, nextStack) => self.show_doc_detail_modal(nextDt, nextName, nextStack),
             primaryActionsHtml: (doc) => {
                 if (doc.doctype !== "Purchase Invoice") return "";
                 const btns = [];
@@ -1747,6 +1945,10 @@ update_action_summary() {
                 return btns.join("");
             },
             onPrint: (doc) => {
+                if (doc.doctype === "Reimbursement Request") {
+                    AshanUI.openReimbursementPrintPreview(doc.name);
+                    return;
+                }
                 window.open(`/printview?doctype=${encodeURIComponent(doc.doctype)}&name=${encodeURIComponent(doc.name)}&trigger_print=1`, "_blank");
             },
             onBindCustomEvents: ($drawer, doc) => {

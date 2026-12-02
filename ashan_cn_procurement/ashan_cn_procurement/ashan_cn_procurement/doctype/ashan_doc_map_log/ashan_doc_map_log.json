@@ -1,0 +1,96 @@
+{
+ "name": "Ashan Doc Map Log",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Ashan CN Procurement",
+ "custom": 0,
+ "autoname": "hash",
+ "field_order": [
+  "doc_key",
+  "target_doctype",
+  "v16_name",
+  "v15_name",
+  "action",
+  "actor",
+  "at",
+  "detail"
+ ],
+ "fields": [
+  {
+   "fieldname": "doc_key",
+   "fieldtype": "Data",
+   "label": "映射键",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 4
+  },
+  {
+   "fieldname": "target_doctype",
+   "fieldtype": "Data",
+   "label": "单据类型",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "v16_name",
+   "fieldtype": "Data",
+   "label": "ERPNext16 单号",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "v15_name",
+   "fieldtype": "Data",
+   "label": "ERPNext15 单号",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "action",
+   "fieldtype": "Select",
+   "label": "动作",
+   "options": "Create\nUpdate\nRebind\nRemove\nRestore",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "actor",
+   "fieldtype": "Link",
+   "label": "操作人",
+   "options": "User"
+  },
+  {
+   "fieldname": "at",
+   "fieldtype": "Datetime",
+   "label": "时间",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "detail",
+   "fieldtype": "Small Text",
+   "label": "明细"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1
+  }
+ ],
+ "sort_field": "at",
+ "sort_order": "DESC",
+ "index_web_pages_for_search": 0
+}

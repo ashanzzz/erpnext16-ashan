@@ -1,5 +1,5 @@
 /* ==========================================================================
-   报销申请列表页定制 (Reimbursement Request List View)
+   整算申请列表页定制 (Reimbursement Request List View)
    ========================================================================== */
 
 frappe.listview_settings['Reimbursement Request'] = {

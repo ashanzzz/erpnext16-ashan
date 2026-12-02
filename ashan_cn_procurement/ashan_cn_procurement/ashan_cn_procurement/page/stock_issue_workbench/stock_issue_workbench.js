@@ -368,19 +368,12 @@ class AshanStockIssueWorkbench {
             }
         });
 
-        // Mousewheel-to-Horizontal Scroll on thead
-        this.$body.on('wheel', '.si-table-head', function (e) {
-            const raw_e = e.originalEvent || e;
-            const delta_y = raw_e.deltaY;
-            const delta_x = raw_e.deltaX;
-            if (Math.abs(delta_y) > Math.abs(delta_x) && delta_y !== 0) {
-                const el = self.$body.find('.si-table-wrapper')[0];
-                if (el && el.scrollWidth > el.clientWidth) {
-                    el.scrollLeft += delta_y;
-                    e.preventDefault();
-                }
-            }
-        });
+        // Mousewheel-to-Horizontal Scroll routed through single AshanUI engine
+        const scrollEl = this.$body.find('.si-table-wrapper')[0];
+        const theadEl = this.$body.find('.si-table-head')[0];
+        if (scrollEl && theadEl && window.AshanUI?.keyedTable?.bindWheelScroll) {
+            AshanUI.keyedTable.bindWheelScroll(scrollEl, theadEl);
+        }
     }
 
     get_date_range() {
@@ -569,6 +562,16 @@ class AshanStockIssueWorkbench {
         });
 
         this.$table_body.html(rows_html);
+        if (window.AshanUI?.keyedTable) {
+            const tableEl = this.$body.find('.si-data-table')[0];
+            const scrollEl = this.$body.find('.si-table-wrapper')[0];
+            if (tableEl) {
+                AshanUI.keyedTable.resetSort(tableEl);
+                AshanUI.keyedTable.syncStickyOffsets(tableEl);
+                if (scrollEl && tableEl.tHead) AshanUI.keyedTable.bindWheelScroll(scrollEl, tableEl.tHead);
+            }
+            if (scrollEl) AshanUI.keyedTable.scheduleViewportHeight(scrollEl, 24, 340);
+        }
 
         const self = this;
         this.$table_body.find('.si-voucher-link, .si-view-detail-btn').on('click', function () {
@@ -701,6 +704,16 @@ class AshanStockIssueWorkbench {
         });
 
         this.$table_body.html(rows_html);
+        if (window.AshanUI?.keyedTable) {
+            const tableEl = this.$body.find('.si-data-table')[0];
+            const scrollEl = this.$body.find('.si-table-wrapper')[0];
+            if (tableEl) {
+                AshanUI.keyedTable.resetSort(tableEl);
+                AshanUI.keyedTable.syncStickyOffsets(tableEl);
+                if (scrollEl && tableEl.tHead) AshanUI.keyedTable.bindWheelScroll(scrollEl, tableEl.tHead);
+            }
+            if (scrollEl) AshanUI.keyedTable.scheduleViewportHeight(scrollEl, 24, 340);
+        }
         this.sync_inventory_select_all_state();
 
         this.$table_head.find('.si-select-all-inventory').off('change').on('change', function () {

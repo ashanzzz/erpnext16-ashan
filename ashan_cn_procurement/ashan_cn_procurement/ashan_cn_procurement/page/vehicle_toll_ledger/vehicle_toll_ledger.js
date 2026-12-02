@@ -703,7 +703,7 @@ class VehicleTollLedger {
         const d = new frappe.ui.Dialog({
             title: `💰 新增公司预支/充值 — ${self.sheetData?.display_name || ''}`,
             fields: [
-                { fieldname: 'deposit_date', fieldtype: 'Date', label: '预支/充值日期', reqd: 1, default: frappe.datetime.get_today() },
+                { fieldname: 'deposit_date', fieldtype: 'Date', label: '预支/充值日期', reqd: 1, default: window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()) },
                 { fieldname: 'amount', fieldtype: 'Currency', label: '预支金额 (元)', reqd: 1 },
                 { fieldname: 'deposit_type', fieldtype: 'Select', label: '预支方式',
                   options: '现金预支\n公户转账\nETC自动充值\n其他', default: '现金预支' },

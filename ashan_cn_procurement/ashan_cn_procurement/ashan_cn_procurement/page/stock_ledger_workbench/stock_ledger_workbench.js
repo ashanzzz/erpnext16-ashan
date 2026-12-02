@@ -511,20 +511,7 @@ class StockLedgerWorkbench {
             }
         });
 
-        // 表头鼠标滚轮转横向漫游
-        const scrollContainer = this.$body.find('.sl-table-scroll-container')[0];
-        if (scrollContainer) {
-            scrollContainer.addEventListener('wheel', function (e) {
-                if (e.target.closest('.sl-thead') && Math.abs(e.deltaY) > 0 && !e.shiftKey) {
-                    if (scrollContainer.scrollWidth > scrollContainer.clientWidth) {
-                        e.preventDefault();
-                        scrollContainer.scrollLeft += e.deltaY;
-                    }
-                }
-            }, { passive: false });
-        }
-
-        // 视口高度自适应
+        // 视口高度自适应 (表头鼠标滚轮转横向漫游由 AshanUI.keyedTable.bindWheelScroll 统一承载)
         $(window).on('resize.stock_ledger', () => {
             this.adjust_table_height();
         });
@@ -879,6 +866,14 @@ class StockLedgerWorkbench {
         `;
 
         $mount.html(tableHtml);
+        const qtyTable = $mount.find('table')[0];
+        const scrollContainer = $mount.closest('.sl-table-scroll-container')[0] || $mount[0];
+        if (qtyTable && window.AshanUI?.keyedTable) {
+            AshanUI.keyedTable.resetSort(qtyTable);
+            AshanUI.keyedTable.syncStickyOffsets(qtyTable);
+            AshanUI.keyedTable.bindWheelScroll(scrollContainer, qtyTable.tHead);
+            AshanUI.keyedTable.scheduleViewportHeight(scrollContainer, 24, 340);
+        }
         this.bind_table_interactions($mount);
     }
 
@@ -1110,6 +1105,14 @@ class StockLedgerWorkbench {
         `;
 
         $mount.html(tableHtml);
+        const qtyTable = $mount.find('table')[0];
+        const scrollContainer = $mount.closest('.sl-table-scroll-container')[0] || $mount[0];
+        if (qtyTable && window.AshanUI?.keyedTable) {
+            AshanUI.keyedTable.resetSort(qtyTable);
+            AshanUI.keyedTable.syncStickyOffsets(qtyTable);
+            AshanUI.keyedTable.bindWheelScroll(scrollContainer, qtyTable.tHead);
+            AshanUI.keyedTable.scheduleViewportHeight(scrollContainer, 24, 340);
+        }
         this.bind_table_interactions($mount);
     }
 
@@ -1595,7 +1598,7 @@ class StockLedgerWorkbench {
                     fieldtype: 'Date',
                     fieldname: 'posting_date',
                     label: '出库记账日期',
-                    default: frappe.datetime.get_today(),
+                    default: window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()),
                     reqd: 1
                 },
                 {
