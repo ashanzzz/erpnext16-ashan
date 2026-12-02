@@ -34,3 +34,82 @@ body:not(.full-width) [data-page-route="Workspaces"] .layout-main {
 [data-fieldname="custom_items_summary"] {
     display: none !important;
 }
+
+/* Purchase Invoice / Receipt tax breakdown card */
+.ashan-tax-card {
+    margin-top: 14px;
+    padding: 16px 20px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.ashan-tax-card-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+}
+
+.ashan-tax-card-metrics {
+    display: flex;
+    gap: 32px;
+    align-items: baseline;
+    flex-wrap: wrap;
+}
+
+.ashan-tax-card-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ashan-tax-metric-label {
+    font-size: 13px;
+    color: #64748b;
+}
+
+.ashan-tax-metric-net {
+    font-size: 16px;
+    font-weight: 700;
+    color: #1e293b;
+}
+
+.ashan-tax-metric-tax {
+    font-size: 16px;
+    font-weight: 700;
+    color: #d97706;
+}
+
+.ashan-tax-metric-grand {
+    font-size: 20px;
+    font-weight: 800;
+    color: #2563eb;
+}
+
+.ashan-tax-chip {
+    background: rgba(0, 0, 0, 0.05);
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    margin-right: 6px;
+    font-weight: 500;
+}
+
+.ashan-tax-dup-warning {
+    color: #dc2626;
+    font-weight: 600;
+}
+
+.ashan-tax-dup-ok {
+    color: #16a34a;
+    font-size: 12px;
+}
+
+.ashan-required-missing {
+    color: #dc2626;
+    font-size: 13px;
+}

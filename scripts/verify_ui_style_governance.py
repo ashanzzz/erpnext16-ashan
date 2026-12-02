@@ -22,21 +22,28 @@ PAGE_ROOT = (
     / "ashan_cn_procurement"
     / "page"
 )
-INLINE_STYLE_PATTERN = re.compile(r"\bstyle\s*=", re.IGNORECASE)
+PUBLIC_JS_ROOT = (
+    PROJECT_ROOT
+    / "ashan_cn_procurement"
+    / "ashan_cn_procurement"
+    / "public"
+    / "js"
+)
+INLINE_STYLE_PATTERN = re.compile(r"""\bstyle\s*=\s*["']""", re.IGNORECASE)
 
 
 def count_inline_styles(path: Path) -> int:
-    """Return the number of inline-style attributes in one JavaScript page."""
+    """Return the number of inline-style attributes in one JavaScript file."""
     return len(INLINE_STYLE_PATTERN.findall(path.read_text(encoding="utf-8")))
 
 
 def main() -> int:
     """Compare source counts with the committed ceiling and print the result."""
     baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))["inline_style_counts"]
-    current = {
-        path.relative_to(PROJECT_ROOT).as_posix(): count_inline_styles(path)
-        for path in sorted(PAGE_ROOT.rglob("*.js"))
-    }
+    current: dict[str, int] = {}
+    for root in (PAGE_ROOT, PUBLIC_JS_ROOT):
+        for path in sorted(root.rglob("*.js")):
+            current[path.relative_to(PROJECT_ROOT).as_posix()] = count_inline_styles(path)
 
     violations: list[str] = []
     for path, count in current.items():

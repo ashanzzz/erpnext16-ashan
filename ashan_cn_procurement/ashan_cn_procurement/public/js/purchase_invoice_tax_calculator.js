@@ -194,9 +194,9 @@ ashan.tax.check_bill_no_duplicate = function(frm) {
                     indicator: "red",
                     message: r.message.message
                 });
-                frm.set_df_property("bill_no", "description", `<span style='color:#dc2626; font-weight:600;'>⚠️ 该发票号已被单据 ${r.message.duplicate_name} 占用！</span>`);
+                frm.set_df_property("bill_no", "description", `<span class="ashan-tax-dup-warning">该发票号已被单据 ${r.message.duplicate_name} 占用！</span>`);
             } else {
-                frm.set_df_property("bill_no", "description", "<span style='color:#16a34a; font-size:12px;'>✓ 发票号可用，无重复</span>");
+                frm.set_df_property("bill_no", "description", "<span class='ashan-tax-dup-ok'>发票号可用，无重复</span>");
             }
         }
     });
@@ -417,29 +417,29 @@ ashan.tax.render_tax_breakdown = function(frm, net, tax, grand, breakdown) {
     $wrapper.find("#ashan-tax-breakdown-card").remove();
 
     let breakdown_chips = Object.keys(breakdown).map(k => {
-        return `<span style="background: rgba(0,0,0,0.05); padding: 3px 8px; border-radius: 4px; font-size: 12px; margin-right: 6px; font-weight: 500;">
+        return `<span class="ashan-tax-chip">
             税率 <b>${k}</b> (未税: ${ashan.tax.format_money(breakdown[k].net)}元, 税额: ${ashan.tax.format_money(breakdown[k].tax)}元)
         </span>`;
     }).join("");
 
     let html = `
-    <div id="ashan-tax-breakdown-card" style="margin-top: 14px; padding: 16px 20px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
-            <div style="display: flex; gap: 32px; align-items: baseline; flex-wrap: wrap;">
+    <div id="ashan-tax-breakdown-card" class="ashan-tax-card">
+        <div class="ashan-tax-card-row">
+            <div class="ashan-tax-card-metrics">
                 <div>
-                    <span style="font-size: 13px; color: #64748b;">未税金额：</span>
-                    <span style="font-size: 16px; font-weight: 700; color: #1e293b;">${ashan.tax.format_money(net)} 元</span>
+                    <span class="ashan-tax-metric-label">未税金额：</span>
+                    <span class="ashan-tax-metric-net">${ashan.tax.format_money(net)} 元</span>
                 </div>
                 <div>
-                    <span style="font-size: 13px; color: #64748b;">税额：</span>
-                    <span style="font-size: 16px; font-weight: 700; color: #d97706;">${ashan.tax.format_money(tax)} 元</span>
+                    <span class="ashan-tax-metric-label">税额：</span>
+                    <span class="ashan-tax-metric-tax">${ashan.tax.format_money(tax)} 元</span>
                 </div>
                 <div>
-                    <span style="font-size: 13px; color: #64748b;">当前单据合计金额：</span>
-                    <span style="font-size: 20px; font-weight: 800; color: #2563eb;">${ashan.tax.format_money(grand)} 元</span>
+                    <span class="ashan-tax-metric-label">当前单据合计金额：</span>
+                    <span class="ashan-tax-metric-grand">${ashan.tax.format_money(grand)} 元</span>
                 </div>
             </div>
-            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
+            <div class="ashan-tax-card-chips">
                 ${breakdown_chips}
             </div>
         </div>
