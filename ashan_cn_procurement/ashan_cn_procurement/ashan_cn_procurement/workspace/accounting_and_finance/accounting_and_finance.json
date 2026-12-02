@@ -43,14 +43,14 @@
    "type": "DocType",
    "link_to": "Reimbursement Request",
    "doc_view": "List",
-   "label": "员工报销申请",
+   "label": "整算申请",
    "doctype": "Workspace Shortcut"
   }
  ],
  "links": [
   {
    "type": "Card Break",
-   "label": "财务与报销单据",
+   "label": "财务与整算单据",
    "hidden": 0,
    "link_type": "DocType",
    "link_to": "",
@@ -61,7 +61,7 @@
   },
   {
    "type": "Link",
-   "label": "员工报销申请单",
+   "label": "整算申请单",
    "hidden": 0,
    "link_type": "DocType",
    "link_to": "Reimbursement Request",

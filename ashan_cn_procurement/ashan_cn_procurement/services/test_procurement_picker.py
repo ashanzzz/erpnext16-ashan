@@ -20,6 +20,7 @@ from ashan_cn_procurement.services.procurement_picker_service import (
     get_pending_purchase_receipt_items,
     get_pending_purchase_receipt_docs,
     make_purchase_invoices_from_pr_items,
+    update_quick_purchase_receipt,
     get_pending_reimbursement_invoice_items,
     get_pending_reimbursement_invoices,
     make_reimbursement_from_invoices,
@@ -128,7 +129,10 @@ class TestProcurementPicker(unittest.TestCase):
 
         self.assertEqual(allocations, {"PII-001": 15.0, "PII-002": 35.0})
         self.assertEqual(sum(allocations.values()), 50.0)
-        self.assertEqual(SETTLEMENT_METHOD_TO_BIZ_MODE["现金支付"], "现金报销")
+        self.assertEqual(SETTLEMENT_METHOD_TO_BIZ_MODE["现金"], "现金")
+        self.assertEqual(SETTLEMENT_METHOD_TO_BIZ_MODE["现金支付"], "现金")
+        self.assertEqual(SETTLEMENT_METHOD_TO_BIZ_MODE["报销"], "报销")
+        self.assertEqual(SETTLEMENT_METHOD_TO_BIZ_MODE["电汇"], "电汇申请")
         self.assertEqual(SETTLEMENT_METHOD_TO_BIZ_MODE["电汇支付"], "电汇申请")
 
     def test_04_quick_create_and_full_lifecycle(self):
@@ -244,6 +248,169 @@ class TestProcurementPicker(unittest.TestCase):
             bank_info = get_supplier_bank_details(supplier, self.company)
             self.assertTrue(isinstance(bank_info, dict))
 
+        finally:
+            frappe.db.rollback()
+
+    def test_04_no_invoice_supplier_pr_pi_and_reimbursement_flows(self):
+        """Verify 无票供应商 lock, 1:1 PR->PI same-date auto-generation, and reimbursement no-invoice PI."""
+        from ashan_cn_procurement.overrides.purchase_invoice_tax import (
+            NO_INVOICE_SUPPLIER,
+            ensure_no_invoice_supplier,
+        )
+        from ashan_cn_procurement.services.reimbursement_picker_service import (
+            create_manual_multi_invoice_reimbursement,
+        )
+
+        no_inv_sup = ensure_no_invoice_supplier()
+        self.assertEqual(no_inv_sup, NO_INVOICE_SUPPLIER)
+
+        item_code = frappe.db.get_value("Item", {"is_stock_item": 1, "disabled": 0}, "name")
+        warehouse = frappe.db.get_value("Warehouse", {"company": self.company, "is_group": 0}, "name")
+        other_suppliers = frappe.get_all(
+            "Supplier",
+            filters={"disabled": 0, "name": ["!=", NO_INVOICE_SUPPLIER]},
+            pluck="name",
+            limit=2,
+        )
+        self.assertTrue(item_code and warehouse and len(other_suppliers) >= 1)
+        sup_a = other_suppliers[0]
+        sup_b = other_suppliers[1] if len(other_suppliers) > 1 else sup_a
+
+        try:
+            # 1) PO -> PR with no_invoice_supplier=1: PR keeps sup_a, auto-creates 1:1 无票供应商 PI on PR date
+            po1 = frappe.get_doc({
+                "doctype": "Purchase Order",
+                "company": self.company,
+                "supplier": sup_a,
+                "transaction_date": "2026-11-10",
+                "schedule_date": "2026-11-10",
+                "items": [{
+                    "item_code": item_code,
+                    "qty": 4,
+                    "rate": 50,
+                    "schedule_date": "2026-11-10",
+                    "warehouse": warehouse,
+                }],
+            })
+            po1.insert()
+            po1.submit()
+
+            pr_res = make_purchase_receipts_from_po_items(
+                self.company,
+                selected_items=[{"poi_name": po1.items[0].name, "this_qty": 4, "rate": 50}],
+                warehouse_override=warehouse,
+                posting_date="2026-11-12",
+                no_invoice_supplier=1,
+            )
+            self.assertTrue(pr_res["success"])
+            pr1_name = pr_res["receipts"][0]["name"]
+            self.assertEqual(len(pr_res["generated_invoices"]), 1)
+            pi1 = frappe.get_doc("Purchase Invoice", pr_res["generated_invoices"][0])
+            pr1 = frappe.get_doc("Purchase Receipt", pr1_name)
+
+            self.assertEqual(pr1.supplier, sup_a)
+            self.assertEqual(int(pr1.custom_no_invoice_supplier), 1)
+            self.assertEqual(flt(pr1.per_billed, 2), 100.0)
+            self.assertEqual(pi1.docstatus, 1)
+            self.assertEqual(pi1.supplier, NO_INVOICE_SUPPLIER)
+            self.assertEqual(pi1.custom_invoice_type, "无发票")
+            self.assertEqual(pi1.bill_no or "", "")
+            self.assertEqual(str(pi1.posting_date), "2026-11-12")
+            self.assertEqual(str(pi1.bill_date), "2026-11-12")
+            self.assertEqual(flt(pi1.total_taxes_and_charges, 2), 0.0)
+            self.assertEqual(flt(pi1.grand_total, 2), 200.0)
+
+            # 2) Retroactive check on already-submitted PR via update_quick_purchase_receipt
+            pr2 = frappe.get_doc({
+                "doctype": "Purchase Receipt",
+                "company": self.company,
+                "supplier": sup_b,
+                "set_posting_time": 1,
+                "posting_date": "2026-11-14",
+                "items": [{
+                    "item_code": item_code,
+                    "qty": 3,
+                    "rate": 80,
+                    "warehouse": warehouse,
+                }],
+            })
+            pr2.insert()
+            pr2.submit()
+            upd = update_quick_purchase_receipt(name=pr2.name, no_invoice_supplier=1)
+            self.assertTrue(upd["success"])
+            self.assertEqual(len(upd["generated_invoices"]), 1)
+            pi2 = frappe.get_doc("Purchase Invoice", upd["generated_invoices"][0])
+            self.assertEqual(pi2.supplier, NO_INVOICE_SUPPLIER)
+            self.assertEqual(pi2.custom_invoice_type, "无发票")
+            self.assertEqual(str(pi2.posting_date), "2026-11-14")
+            self.assertEqual(flt(pi2.grand_total, 2), 240.0)
+            # Idempotent re-save does not duplicate PI
+            upd_again = update_quick_purchase_receipt(name=pr2.name, no_invoice_supplier=1)
+            self.assertEqual(len(upd_again["generated_invoices"]), 1)
+
+            # 3) Batch pr_to_pi with invoice_type=无发票 enforces 1:1 split per PR (never merges)
+            pr3 = frappe.get_doc({
+                "doctype": "Purchase Receipt",
+                "company": self.company,
+                "supplier": sup_a,
+                "set_posting_time": 1,
+                "posting_date": "2026-11-15",
+                "items": [{"item_code": item_code, "qty": 2, "rate": 30, "warehouse": warehouse}],
+            })
+            pr3.insert()
+            pr3.submit()
+            pr4 = frappe.get_doc({
+                "doctype": "Purchase Receipt",
+                "company": self.company,
+                "supplier": sup_b,
+                "set_posting_time": 1,
+                "posting_date": "2026-11-16",
+                "items": [{"item_code": item_code, "qty": 2, "rate": 40, "warehouse": warehouse}],
+            })
+            pr4.insert()
+            pr4.submit()
+            batch_pi = make_purchase_invoices_from_pr_items(
+                self.company,
+                selected_items=[{"pr_name": pr3.name}, {"pr_name": pr4.name}],
+                invoice_type="无发票",
+                no_invoice_supplier=1,
+            )
+            self.assertEqual(batch_pi["created_count"], 2)
+            dates_by_pi = {row["pr_name"]: row["posting_date"] for row in batch_pi["invoices"]}
+            self.assertEqual(dates_by_pi[pr3.name], "2026-11-15")
+            self.assertEqual(dates_by_pi[pr4.name], "2026-11-16")
+
+            # 4) Reimbursement in no_invoice mode forces 无票供应商 + 无发票 PI + 0% tax
+            rr_res = create_manual_multi_invoice_reimbursement(
+                company=self.company,
+                posting_date="2026-11-18",
+                title="无票报销锁定测试",
+                expense_mode="现金",
+                auto_receive_stock=1,
+                auto_issue_stock=0,
+                is_draft=0,
+                invoices=[{
+                    "invoice_type": "无发票",
+                    "supplier": sup_a,
+                    "invoice_no": "SHOULD-BE-CLEARED",
+                    "invoice_date": "2026-11-17",
+                    "items": [{
+                        "item_name": item_code,
+                        "qty": 1,
+                        "rate": 100,
+                        "tax_rate": 13,
+                        "remarks": "无票采购测试",
+                    }],
+                }],
+            )
+            self.assertTrue(rr_res["success"])
+            reim_pi = frappe.get_doc("Purchase Invoice", rr_res["created_pi_names"][0])
+            self.assertEqual(reim_pi.supplier, NO_INVOICE_SUPPLIER)
+            self.assertEqual(reim_pi.custom_invoice_type, "无发票")
+            self.assertEqual(reim_pi.bill_no or "", "")
+            self.assertEqual(str(reim_pi.posting_date), "2026-11-17")
+            self.assertEqual(flt(reim_pi.total_taxes_and_charges, 2), 0.0)
+            self.assertEqual(flt(reim_pi.grand_total, 2), 100.0)
         finally:
             frappe.db.rollback()
 

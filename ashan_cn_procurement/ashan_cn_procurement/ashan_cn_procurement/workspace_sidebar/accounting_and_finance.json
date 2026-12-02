@@ -104,7 +104,7 @@
       "doctype": "Workspace Sidebar Item"
     },
     {
-      "label": "报销申请",
+      "label": "整算申请",
       "link_type": "Page",
       "type": "Link",
       "link_to": "reimbursement-picker",
@@ -368,7 +368,7 @@
       "doctype": "Workspace Sidebar Item"
     },
     {
-      "label": "报销单据",
+      "label": "整算单据",
       "link_type": "DocType",
       "type": "Link",
       "link_to": "Reimbursement Request",
@@ -384,42 +384,6 @@
       "link_type": "DocType",
       "type": "Link",
       "link_to": "Payment Entry",
-      "child": 1,
-      "collapsible": 0,
-      "indent": 0,
-      "keep_closed": 0,
-      "show_arrow": 0,
-      "doctype": "Workspace Sidebar Item"
-    },
-    {
-      "label": "税局发票档案",
-      "link_type": "DocType",
-      "type": "Link",
-      "link_to": "Tax Invoice",
-      "child": 1,
-      "collapsible": 0,
-      "indent": 0,
-      "keep_closed": 0,
-      "show_arrow": 0,
-      "doctype": "Workspace Sidebar Item"
-    },
-    {
-      "label": "发票导入批次",
-      "link_type": "DocType",
-      "type": "Link",
-      "link_to": "Tax Invoice Import Batch",
-      "child": 1,
-      "collapsible": 0,
-      "indent": 0,
-      "keep_closed": 0,
-      "show_arrow": 0,
-      "doctype": "Workspace Sidebar Item"
-    },
-    {
-      "label": "发票匹配设置",
-      "link_type": "DocType",
-      "type": "Link",
-      "link_to": "Tax Invoice Settings",
       "child": 1,
       "collapsible": 0,
       "indent": 0,

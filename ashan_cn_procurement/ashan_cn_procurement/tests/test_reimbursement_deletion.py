@@ -7,6 +7,8 @@ from ashan_cn_procurement.services.reimbursement_picker_service import (
     create_manual_multi_invoice_reimbursement,
     delete_reimbursement_bundle,
     batch_delete_reimbursements,
+    quick_create_reimbursement_item,
+    quick_create_reimbursement_supplier,
 )
 
 
@@ -15,6 +17,13 @@ def run_all_tests():
     print("=== Running Reimbursement Deletion Suite ===")
     company = frappe.get_all("Company", fields=["name"], order_by="name asc")[0].name
     print(f"Target company: {company}")
+
+    for s_name in ("测试供应商Del1", "测试供应商Del3", "测试供应商Del4"):
+        quick_create_reimbursement_supplier(s_name)
+
+    for it_name in ("测试物料A", "测试物料B", "测试物料C", "测试物料D", "测试物料E"):
+        if not frappe.db.exists("Item", it_name):
+            quick_create_reimbursement_item(item_code=it_name, item_name=it_name)
 
     # Test 1: Draft Creation and Single Deletion
     print("Test 1: Create and delete single draft...")
@@ -105,6 +114,7 @@ def run_all_tests():
         company=company,
         posting_date="2026-09-09",
         title="测试已提交报销-作废删除",
+        expense_mode="现金",
         auto_receive_stock=0,
         is_draft=0,
         invoices=json.dumps([{
@@ -137,6 +147,7 @@ def run_all_tests():
         company=company,
         posting_date="2026-09-09",
         title="测试已付款单据防误删",
+        expense_mode="现金",
         auto_receive_stock=0,
         is_draft=0,
         invoices=json.dumps([{
@@ -177,5 +188,41 @@ def run_all_tests():
     assert del4.get("success") is True
     print("  -> Test 4 Passed!")
 
-    print("=== All 4 Reimbursement Deletion Tests Passed Successfully! ===")
+    # Test 5: Non-catalog Item Validation (Draft & Submit)
+    print("Test 5: Block non-catalog arbitrary item (both draft and submit)...")
+    for draft_flag in (1, 0):
+        non_catalog_blocked = False
+        try:
+            create_manual_multi_invoice_reimbursement(
+                company=company,
+                posting_date="2026-09-09",
+                title="非物料库拦截测试",
+                expense_mode="现金",
+                auto_receive_stock=0,
+                is_draft=draft_flag,
+                invoices=json.dumps([{
+                    "invoice_type": "普通发票",
+                    "supplier": "测试供应商Del1",
+                    "invoice_no": f"TEST-NONCAT-00{draft_flag}",
+                    "items": [{
+                        "item_code": "123",
+                        "item_name": "123",
+                        "qty": 1,
+                        "rate": 100,
+                        "amount": 100,
+                        "tax_rate": 1,
+                        "tax_amount": 1,
+                        "line_total": 101,
+                        "remarks": "非物料库测试"
+                    }]
+                }])
+            )
+        except Exception as ex:
+            non_catalog_blocked = True
+            print(f"  -> Draft={draft_flag} blocked as expected: {ex}")
+        assert non_catalog_blocked, f"Non-catalog item '123' MUST be blocked when is_draft={draft_flag}!"
+        assert not frappe.db.exists("Item", "123"), "Non-catalog item '123' must NOT be auto-created!"
+    print("  -> Test 5 Passed!")
+
+    print("=== All 5 Reimbursement Tests Passed Successfully! ===")
     return "All tests passed"

@@ -97,6 +97,54 @@
         },
 
         /**
+         * 1.1b 统一所属公司简称与徽标样式渲染
+         * @param {string} company 公司全称
+         * @returns {{shortName: string, fullName: string, cls: string, html: string}}
+         */
+        formatCompanyShort: function (company) {
+            const full = String(company || "").trim();
+            const shortName = full.includes("祺富")
+                ? "祺富"
+                : (full.includes("吉众") ? "吉众" : (full || "-"));
+            const cls = full.includes("祺富")
+                ? "picker-company-badge-qifu"
+                : (full.includes("吉众") ? "picker-company-badge-jizhong" : "");
+            const esc = window.frappe?.utils?.escape_html
+                ? frappe.utils.escape_html
+                : (v) => String(v || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+            return {
+                shortName,
+                fullName: full || "-",
+                cls,
+                html: `<span class="picker-company-badge ${cls}" title="${esc(full || "-")}">${esc(shortName)}</span>`,
+            };
+        },
+
+        /**
+         * 1.1.2 统一业务工作日期获取 (响应全局菜单左下角工作环境日期配置)
+         * @param {string|null} fallback 可选回退日期
+         * @returns {string} 标准 YYYY-MM-DD 格式日期
+         */
+        getWorkDate: function (fallback = null) {
+            if (fallback && String(fallback).trim()) {
+                const s = String(fallback).trim();
+                if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+                return s.split(" ")[0];
+            }
+            if (window.AshanWorkContext && typeof window.AshanWorkContext.getWorkDate === "function") {
+                const ctxDate = window.AshanWorkContext.getWorkDate();
+                if (ctxDate) {
+                    const s = String(ctxDate).trim();
+                    if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+                    return s.split(" ")[0];
+                }
+            }
+            if (window.frappe?.datetime?.get_today) return frappe.datetime.get_today();
+            if (window.frappe?.datetime?.nowdate) return frappe.datetime.nowdate();
+            return new Date().toISOString().slice(0, 10);
+        },
+
+        /**
          * 1.2 动态视口高度自适应工具 (Dynamic Viewport Height Engine)
          * 供各工作台和全系统卡片通用调用，消除外层纵向滚动条
          * @param {string|HTMLElement|jQuery} scrollContainerSelector 滚动容器选择器
@@ -275,6 +323,31 @@
                     .ashan-popover-footer-btn:hover { background: #f1f5f9 !important; color: #0f172a !important; }
                     .ashan-popover-footer-btn.btn-popover-today { color: #2563eb !important; font-weight: 700 !important; }
                     .ashan-popover-footer-btn.btn-popover-today:hover { background: #eff6ff !important; color: #1d4ed8 !important; }
+                    .ashan-period-display-btn.is-range-mode { background: #eff6ff; border-color: #93c5fd; color: #1e40af; }
+                    .ashan-period-popover.has-range-mode { width: 298px !important; }
+                    .ashan-period-range-presets {
+                        display: flex !important; flex-wrap: wrap !important; gap: 4px !important;
+                        padding-bottom: 8px !important; margin-bottom: 8px !important; border-bottom: 1px solid #f1f5f9 !important;
+                    }
+                    .ashan-period-range-preset-btn {
+                        padding: 3px 8px !important; background: #f8fafc !important; border: 1px solid #e2e8f0 !important;
+                        border-radius: 5px !important; font-size: 11px !important; font-weight: 600 !important;
+                        color: #475569 !important; cursor: pointer !important;
+                    }
+                    .ashan-period-range-preset-btn:hover { background: #eff6ff !important; border-color: #bfdbfe !important; color: #1d4ed8 !important; }
+                    .ashan-period-range-preset-btn.is-active { background: #2563eb !important; border-color: #2563eb !important; color: #ffffff !important; }
+                    .ashan-period-range-hint {
+                        margin-bottom: 7px !important; padding: 4px 8px !important; border-radius: 5px !important;
+                        background: #f8fafc !important; border: 1px solid #e2e8f0 !important; font-size: 11px !important;
+                        color: #475569 !important; text-align: center !important;
+                    }
+                    .ashan-popover-month-btn.in-range { background: #eff6ff !important; border-color: #bfdbfe !important; color: #1d4ed8 !important; }
+                    .ashan-popover-month-btn.range-start, .ashan-popover-month-btn.range-end {
+                        background: #2563eb !important; border-color: #2563eb !important; color: #ffffff !important;
+                    }
+                    .ashan-popover-month-btn.in-range-preview:not(.range-start):not(.range-end) {
+                        background: #dbeafe !important; border-color: #93c5fd !important; color: #1e40af !important;
+                    }
                 `;
                 document.head.appendChild(styleEl);
             }
@@ -284,38 +357,83 @@
             const now = new Date();
             const curSysYear = now.getFullYear();
             const curSysMonth = now.getMonth() + 1;
+            const allowRange = Boolean(options.allowRange);
 
-            let year = parseInt(options.currentYear || curSysYear, 10);
-            let month = parseInt(options.currentMonth || curSysMonth, 10);
-
-            if (options.period && typeof options.period === "string" && options.period.includes("-")) {
-                const parts = options.period.split("-");
-                if (parts[0]) year = parseInt(parts[0], 10);
-                if (parts[1]) month = parseInt(parts[1], 10);
+            function parseYM(str, fallbackY, fallbackM) {
+                const raw = String(str || "").trim();
+                if (raw.includes("-")) {
+                    const parts = raw.split("-");
+                    const py = parseInt(parts[0], 10);
+                    const pm = parseInt(parts[1], 10);
+                    if (py && pm >= 1 && pm <= 12) return { y: py, m: pm };
+                }
+                return { y: fallbackY, m: fallbackM };
             }
+
+            function fmtYM(y, m) {
+                return `${y}-${String(m).padStart(2, "0")}`;
+            }
+
+            function toMonthIndex(y, m) {
+                return y * 12 + (m - 1);
+            }
+
+            function fromMonthIndex(idx) {
+                return { y: Math.floor(idx / 12), m: (idx % 12) + 1 };
+            }
+
+            let initStart = parseYM(options.startPeriod || options.period, parseInt(options.currentYear || curSysYear, 10), parseInt(options.currentMonth || curSysMonth, 10));
+            let initEnd = parseYM(options.endPeriod || options.period, initStart.y, initStart.m);
+            if (options.period && typeof options.period === "string" && options.period.includes("~")) {
+                const segs = options.period.split("~");
+                initStart = parseYM(segs[0], curSysYear, curSysMonth);
+                initEnd = parseYM(segs[1] || segs[0], initStart.y, initStart.m);
+            }
+            if (toMonthIndex(initEnd.y, initEnd.m) < toMonthIndex(initStart.y, initStart.m)) {
+                const tmp = initStart;
+                initStart = initEnd;
+                initEnd = tmp;
+            }
+
+            let year = initStart.y;
+            let month = initStart.m;
+            let endYear = allowRange ? initEnd.y : year;
+            let endMonth = allowRange ? initEnd.m : month;
 
             const minYear = options.minYear || 2024;
             const maxYear = options.maxYear || 2030;
-            let tempYear = year;
+            let tempYear = endYear;
             let statusMap = options.statusMap || {};
+            let rangePreset = (endYear !== year || endMonth !== month) ? "custom" : "single";
+            let customPickStart = null; // { y, m } during 2-click 首尾月 selection
+            let customHoverYM = null;
 
             const popoverAlignClass = options.align === "left" ? "" : "popover-align-right";
+            const rangeHeaderHtml = allowRange ? `
+                <div class="ashan-period-range-presets">
+                    <button type="button" class="ashan-period-range-preset-btn" data-preset="3m">近3个月</button>
+                    <button type="button" class="ashan-period-range-preset-btn" data-preset="6m">近6个月</button>
+                    <button type="button" class="ashan-period-range-preset-btn" data-preset="year">本年</button>
+                </div>
+                <div class="ashan-period-range-hint"></div>
+            ` : "";
 
             const $picker = $(`
-                <div class="ashan-period-navigator" data-year="${year}" data-month="${month}">
+                <div class="ashan-period-navigator" data-year="${year}" data-month="${month}" data-end-year="${endYear}" data-end-month="${endMonth}">
                     <button type="button" class="ashan-nav-btn btn-prev" title="上一月 (Alt+←)">
                         <svg class="ashan-nav-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                             <polyline points="10 12 6 8 10 4"></polyline>
                         </svg>
                     </button>
                     <div class="ashan-period-display-wrap">
-                        <button type="button" class="ashan-period-display-btn" title="点击展开年月快速选择浮层">
+                        <button type="button" class="ashan-period-display-btn" title="${allowRange ? "点击选择单月或跨月统计区间" : "点击展开年月快速选择浮层"}">
                             <span class="ashan-period-text">${year}年 ${String(month).padStart(2, "0")}月</span>
                             <svg class="ashan-chevron-down" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                                 <polyline points="4 6 8 10 12 6"></polyline>
                             </svg>
                         </button>
-                        <div class="ashan-period-popover ${popoverAlignClass}">
+                        <div class="ashan-period-popover ${popoverAlignClass} ${allowRange ? "has-range-mode" : ""}">
+                            ${rangeHeaderHtml}
                             <div class="ashan-period-popover-header">
                                 <button type="button" class="ashan-popover-year-btn btn-popover-prev-year" title="上一年">
                                     <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="10 12 6 8 10 4"></polyline></svg>
@@ -348,11 +466,33 @@
             const $popoverYearVal = $picker.find(".popover-year-val");
             const $popoverGrid = $picker.find(".ashan-period-popover-grid");
             const $todayBtn = $picker.find(".btn-today");
+            const $rangeHint = $picker.find(".ashan-period-range-hint");
+
+            function isMultiMonth() {
+                return allowRange && (year !== endYear || month !== endMonth);
+            }
+
+            function formatDisplayText() {
+                if (!isMultiMonth()) {
+                    return `${year}年 ${String(month).padStart(2, "0")}月`;
+                }
+                const sm = String(month).padStart(2, "0");
+                const em = String(endMonth).padStart(2, "0");
+                if (year === endYear) {
+                    return `${year}年${sm}月 ~ ${em}月`;
+                }
+                return `${year}年${sm}月 ~ ${endYear}年${em}月`;
+            }
 
             function updateDisplay() {
-                $picker.attr("data-year", year).attr("data-month", month);
-                $periodText.text(`${year}年 ${String(month).padStart(2, "0")}月`);
-                if (year === curSysYear && month === curSysMonth) {
+                $picker
+                    .attr("data-year", year)
+                    .attr("data-month", month)
+                    .attr("data-end-year", endYear)
+                    .attr("data-end-month", endMonth);
+                $periodText.text(formatDisplayText());
+                $displayBtn.toggleClass("is-range-mode", isMultiMonth());
+                if (!isMultiMonth() && year === curSysYear && month === curSysMonth) {
                     $todayBtn.addClass("active-current");
                 } else {
                     $todayBtn.removeClass("active-current");
@@ -360,14 +500,48 @@
             }
             updateDisplay();
 
+            function syncPresetButtons() {
+                if (!allowRange) return;
+                $picker.find(".ashan-period-range-preset-btn").removeClass("is-active");
+                if (rangePreset && ["3m", "6m", "year"].includes(rangePreset)) {
+                    $picker.find(`.ashan-period-range-preset-btn[data-preset="${rangePreset}"]`).addClass("is-active");
+                }
+                const txt = customPickStart
+                    ? `已选首月 ${fmtYM(customPickStart.y, customPickStart.m)}，请点尾月（再点 ${String(customPickStart.m).padStart(2, "0")}月 = 单月）`
+                    : "点击任意月设为首月（连点同月 = 单月，点另月 = 区间）";
+                $rangeHint.text(txt).removeClass("ashan-hidden");
+            }
+
             function renderPopoverGrid() {
                 $popoverYearVal.text(tempYear);
                 $popoverGrid.empty();
+                syncPresetButtons();
+
+                const sIdx = toMonthIndex(year, month);
+                const eIdx = toMonthIndex(endYear, endMonth);
+                const draftStartIdx = customPickStart ? toMonthIndex(customPickStart.y, customPickStart.m) : null;
+                const hoverIdx = customHoverYM ? toMonthIndex(customHoverYM.y, customHoverYM.m) : null;
 
                 for (let m = 1; m <= 12; m++) {
-                    const isSelected = (tempYear === year && m === month);
+                    const curIdx = toMonthIndex(tempYear, m);
                     const isCurSys = (tempYear === curSysYear && m === curSysMonth);
-                    const periodKey = `${tempYear}-${String(m).padStart(2, "0")}`;
+                    const periodKey = fmtYM(tempYear, m);
+
+                    let cls = "";
+                    if (allowRange && draftStartIdx != null) {
+                        if (curIdx === draftStartIdx) cls += " range-start active";
+                        if (hoverIdx != null) {
+                            const lo = Math.min(draftStartIdx, hoverIdx);
+                            const hi = Math.max(draftStartIdx, hoverIdx);
+                            if (curIdx >= lo && curIdx <= hi) cls += " in-range-preview";
+                        }
+                    } else if (isMultiMonth()) {
+                        if (curIdx === sIdx) cls += " range-start active";
+                        else if (curIdx === eIdx) cls += " range-end active";
+                        else if (curIdx > sIdx && curIdx < eIdx) cls += " in-range";
+                    } else if (tempYear === year && m === month) {
+                        cls += " active";
+                    }
 
                     let dotHtml = "";
                     const statusInfo = statusMap[periodKey];
@@ -378,7 +552,7 @@
                     }
 
                     const $monthBtn = $(`
-                        <button type="button" class="ashan-popover-month-btn ${isSelected ? "active" : ""} ${isCurSys ? "current-sys-month" : ""}" data-month="${m}">
+                        <button type="button" class="ashan-popover-month-btn ${cls} ${isCurSys ? "current-sys-month" : ""}" data-month="${m}">
                             <span class="month-num">${String(m).padStart(2, "0")}月</span>
                             ${dotHtml}
                         </button>
@@ -388,39 +562,65 @@
             }
 
             function openPopover() {
-                tempYear = year;
+                tempYear = endYear || year;
+                customPickStart = null;
+                customHoverYM = null;
+                if (allowRange && !isMultiMonth() && rangePreset !== "custom") {
+                    rangePreset = "single";
+                }
                 renderPopoverGrid();
-                $popover.fadeIn(120);
+                $popover.show();
                 $displayBtn.addClass("open");
             }
 
             function closePopover() {
-                $popover.fadeOut(90);
+                customPickStart = null;
+                customHoverYM = null;
+                $popover.hide();
                 $displayBtn.removeClass("open");
             }
 
             function emitChange() {
                 if (typeof options.onChange === "function") {
-                    options.onChange(year, month, `${year}-${String(month).padStart(2, "0")}`);
+                    const startStr = fmtYM(year, month);
+                    const endStr = fmtYM(endYear, endMonth);
+                    const isRange = isMultiMonth();
+                    options.onChange(year, month, startStr, {
+                        startMonth: startStr,
+                        endMonth: endStr,
+                        isRange: isRange,
+                        rangeString: isRange ? `${startStr}~${endStr}` : startStr,
+                    });
                 }
             }
 
-            function requestChange(targetYear, targetMonth) {
-                targetYear = parseInt(targetYear, 10);
-                targetMonth = parseInt(targetMonth, 10);
-                if (targetYear === year && targetMonth === month) {
+            function requestRangeChange(targetStartY, targetStartM, targetEndY, targetEndM) {
+                let sY = parseInt(targetStartY, 10);
+                let sM = parseInt(targetStartM, 10);
+                let eY = parseInt(targetEndY != null ? targetEndY : targetStartY, 10);
+                let eM = parseInt(targetEndM != null ? targetEndM : targetStartM, 10);
+                if (toMonthIndex(eY, eM) < toMonthIndex(sY, sM)) {
+                    [sY, eY] = [eY, sY];
+                    [sM, eM] = [eM, sM];
+                }
+                if (sY === year && sM === month && eY === endYear && eM === endMonth) {
                     return;
                 }
 
                 function proceed() {
-                    year = targetYear;
-                    month = targetMonth;
+                    year = sY;
+                    month = sM;
+                    endYear = allowRange ? eY : sY;
+                    endMonth = allowRange ? eM : sM;
+                    if (!isMultiMonth() && rangePreset !== "custom") {
+                        rangePreset = "single";
+                    }
                     updateDisplay();
                     emitChange();
                 }
 
                 if (typeof options.beforeChange === "function") {
-                    const res = options.beforeChange(targetYear, targetMonth);
+                    const res = options.beforeChange(sY, sM, eY, eM);
                     if (res && typeof res.then === "function") {
                         res.then((allow) => {
                             if (allow !== false) proceed();
@@ -433,9 +633,19 @@
                 }
             }
 
-            // 上一月
+            function requestChange(targetYear, targetMonth) {
+                requestRangeChange(targetYear, targetMonth, targetYear, targetMonth);
+            }
+
+            // 上一月 / 窗口左移1个月
             $picker.find(".btn-prev").on("click", function (e) {
                 e.stopPropagation();
+                if (isMultiMonth()) {
+                    const sPrev = fromMonthIndex(toMonthIndex(year, month) - 1);
+                    const ePrev = fromMonthIndex(toMonthIndex(endYear, endMonth) - 1);
+                    requestRangeChange(sPrev.y, sPrev.m, ePrev.y, ePrev.m);
+                    return;
+                }
                 let nextY = year;
                 let nextM = month - 1;
                 if (nextM < 1) {
@@ -445,9 +655,15 @@
                 requestChange(nextY, nextM);
             });
 
-            // 下一月
+            // 下一月 / 窗口右移1个月
             $picker.find(".btn-next").on("click", function (e) {
                 e.stopPropagation();
+                if (isMultiMonth()) {
+                    const sNext = fromMonthIndex(toMonthIndex(year, month) + 1);
+                    const eNext = fromMonthIndex(toMonthIndex(endYear, endMonth) + 1);
+                    requestRangeChange(sNext.y, sNext.m, eNext.y, eNext.m);
+                    return;
+                }
                 let nextY = year;
                 let nextM = month + 1;
                 if (nextM > 12) {
@@ -460,6 +676,7 @@
             // 回到本月
             $todayBtn.on("click", function (e) {
                 e.stopPropagation();
+                rangePreset = "single";
                 requestChange(curSysYear, curSysMonth);
             });
 
@@ -478,30 +695,88 @@
                 e.stopPropagation();
             });
 
+            // 范围预设栏点击 (Opt-in allowRange: 近3个月 / 近6个月 / 本年)
+            if (allowRange) {
+                $popover.find(".ashan-period-range-preset-btn").on("click", function (e) {
+                    e.stopPropagation();
+                    const preset = String($(this).data("preset") || "3m");
+                    rangePreset = preset;
+                    customPickStart = null;
+                    customHoverYM = null;
+                    const anchorIdx = toMonthIndex(endYear, endMonth);
+                    if (preset === "3m") {
+                        const s = fromMonthIndex(anchorIdx - 2);
+                        closePopover();
+                        requestRangeChange(s.y, s.m, endYear, endMonth);
+                    } else if (preset === "6m") {
+                        const s = fromMonthIndex(anchorIdx - 5);
+                        closePopover();
+                        requestRangeChange(s.y, s.m, endYear, endMonth);
+                    } else if (preset === "year") {
+                        const targetY = endYear || tempYear || curSysYear;
+                        closePopover();
+                        requestRangeChange(targetY, 1, targetY, 12);
+                    }
+                });
+            }
+
             // 浮层年份导航
             $popover.find(".btn-popover-prev-year").on("click", function (e) {
                 e.stopPropagation();
-                tempYear -= 1;
+                if (tempYear > minYear) tempYear -= 1;
                 renderPopoverGrid();
             });
 
             $popover.find(".btn-popover-next-year").on("click", function (e) {
                 e.stopPropagation();
-                tempYear += 1;
+                if (tempYear < maxYear) tempYear += 1;
                 renderPopoverGrid();
             });
 
-            // 浮层月份点击
+            // 浮层月份点击（allowRange 模式下直接点首尾月：第1下首月，第2下尾月；连点同月=单月）
             $popoverGrid.on("click", ".ashan-popover-month-btn", function (e) {
                 e.stopPropagation();
                 const m = parseInt($(this).data("month"), 10);
+                if (allowRange) {
+                    if (!customPickStart) {
+                        customPickStart = { y: tempYear, m: m };
+                        customHoverYM = { y: tempYear, m: m };
+                        rangePreset = "";
+                        renderPopoverGrid();
+                    } else {
+                        const startPick = customPickStart;
+                        rangePreset = (startPick.y === tempYear && startPick.m === m) ? "single" : "custom";
+                        closePopover();
+                        requestRangeChange(startPick.y, startPick.m, tempYear, m);
+                    }
+                    return;
+                }
+                rangePreset = "single";
                 closePopover();
                 requestChange(tempYear, m);
             });
 
+            if (allowRange) {
+                $popoverGrid.on("mouseenter", ".ashan-popover-month-btn", function () {
+                    if (!customPickStart) return;
+                    const m = parseInt($(this).data("month"), 10);
+                    customHoverYM = { y: tempYear, m: m };
+                    const startIdx = toMonthIndex(customPickStart.y, customPickStart.m);
+                    const hoverIdx = toMonthIndex(tempYear, m);
+                    const lo = Math.min(startIdx, hoverIdx);
+                    const hi = Math.max(startIdx, hoverIdx);
+                    $popoverGrid.find(".ashan-popover-month-btn").each(function () {
+                        const btnM = parseInt($(this).data("month"), 10);
+                        const idx = toMonthIndex(tempYear, btnM);
+                        $(this).toggleClass("in-range-preview", idx >= lo && idx <= hi && idx !== startIdx);
+                    });
+                });
+            }
+
             // 浮层底部按钮
             $popover.find(".btn-popover-today").on("click", function (e) {
                 e.stopPropagation();
+                rangePreset = "single";
                 closePopover();
                 requestChange(curSysYear, curSysMonth);
             });
@@ -558,8 +833,34 @@
             return {
                 getYear: () => year,
                 getMonth: () => month,
-                getYearMonthString: () => `${year}-${String(month).padStart(2, "0")}`,
+                getYearMonthString: () => fmtYM(year, month),
+                getStartMonth: () => fmtYM(year, month),
+                getEndMonth: () => fmtYM(endYear, endMonth),
+                getRangeString: () => (isMultiMonth() ? `${fmtYM(year, month)}~${fmtYM(endYear, endMonth)}` : fmtYM(year, month)),
+                isRangeMode: () => isMultiMonth(),
+                setRange: function (startStr, endStr, triggerChange = false) {
+                    const s = parseYM(startStr, curSysYear, curSysMonth);
+                    const e = parseYM(endStr || startStr, s.y, s.m);
+                    if (toMonthIndex(e.y, e.m) < toMonthIndex(s.y, s.m)) {
+                        year = e.y; month = e.m; endYear = s.y; endMonth = s.m;
+                    } else {
+                        year = s.y; month = s.m; endYear = e.y; endMonth = e.m;
+                    }
+                    if (!allowRange) {
+                        endYear = year; endMonth = month;
+                    }
+                    tempYear = endYear;
+                    rangePreset = isMultiMonth() ? "custom" : "single";
+                    updateDisplay();
+                    if ($popover.is(":visible")) renderPopoverGrid();
+                    if (triggerChange) emitChange();
+                },
                 setPeriod: function (newYear, newMonth, triggerChange = false) {
+                    if (typeof newYear === "string" && newYear.includes("~")) {
+                        const segs = newYear.split("~");
+                        this.setRange(segs[0], segs[1] || segs[0], Boolean(newMonth === true || triggerChange));
+                        return;
+                    }
                     if (typeof newYear === "string" && newYear.includes("-")) {
                         const parts = newYear.split("-");
                         year = parseInt(parts[0], 10);
@@ -569,7 +870,10 @@
                         year = parseInt(newYear, 10);
                         month = parseInt(newMonth, 10);
                     }
+                    endYear = year;
+                    endMonth = month;
                     tempYear = year;
+                    rangePreset = "single";
                     updateDisplay();
                     if ($popover.is(":visible")) {
                         renderPopoverGrid();
@@ -672,17 +976,11 @@
         enableMousewheelHorizontalScroll: function (container, triggerEl) {
             const $container = $(container);
             const $trigger = triggerEl ? $(triggerEl) : $container.find("thead");
-
-            $trigger.on("wheel", function (e) {
-                const raw = e.originalEvent || e;
-                const dy = raw.deltaY;
-                const dx = raw.deltaX;
-                if (Math.abs(dy) > Math.abs(dx) && dy !== 0) {
-                    const el = $container[0];
-                    if (el && el.scrollWidth > el.clientWidth) {
-                        el.scrollLeft += dy;
-                        e.preventDefault();
-                    }
+            const scrollEl = $container[0];
+            if (!scrollEl || !$trigger.length) return;
+            $trigger.each(function () {
+                if (window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.bindWheelScroll === "function") {
+                    AshanUI.keyedTable.bindWheelScroll(scrollEl, this);
                 }
             });
         },
@@ -1167,36 +1465,235 @@
             d.show();
         },
 
+        _resolveVisualColIndex: function ($th, table) {
+            const th = $th && $th[0];
+            if (!th || !table || !table.tHead) return $th.index();
+            const rows = Array.from(table.tHead.rows || []);
+            if (rows.length <= 1) return th.cellIndex;
+            const occupied = [];
+            for (let r = 0; r < rows.length; r += 1) {
+                occupied[r] = occupied[r] || [];
+                let c = 0;
+                const cells = Array.from(rows[r].cells || []);
+                for (let k = 0; k < cells.length; k += 1) {
+                    const cell = cells[k];
+                    while (occupied[r][c]) c += 1;
+                    const rs = Math.max(1, cell.rowSpan || 1);
+                    const cs = Math.max(1, cell.colSpan || 1);
+                    if (cell === th) return c;
+                    for (let rr = 0; rr < rs; rr += 1) {
+                        occupied[r + rr] = occupied[r + rr] || [];
+                        for (let cc = 0; cc < cs; cc += 1) {
+                            occupied[r + rr][c + cc] = true;
+                        }
+                    }
+                    c += cs;
+                }
+            }
+            return th.cellIndex;
+        },
+
+        _findSequenceColIndex: function (table) {
+            if (!table || !table.tHead || !table.tHead.rows.length) return -1;
+            const lastRow = table.tHead.rows[table.tHead.rows.length - 1];
+            const cells = Array.from(lastRow.cells || []);
+            for (let i = 0; i < cells.length; i += 1) {
+                const cell = cells[i];
+                const txt = (cell.textContent || "").replace(/[▲▼↕\s]/g, "");
+                const cls = String(cell.className || "");
+                if (txt === "#" || txt === "序号" || /\b(col-w-seq|picker-col-sticky-1|si-v-seq|si-i-seq|qifu-col-sticky-1|jz-col-seq)\b/.test(cls)) {
+                    return this._resolveVisualColIndex($(cell), table);
+                }
+            }
+            return -1;
+        },
+
+        _collectSortSegments: function (tbody) {
+            const trs = Array.from(tbody.children || []).filter((el) => el.tagName === "TR");
+            if (!trs.length) return [];
+            if (trs.length === 1 && trs[0].querySelector("td[colspan]")) return [];
+
+            const extraSet = new Set();
+            if (tbody._ashanRowMap instanceof Map) {
+                tbody._ashanRowMap.forEach((rec) => {
+                    (rec.extraNodes || []).forEach((ex) => {
+                        if (ex && ex.tagName === "TR") extraSet.add(ex);
+                    });
+                });
+            }
+
+            const hasGroupHeaders = trs.some((tr) => tr.classList.contains("sl-group-header-row"));
+            const segments = [];
+            let currentSegment = { headerTr: null, units: [] };
+            let nextOrig = tbody._ashanOrigCounter || 0;
+
+            trs.forEach((tr) => {
+                if (hasGroupHeaders && tr.classList.contains("sl-group-header-row")) {
+                    if (currentSegment.headerTr || currentSegment.units.length) {
+                        segments.push(currentSegment);
+                    }
+                    currentSegment = { headerTr: tr, units: [] };
+                    return;
+                }
+                const isSubRow = extraSet.has(tr)
+                    || (tr.id && tr.id.startsWith("sub-row-"))
+                    || tr.hasAttribute("data-parent-key")
+                    || tr.classList.contains("ashan-sub-row")
+                    || tr.classList.contains("picker-sub-row");
+                if (isSubRow && currentSegment.units.length) {
+                    currentSegment.units[currentSegment.units.length - 1].extraTrs.push(tr);
+                    return;
+                }
+                if (typeof tr._ashanOrigIdx !== "number") {
+                    tr._ashanOrigIdx = nextOrig;
+                    nextOrig += 1;
+                }
+                currentSegment.units.push({
+                    mainTr: tr,
+                    extraTrs: [],
+                    origIdx: tr._ashanOrigIdx,
+                });
+            });
+            if (currentSegment.headerTr || currentSegment.units.length) {
+                segments.push(currentSegment);
+            }
+            tbody._ashanOrigCounter = nextOrig;
+            return segments;
+        },
+
+        _parseSortValue: function (str) {
+            if (str == null) return { type: "empty", val: "" };
+            const s = String(str).replace(/\s+/g, " ").trim();
+            if (!s || s === "-" || s === "--" || s === "/" || s === "未填" || s === "无" || s === "无发票" || s === "无票" || s === "暂无") {
+                return { type: "empty", val: "" };
+            }
+            if (/^\d{4}[-/]\d{2}([-/]\d{2})?(\s+\d{2}:\d{2}(:\d{2})?)?$/.test(s)) {
+                return { type: "date", val: s };
+            }
+            const stripped = s.replace(/[¥$€,]/g, "").trim();
+            const numTarget = stripped.includes("/") ? stripped.split("/")[0].trim() : stripped;
+            if (/^[-+]?\d+(?:\.\d+)?(?:\s*(?:%|元|万元|Nos|PCS|Kg|kg|g|吨|t|升|L|mL|米|m|cm|mm|天|个|件|套|张|笔|项|次|小时|h|hrs?|岁|公里|km|㎡|平方米|月|年|份))?$/i.test(numTarget)) {
+                const n = parseFloat(numTarget);
+                if (!isNaN(n)) return { type: "num", val: n };
+            }
+            return { type: "str", val: s };
+        },
+
+        _applyUnitsOrderAndSeq: function (table, tbody, segments, seqIdx) {
+            const frag = document.createDocumentFragment();
+            let seqNo = 1;
+            segments.forEach((seg) => {
+                if (seg.headerTr) frag.appendChild(seg.headerTr);
+                seg.units.forEach((unit) => {
+                    if (seqIdx >= 0) {
+                        const seqCell = unit.mainTr.children[seqIdx];
+                        if (seqCell && !seqCell.querySelector("input, button") && /^\d+$/.test((seqCell.textContent || "").trim())) {
+                            seqCell.textContent = String(seqNo);
+                        }
+                        seqNo += 1;
+                    }
+                    frag.appendChild(unit.mainTr);
+                    unit.extraTrs.forEach((ex) => frag.appendChild(ex));
+                });
+            });
+            tbody.appendChild(frag);
+            if (window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.syncStickyOffsets === "function") {
+                AshanUI.keyedTable.syncStickyOffsets(table);
+            }
+        },
+
+        _executeTableSort: function (table, colIndex, dir) {
+            const tbody = table && table.tBodies && table.tBodies[0];
+            if (!tbody) return false;
+            const segments = this._collectSortSegments(tbody);
+            if (!segments.length) return false;
+            const seqIdx = this._findSequenceColIndex(table);
+
+            const self = this;
+            segments.forEach((seg) => {
+                if (dir === "none") {
+                    seg.units.sort((a, b) => a.origIdx - b.origIdx);
+                    return;
+                }
+                seg.units.sort((a, b) => {
+                    const cellA = a.mainTr.children[colIndex] ? a.mainTr.children[colIndex].textContent : "";
+                    const cellB = b.mainTr.children[colIndex] ? b.mainTr.children[colIndex].textContent : "";
+                    const va = self._parseSortValue(cellA);
+                    const vb = self._parseSortValue(cellB);
+                    if (va.type === "empty" && vb.type === "empty") return a.origIdx - b.origIdx;
+                    if (va.type === "empty") return 1;
+                    if (vb.type === "empty") return -1;
+
+                    let cmp = 0;
+                    if (va.type === "num" && vb.type === "num") {
+                        cmp = va.val - vb.val;
+                    } else if (va.type === "date" && vb.type === "date") {
+                        cmp = va.val.localeCompare(vb.val);
+                    } else {
+                        cmp = String(va.val).localeCompare(String(vb.val), "zh-CN", { numeric: true, sensitivity: "base" });
+                    }
+                    if (cmp === 0) return a.origIdx - b.origIdx;
+                    return dir === "asc" ? cmp : -cmp;
+                });
+            });
+
+            this._applyUnitsOrderAndSeq(table, tbody, segments, seqIdx);
+            return true;
+        },
+
         sortCurrentTable: function ($th) {
             $th = $($th);
             const $table = $th.closest("table");
             if (!$table.length) return;
+            const table = $table[0];
             const $tbody = $table.children("tbody");
             if (!$tbody.length) return;
 
-            const text = $th.text().trim();
-            // 排除复选框列与操作列，以及由工作台专属整人分组排序器接管的合并单元格大宽表
-            if ($th.find('input[type="checkbox"]').length || text === "操作" ||
+            const thEl = $th[0];
+            const text = $th.text().replace(/[▲▼↕]/g, "").trim();
+            if ($th.find('input[type="checkbox"]').length || (thEl && thEl.colSpan > 1) || text === "操作" ||
                 $table.hasClass("jz-raw-matrix-table") || $table.attr("data-custom-sort") ||
                 $th.hasClass("col-w-check") || $th.hasClass("col-w-action") ||
+                $th.hasClass("picker-col-checkbox-th") || $th.hasClass("si-i-check") ||
+                $th.hasClass("si-checkbox-cell") || $th.hasClass("si-action-col") ||
                 $th.hasClass("jz-col-check") || $th.hasClass("jz-col-action") ||
                 $th.hasClass("qifu-col-action")) {
                 return;
             }
 
-            const colIndex = $th.index();
+            const isSeqCol = text === "#" || text === "序号" ||
+                /\b(col-w-seq|picker-col-sticky-1|si-v-seq|si-i-seq|qifu-col-sticky-1|jz-col-seq)\b/.test(thEl ? thEl.className : "");
+
+            // 清理所有表头排序状态
+            const clearAllHeaders = () => {
+                $table.find("thead th").removeAttr("data-sort-dir").removeAttr("aria-sort")
+                    .removeClass("ashan-sort-asc ashan-sort-desc")
+                    .find(".ashan-sort-indicator").remove();
+            };
+
+            if (isSeqCol) {
+                clearAllHeaders();
+                table._ashanSortState = null;
+                this._executeTableSort(table, 0, "none");
+                $table.trigger("ashan-table-sorted", { colIndex: 0, direction: "none" });
+                return;
+            }
+
+            const colIndex = this._resolveVisualColIndex($th, table);
             const currentDir = $th.attr("data-sort-dir") || "none";
-            const newDir = currentDir === "asc" ? "desc" : "asc";
+            const newDir = currentDir === "none" ? "asc" : (currentDir === "asc" ? "desc" : "none");
 
-            // 清理同级表头状态
-            $th.siblings("th").removeAttr("data-sort-dir").removeAttr("aria-sort")
-                .removeClass("ashan-sort-asc ashan-sort-desc")
-                .find(".ashan-sort-indicator").remove();
+            clearAllHeaders();
 
-            // 设置当前表头状态
+            if (newDir === "none") {
+                table._ashanSortState = null;
+                this._executeTableSort(table, colIndex, "none");
+                $table.trigger("ashan-table-sorted", { colIndex: colIndex, direction: "none" });
+                return;
+            }
+
             $th.attr("data-sort-dir", newDir)
                 .attr("aria-sort", newDir === "asc" ? "ascending" : "descending")
-                .removeClass("ashan-sort-asc ashan-sort-desc")
                 .addClass(newDir === "asc" ? "ashan-sort-asc" : "ashan-sort-desc");
 
             let $indicator = $th.find(".ashan-sort-indicator");
@@ -1206,47 +1703,13 @@
             }
             $indicator.text(newDir === "asc" ? "▲" : "▼");
 
-            const rows = $tbody.children("tr").get();
-            if (!rows.length) return;
-            // 如果仅有一行且为暂无数据提示，不进行排序
-            if (rows.length === 1 && $(rows[0]).find("td[colspan]").length) return;
-
-            const parseVal = function (str) {
-                if (!str) return { type: "empty", val: "" };
-                const s = String(str).trim();
-                // 1. 货币与数值（识别 ¥, $, 逗号, 单位如 天, h, 元, 岁, %）
-                if (/^[-+]?[¥$€]?\s*[-+]?[0-9,]+(\.[0-9]+)?(\s*[%元天个件h次岁]|\s*\/.*)?$/i.test(s)) {
-                    const clean = s.replace(/[¥$€,元天个件h次岁%]/g, "").trim().split("/")[0].trim();
-                    const n = parseFloat(clean);
-                    if (!isNaN(n)) return { type: "num", val: n };
-                }
-                // 2. 日期 / 账期（如 2026-06, 1987-11-30）
-                if (/^\d{4}[-/]\d{2}([-/]\d{2})?$/.test(s)) {
-                    return { type: "date", val: s };
-                }
-                // 3. 中英文自然文本
-                return { type: "str", val: s };
+            table._ashanSortState = {
+                colIndex,
+                dir: newDir,
+                headerText: text,
             };
 
-            rows.sort(function (a, b) {
-                const cellA = $(a).children("td").eq(colIndex).text();
-                const cellB = $(b).children("td").eq(colIndex).text();
-                const va = parseVal(cellA);
-                const vb = parseVal(cellB);
-
-                let cmp = 0;
-                if (va.type === "num" && vb.type === "num") {
-                    cmp = va.val - vb.val;
-                } else if (va.type === "date" && vb.type === "date") {
-                    cmp = va.val.localeCompare(vb.val);
-                } else {
-                    cmp = String(va.val).localeCompare(String(vb.val), "zh-CN", { numeric: true, sensitivity: "base" });
-                }
-                return newDir === "asc" ? cmp : -cmp;
-            });
-
-            // 移动已有 DOM 节点，保留所有已绑定的事件与勾选状态
-            $tbody.append(rows);
+            this._executeTableSort(table, colIndex, newDir);
             $table.trigger("ashan-table-sorted", { colIndex: colIndex, direction: newDir });
         }
     });
@@ -1265,31 +1728,59 @@
         document.addEventListener("DOMContentLoaded", initTypographyProfile);
     }
 
-    // 全局自建单据与工作台表格表头点击排序事件委托
+    // 全局自建单据与工作台表格表头点击排序事件委托（单一入口，覆盖全系统自建表格）
     if (typeof document !== "undefined") {
+        const ASHAN_TABLE_HEAD_SELECTOR = [
+            ".ashan-domain-workbench table thead th",
+            ".ashan-table thead th",
+            ".ashan-data-table thead th",
+            ".picker-data-table thead th",
+            ".si-data-table thead th",
+            ".contract-main-table thead th",
+            ".qifu-table thead th",
+            ".jz-table thead th",
+            ".stock-ledger-table thead th",
+            ".sl-table thead th",
+            ".tax-table thead th",
+            ".mcc-table thead th",
+            ".oil-data-table thead th",
+            ".toll-excel-table thead th",
+            ".lease-table thead th",
+            ".prop-table thead th",
+            ".meal-table thead th",
+            ".env-table thead th",
+            ".sec-table thead th",
+            ".emp-data-table thead th",
+            ".picker-doc-modal-table thead th",
+            ".picker-modal-detail-table thead th",
+            ".picker-modal-item-table thead th",
+        ].join(", ");
+
         $(document).off("click.ashanTableSort").on(
             "click.ashanTableSort",
-            ".ashan-domain-workbench table thead th, .qifu-table thead th, .jz-table thead th, .ashan-table thead th, .stock-ledger-table thead th, .picker-modal-detail-table thead th",
+            ASHAN_TABLE_HEAD_SELECTOR,
             function (e) {
                 if ($(e.target).is("input, button, a, select, textarea, label")) return;
+                if ($(this).closest(".frappe-control, .form-grid, .datatable").length) return;
                 if (window.AshanUI && typeof window.AshanUI.sortCurrentTable === "function") {
                     window.AshanUI.sortCurrentTable(this);
                 }
             }
         );
 
-        // 全局表格标题行 (thead) 与顶部辅助滚动条鼠标滚轮转左右横向滚动事件委托
+        // 全局表格标题行 (thead) 与顶部辅助滚动条鼠标滚轮转左右横向滚动单一兜底委托
         $(document).off("wheel.ashanHeaderScroll").on(
             "wheel.ashanHeaderScroll",
-            "table thead, .qifu-table thead, .jz-table thead, .ashan-table thead, .stock-ledger-table thead, .picker-modal-detail-table thead, .qifu-top-scrollbar-wrapper, .picker-top-scrollbar",
+            "table thead, .qifu-top-scrollbar-wrapper, .picker-top-scrollbar",
             function (e) {
-                if (e.isDefaultPrevented && e.isDefaultPrevented()) return;
-                if (e.originalEvent && e.originalEvent.defaultPrevented) return;
                 const raw = e.originalEvent || e;
+                if (raw._ashanWheelHandled) return;
+                if (e.isDefaultPrevented && e.isDefaultPrevented()) return;
+                if (raw.defaultPrevented) return;
                 const dy = raw.deltaY;
                 const dx = raw.deltaX;
                 if (Math.abs(dy) > Math.abs(dx) && dy !== 0) {
-                    let $container = $(this).closest(".ashan-table-wrapper, .si-table-wrapper, .picker-main-table-scroll, .jz-table-box, .qifu-table-box, .ashan-table-box, .stock-ledger-table-box, .table-responsive, [class*='table-box'], [class*='table-container'], [class*='table-wrap']");
+                    let $container = $(this).closest(".ashan-table-wrapper, .si-table-wrapper, .picker-main-table-scroll, .contract-table-wrap, .sl-table-scroll-container, .tax-table-container, .mcc-table-wrapper, .oil-data-table-wrapper, .toll-table-wrapper, .sec-table-wrapper, .env-table-container, .meal-table-wrap, .emp-table-wrapper, .jz-table-box, .qifu-table-box, .ashan-table-box, .stock-ledger-table-box, .picker-modal-item-table-wrap, .picker-doc-table-box, .table-responsive, [class*='table-box'], [class*='table-container'], [class*='table-wrap']");
                     if (!$container.length && $(this).hasClass("qifu-top-scrollbar-wrapper")) {
                         $container = $(this).closest(".qifu-tab-content").find(".qifu-table-box");
                     }
@@ -1298,6 +1789,7 @@
                     }
                     const el = $container[0];
                     if (el && el.scrollWidth > el.clientWidth) {
+                        raw._ashanWheelHandled = true;
                         el.scrollLeft += dy;
                         e.preventDefault();
                     }
@@ -1391,7 +1883,7 @@
         { route: "contract-workbench", selector: "#contract-data-table", label: "采购合同" },
         { route: "monthly-settlement-picker", selector: "#monthly-data-table", label: "月结补录" },
         { route: "wire-transfer-picker", selector: "#wire-data-table", label: "自办电汇" },
-        { route: "reimbursement-picker", selector: "#reim-data-table", label: "报销申请" },
+        { route: "reimbursement-picker", selector: "#reim-data-table", label: "整算申请" },
         { route: "qifu-hr-salary-workbench", selector: "#salary-data-table", label: "外部实发工资" },
     ];
 
@@ -1447,11 +1939,11 @@
         return "单号视图";
     }
 
-    const SEMANTIC_COLUMN_WIDTHS = {
+        const SEMANTIC_COLUMN_WIDTHS = {
         "picker-col-sticky-1": 44,
-        "picker-col-sticky-2": 44,
+        "picker-col-sticky-2": 40,
         "col-w-seq": 44,
-        "col-w-check": 44,
+        "col-w-check": 40,
         "picker-col-company": 76,
         "picker-col-docname": 155,
         "picker-col-supplier": 200,
@@ -1490,10 +1982,11 @@
             const key = count === 1 ? base : `${base}-${count}`;
             const isSequence = label === "#" || label === "序号" || /col-w-seq|picker-col-sticky-1/.test(cls);
             const isFixedSticky = isSequence || isCheckbox || /picker-col-sticky-1|picker-col-sticky-2/.test(cls);
+            const stickyPx = isCheckbox ? 40 : 44;
 
             let fixedPx = null;
             if (isFixedSticky) {
-                fixedPx = 44;
+                fixedPx = stickyPx;
             } else {
                 for (const [clsName, px] of Object.entries(SEMANTIC_COLUMN_WIDTHS)) {
                     if (cls.includes(clsName)) {
@@ -1671,6 +2164,9 @@
             table.classList.remove("ashan-layout-managed");
             const cg = table.querySelector(":scope > colgroup.ashan-layout-colgroup");
             if (cg) cg.remove();
+            if (window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.syncCanonicalColgroup === "function") {
+                AshanUI.keyedTable.syncCanonicalColgroup(table);
+            }
             instance.refreshBar();
             return;
         }
@@ -1719,6 +2215,9 @@
             setCellVisibility(table, index, visible);
         });
 
+        if (window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.syncStickyOffsets === "function") {
+            AshanUI.keyedTable.syncStickyOffsets(table);
+        }
         instance.refreshBar();
     }
 
@@ -1988,14 +2487,111 @@
         }
         window.addEventListener("hashchange", scheduleScan);
 
-        // 全局防御：任意模态弹窗关闭后，若视口无其他可见弹窗，彻底清理残留的 .modal-backdrop 遮罩与 body.modal-open 锁死
-        if (typeof $ !== "undefined") {
-            $(document).on("hidden.bs.modal", ".modal", function () {
+        // 全局防御：1) 原生观察 body > .modal 与 .modal-backdrop 激活序列（不依赖 Bootstrap/jQuery 版本事件），
+        //              当抽屉(#ashan-ws-drawer)打开或嵌套多层弹窗时，按开启先后顺序动态分配递增 z-index（1068, 1072, ...），
+        //              确保报销人管理、快捷新增、frappe.confirm、frappe.msgprint、新建物料/供应商等永远置于抽屉与父弹窗之上；
+        //           2) 任意模态弹窗关闭后清理残留 .modal-backdrop 遮罩
+        let modalActivationSeq = 0;
+        let reconcilingModals = false;
+        const observedModals = new WeakSet();
+
+        const reconcileModalLayers = () => {
+            if (reconcilingModals || !document.body) return;
+            reconcilingModals = true;
+            try {
+                const bodyModals = Array.from(document.querySelectorAll("body > .modal"));
+                const openModals = [];
+                bodyModals.forEach((el) => {
+                    const cs = window.getComputedStyle(el);
+                    const isVisible = el.classList.contains("show") || el.classList.contains("in") || cs.display !== "none";
+                    if (isVisible) {
+                        if (!el.hasAttribute("data-ashan-modal-seq")) {
+                            el.setAttribute("data-ashan-modal-seq", String(++modalActivationSeq));
+                        }
+                        openModals.push(el);
+                    } else if (el.hasAttribute("data-ashan-modal-seq")) {
+                        el.removeAttribute("data-ashan-modal-seq");
+                        el.style.removeProperty("z-index");
+                    }
+                });
+
+                openModals.sort((a, b) => {
+                    const sa = parseInt(a.getAttribute("data-ashan-modal-seq") || "0", 10) || 0;
+                    const sb = parseInt(b.getAttribute("data-ashan-modal-seq") || "0", 10) || 0;
+                    return sa - sb;
+                });
+
+                const drawerOpen = Boolean(document.querySelector("#ashan-ws-drawer.is-open"));
+                const hasAboveClass = openModals.some((el) => el.classList.contains("ashan-modal-above-drawer"));
+                const backdrops = Array.from(document.querySelectorAll("body > .modal-backdrop"));
+                const shouldElevate = drawerOpen || hasAboveClass || openModals.length > 1;
+
+                if (shouldElevate && openModals.length > 0) {
+                    const baseZ = (drawerOpen || hasAboveClass) ? 1068 : 1052;
+                    openModals.forEach((el, idx) => {
+                        const targetZ = String(baseZ + idx * 4);
+                        if (el.style.getPropertyValue("z-index") !== targetZ || el.style.getPropertyPriority("z-index") !== "important") {
+                            el.style.setProperty("z-index", targetZ, "important");
+                        }
+                    });
+                    backdrops.forEach((bd, idx) => {
+                        const modalIdx = Math.min(idx, openModals.length - 1);
+                        const bdZ = String((baseZ + modalIdx * 4) - 1);
+                        if (bd.style.getPropertyValue("z-index") !== bdZ || bd.style.getPropertyPriority("z-index") !== "important") {
+                            bd.style.setProperty("z-index", bdZ, "important");
+                        }
+                    });
+                } else if (!drawerOpen) {
+                    openModals.forEach((el) => {
+                        if (!el.classList.contains("ashan-modal-above-drawer") && el.style.getPropertyValue("z-index")) {
+                            el.style.removeProperty("z-index");
+                        }
+                    });
+                }
+            } finally {
+                reconcilingModals = false;
+            }
+        };
+
+        const observeModalEl = (el) => {
+            if (!el || observedModals.has(el)) return;
+            observedModals.add(el);
+            const attrObs = new MutationObserver(() => {
+                if (!reconcilingModals) reconcileModalLayers();
+            });
+            attrObs.observe(el, { attributes: true, attributeFilter: ["class", "style"] });
+        };
+
+        if (document.body) {
+            document.querySelectorAll("body > .modal").forEach(observeModalEl);
+            const bodyModalObserver = new MutationObserver((mutations) => {
+                let touched = false;
+                mutations.forEach((m) => {
+                    m.addedNodes.forEach((node) => {
+                        if (node && node.nodeType === 1 && (node.classList.contains("modal") || node.classList.contains("modal-backdrop"))) {
+                            if (node.classList.contains("modal")) observeModalEl(node);
+                            touched = true;
+                        }
+                    });
+                    m.removedNodes.forEach((node) => {
+                        if (node && node.nodeType === 1 && (node.classList.contains("modal") || node.classList.contains("modal-backdrop"))) {
+                            touched = true;
+                        }
+                    });
+                });
+                if (touched) reconcileModalLayers();
+            });
+            bodyModalObserver.observe(document.body, { childList: true });
+            document.addEventListener("show.bs.modal", () => window.setTimeout(reconcileModalLayers, 0), true);
+            document.addEventListener("shown.bs.modal", reconcileModalLayers, true);
+            document.addEventListener("hidden.bs.modal", () => {
+                reconcileModalLayers();
                 if (window.ashan_ui_kit && typeof ashan_ui_kit.cleanOrphanedBackdrops === "function") {
                     ashan_ui_kit.cleanOrphanedBackdrops();
                 }
-            });
+            }, true);
         }
+        window.AshanUI._reconcileModalLayers = reconcileModalLayers;
     }
 
     window.AshanUI.TableLayoutEngine = {
@@ -2267,6 +2863,16 @@
      * Supports both explicit [data-tooltip] cells and automatic overflow detection on table cells.
      * Low-overhead 3rd-gen Intel compliant (zero animations, zero backdrop blur, delegated events).
      */
+    /**
+     * Canonical Help Badge (?) & Compact Option Pill Factories.
+     * Icon source: lightweight inline SVG (zero font/emoji dependency, 3rd-gen Intel compliant).
+     */
+    AshanUI.HELP_ICON_SVG =
+        '<svg class="ashan-help-badge-icon" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M6.05 5.95a2.15 2.15 0 0 1 4.17.72c0 1.43-2.15 1.88-2.15 3.18"/>' +
+        '<circle cx="8" cy="12.5" r="0.7" fill="currentColor" stroke="none"/>' +
+        '</svg>';
+
     AshanUI.buildTooltipAttrs = function (fullText, label, forceShow) {
         const text = fullText == null ? "" : String(fullText).trim();
         if (!text || text === "-" || text === "/") return "";
@@ -2275,6 +2881,48 @@
         if (label) attrs += ` data-tooltip-label="${esc(label)}"`;
         if (forceShow) attrs += ` data-tooltip-force="1"`;
         return attrs;
+    };
+
+    AshanUI.buildHelpBadge = function (tooltipText, label, opts) {
+        opts = opts || {};
+        const text = tooltipText == null ? "" : String(tooltipText).trim();
+        if (!text) return "";
+        const esc = frappe.utils.escape_html;
+        const forceShow = opts.forceShow !== false;
+        const attrs = AshanUI.buildTooltipAttrs(text, label || "说明", forceShow);
+        const cls = ["ashan-help-badge", opts.extraClass || ""].filter(Boolean).join(" ");
+        const ariaLabel = label ? `${label}：${text}` : text;
+        return `<span class="${esc(cls)}" tabindex="0" role="button" aria-label="${esc(ariaLabel)}"${attrs}>${AshanUI.HELP_ICON_SVG}</span>`;
+    };
+
+    AshanUI.buildOptionPill = function (opts) {
+        opts = opts || {};
+        const esc = frappe.utils.escape_html;
+        const checked = Boolean(opts.checked);
+        const disabled = Boolean(opts.disabled);
+        const cls = [
+            "ashan-option-pill",
+            checked ? "is-checked" : "",
+            disabled ? "is-disabled" : "",
+            opts.wrapClass || "",
+        ].filter(Boolean).join(" ");
+        const wrapIdAttr = opts.wrapId ? ` id="${esc(opts.wrapId)}"` : "";
+        const inputIdAttr = opts.inputId ? ` id="${esc(opts.inputId)}"` : "";
+        const inputClassAttr = opts.inputClass ? ` class="${esc(opts.inputClass)}"` : "";
+        const helpHtml = opts.tooltip
+            ? AshanUI.buildHelpBadge(opts.tooltip, opts.tooltipLabel || opts.label || "说明")
+            : "";
+        const hintHtml = opts.hint
+            ? `<span class="ashan-option-pill-hint">${esc(opts.hint)}</span>`
+            : "";
+        return `
+            <label class="${esc(cls)}"${wrapIdAttr}>
+                <input type="checkbox"${inputIdAttr}${inputClassAttr} ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} />
+                <span class="ashan-option-pill-text">${esc(opts.label || "")}</span>
+                ${helpHtml}
+                ${hintHtml}
+            </label>
+        `;
     };
 
     AshanUI.formatCompactSummary = function (input, opts) {
@@ -2512,17 +3160,16 @@
             tipEl.style.top = `${Math.round(top)}px`;
         }
 
-        $container.off(".ashanTooltip");
-        $container.on("mouseenter.ashanTooltip", selector, function () {
-            const payload = resolveTooltipPayload(this);
+        function showTooltipForNode(targetNode) {
+            const payload = resolveTooltipPayload(targetNode);
             if (!payload || !payload.text) {
                 hideTooltip();
                 return;
             }
             // Suppress native browser title tooltip so it never overlaps AshanUI tooltip
-            if (this.hasAttribute("title") && !this.hasAttribute("data-ashan-suppressed-title")) {
-                this.setAttribute("data-ashan-suppressed-title", this.getAttribute("title") || "");
-                this.removeAttribute("title");
+            if (targetNode.hasAttribute("title") && !targetNode.hasAttribute("data-ashan-suppressed-title")) {
+                targetNode.setAttribute("data-ashan-suppressed-title", targetNode.getAttribute("title") || "");
+                targetNode.removeAttribute("title");
             }
             const esc = frappe.utils.escape_html;
             const tipEl = ensureTooltipEl();
@@ -2540,11 +3187,33 @@
 
             tipEl.innerHTML = `${labelHtml}${bodyHtml}${footHtml}`;
             tipEl.classList.add("is-visible");
-            positionTooltip(tipEl, this);
+            positionTooltip(tipEl, targetNode);
+        }
+
+        $container.off(".ashanTooltip");
+        $container.on("mouseenter.ashanTooltip focusin.ashanTooltip", selector, function () {
+            showTooltipForNode(this);
         });
 
-        $container.on("mouseleave.ashanTooltip", selector, hideTooltip);
-        $container.on("mouseleave.ashanTooltip mousedown.ashanTooltip", hideTooltip);
+        // Standardize help-badge click/keyboard preview & prevent accidental <label> checkbox toggles
+        $container.on("click.ashanTooltip", ".ashan-help-badge", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            showTooltipForNode(this);
+        });
+        $container.on("keydown.ashanTooltip", ".ashan-help-badge", function (e) {
+            if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                showTooltipForNode(this);
+            }
+        });
+
+        $container.on("mouseleave.ashanTooltip focusout.ashanTooltip", selector, hideTooltip);
+        $container.on("mousedown.ashanTooltip", function (e) {
+            if ($(e.target).closest(".ashan-help-badge").length) return;
+            hideTooltip();
+        });
 
         const $scrollTargets = $container.is(scrollSelector)
             ? $container
@@ -2560,6 +3229,40 @@
         }
     };
 
+    AshanUI.toggleBillFoldingWithRemark = function (opts) {
+        opts = opts || {};
+        const rrName = String(opts.rrName || "").trim();
+        const nextVal = Number(opts.nextVal || 0) ? 1 : 0;
+        if (!rrName) return;
+
+        frappe.call({
+            method: "frappe.client.set_value",
+            type: "POST",
+            args: {
+                doctype: "Reimbursement Request",
+                name: rrName,
+                fieldname: {
+                    custom_collapse_in_bill: nextVal,
+                },
+            },
+            callback: function (r) {
+                if (!r.exc) {
+                    if (typeof opts.onSuccess === "function") {
+                        opts.onSuccess({
+                            collapse_in_bill: nextVal,
+                            fold_remark: "",
+                        });
+                    }
+                } else if (typeof opts.onCancel === "function") {
+                    opts.onCancel();
+                }
+            },
+            error: function () {
+                if (typeof opts.onCancel === "function") opts.onCancel();
+            },
+        });
+    };
+
     AshanUI.showBillingDetailModal = function (r, opts) {
         opts = opts || {};
         const row = r || {};
@@ -2569,7 +3272,16 @@
         const spec = row.specification_full || row.specification || "-";
         const vType = row.voucher_type || "";
         const vTypeLabel = row.voucher_type_label || vType || "-";
-        const vNo = row.voucher_no || row.reimbursement_no || "-";
+        const settlementNo = row.settlement_no || (vType === "Reimbursement Request" ? (row.voucher_no || "-") : "-");
+        const settlementType = row.settlement_type || "-";
+        const pvList = Array.isArray(row.payment_vouchers) && row.payment_vouchers.length
+            ? row.payment_vouchers
+            : (row.payment_voucher_no && row.payment_voucher_no !== "-"
+                ? [{ voucher_type: row.payment_voucher_type || vType, voucher_no: row.payment_voucher_no }]
+                : (vType !== "Reimbursement Request" && vType !== "Hardware Summary" && (row.voucher_no || row.reimbursement_no)
+                    ? [{ voucher_type: vType, voucher_no: row.voucher_no || row.reimbursement_no }]
+                    : []));
+        const pvFallback = row.payment_voucher_no_full || row.payment_voucher_no || "-";
         const counterparty = row.counterparty || "-";
         const invNo = row.invoice_no || "-";
         const creator = row.creator || "-";
@@ -2584,7 +3296,9 @@
         const cpCls = cpUnreg ? "ashan-billing-counterparty-unregistered" : "";
         const cpNote = cpUnreg ? ` <span class="text-muted">(非供应商名录)</span>` : "";
 
-        const canJump = Boolean(vNo && vNo !== "-" && vType !== "Hardware Summary");
+        const hasSettlementJump = Boolean(settlementNo && settlementNo !== "-");
+        const firstPv = pvList[0] || null;
+        const canJump = Boolean(hasSettlementJump || (firstPv && firstPv.voucher_no && firstPv.voucher_no !== "-"));
         const dialogCfg = {
             title: `单据明细穿透 · ${titleName}`,
             size: "large",
@@ -2598,9 +3312,13 @@
             },
         };
         if (canJump) {
-            dialogCfg.primary_action_label = "前往查看系统原始单据";
+            dialogCfg.primary_action_label = hasSettlementJump ? "前往查看整算单" : "前往查看系统原始单据";
             dialogCfg.primary_action = function () {
-                AshanUI.openBillingVoucher(vType, vNo);
+                if (hasSettlementJump) {
+                    AshanUI.openBillingVoucher("Reimbursement Request", settlementNo);
+                } else if (firstPv) {
+                    AshanUI.openBillingVoucher(firstPv.voucher_type || vType, firstPv.voucher_no);
+                }
                 d.hide();
             };
         }
@@ -2614,23 +3332,143 @@
             extraItems.push(`<div class="ashan-detail-item"><strong>费用科目：</strong> ${esc(row.category)}</div>`);
         }
 
+        const formatQtyText = function (rawQty) {
+            if (rawQty == null || rawQty === "") return "";
+            const num = Number(rawQty);
+            if (!Number.isFinite(num) || num <= 0) return "";
+            return Math.abs(num - Math.round(num)) < 1e-6 ? String(Math.round(num)) : num.toFixed(2);
+        };
+        const isRowFolded = Boolean(row.is_bill_folded);
+        const qtyDisplay = isRowFolded ? "" : formatQtyText(row.qty);
+        const uomDisplay = isRowFolded ? "" : String(row.uom || "").trim();
+        const rateDisplay = (isRowFolded || row.unit_price == null || row.unit_price === "")
+            ? ""
+            : AshanUI.formatMoney(row.unit_price);
+
+        const foldedItems = Array.isArray(row.folded_items) ? row.folded_items : [];
+        let foldedSectionHtml = "";
+        if (row.is_bill_folded && foldedItems.length) {
+            const subRowsHtml = foldedItems.map((it, idx) => {
+                const subPvNo = it.payment_voucher_no || "-";
+                const subPvType = it.payment_voucher_type || "";
+                const subPvHtml = subPvNo && subPvNo !== "-"
+                    ? `<button type="button" class="ashan-billing-voucher-link ashan-billing-detail-jump" data-vtype="${esc(subPvType)}" data-vno="${esc(subPvNo)}" title="点击直达付款凭证">${esc(subPvNo)}</button>`
+                    : "-";
+                const subQty = formatQtyText(it.qty);
+                const subUom = String(it.uom || "").trim();
+                const subRate = (it.unit_price == null || it.unit_price === "") ? "" : AshanUI.formatMoney(it.unit_price);
+                return `
+                <tr>
+                    <td class="ashan-billing-col-center">${idx + 1}</td>
+                    <td>${esc(it.item_name || "-")}</td>
+                    <td>${esc(it.specification || "-")}</td>
+                    <td class="ashan-billing-col-right">${esc(subQty)}</td>
+                    <td class="ashan-billing-col-center">${esc(subUom)}</td>
+                    <td class="ashan-billing-col-right ashan-money-cell">${esc(subRate)}</td>
+                    <td>${esc(it.counterparty || "-")}</td>
+                    <td>${esc(it.invoice_no || "-")}</td>
+                    <td class="ashan-billing-col-center">${subPvHtml}</td>
+                    <td class="ashan-billing-col-right ashan-money-cell">${AshanUI.formatMoney(it.amount || 0)}</td>
+                    <td>${esc(it.remark || "-")}</td>
+                </tr>
+            `;
+            }).join("");
+            foldedSectionHtml = `
+                <div class="ashan-billing-folded-subtable-wrap">
+                    <table class="ashan-billing-folded-subtable">
+                        <thead>
+                            <tr>
+                                <th class="ashan-billing-col-center">#</th>
+                                <th>原明细项目</th>
+                                <th>规格</th>
+                                <th class="ashan-billing-col-right">数量</th>
+                                <th class="ashan-billing-col-center">单位</th>
+                                <th class="ashan-billing-col-right">单价</th>
+                                <th>对方公司</th>
+                                <th>发票号</th>
+                                <th class="ashan-billing-col-center">付款凭证号</th>
+                                <th class="ashan-billing-col-right">金额</th>
+                                <th>原备注</th>
+                            </tr>
+                        </thead>
+                        <tbody>${subRowsHtml}</tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        const isModalFolded = Boolean(row.is_bill_folded);
+        const modalFoldCount = Number(row.folded_item_count || foldedItems.length || 0);
+        const canToggleFold = Boolean(
+            opts.canToggleBillFolding
+            && row.folded_rr_name
+            && typeof opts.onToggleBillFolding === "function"
+            && (isModalFolded || modalFoldCount > 1)
+        );
+        const foldBarHtml = canToggleFold ? `
+            <div class="ashan-billing-fold-modal-bar">
+                <span>${row.is_bill_folded
+                    ? `当前整算单已启用<strong>账单折叠</strong>（合并了 ${Number(row.folded_item_count || foldedItems.length || 0)} 条明细，账单项目列展示整算单标题）`
+                    : "当前整算单按明细逐行展示，可在账单中折叠为单行整算标题"}</span>
+                <div class="ashan-billing-fold-modal-actions">
+                    <button type="button" class="btn btn-default btn-xs" id="ashan-billing-modal-fold-btn">
+                        ${row.is_bill_folded ? "展开为明细行" : "折叠该整算单明细"}
+                    </button>
+                </div>
+            </div>
+        ` : "";
+
+        const settlementNoHtml = hasSettlementJump
+            ? `<button type="button" class="ashan-billing-voucher-link ashan-billing-detail-jump" data-vtype="Reimbursement Request" data-vno="${esc(settlementNo)}" title="点击直达整算单">${esc(settlementNo)}</button>`
+            : "-";
+        const pvLinksHtml = pvList.length
+            ? `<span class="ashan-billing-voucher-links">${pvList.map((pv) => `<button type="button" class="ashan-billing-voucher-link ashan-billing-detail-jump" data-vtype="${esc(pv.voucher_type || vType)}" data-vno="${esc(pv.voucher_no)}" title="点击直达付款凭证">${esc(pv.voucher_no)}</button>`).join("")}</span>`
+            : esc(pvFallback || "-");
+
         const detailHtml = `
             <div class="ashan-billing-detail-grid">
                 <div class="ashan-detail-item"><strong>记账日期：</strong> ${esc(pDate)}</div>
                 <div class="ashan-detail-item"><strong>项目名称：</strong> ${esc(titleName)}</div>
                 <div class="ashan-detail-item"><strong>规格型号：</strong> ${esc(spec)}</div>
+                <div class="ashan-detail-item"><strong>数量 / 单位：</strong> ${esc(qtyDisplay ? `${qtyDisplay}${uomDisplay ? " " + uomDisplay : ""}` : "-")}</div>
+                <div class="ashan-detail-item"><strong>单价：</strong> ${esc(rateDisplay || "-")}</div>
                 <div class="ashan-detail-item"><strong>发生金额：</strong> ${amtHtml}</div>
                 <div class="ashan-detail-item"><strong>动态结余：</strong> <span class="font-weight-bold">${AshanUI.formatMoney(row.balance || 0)}</span></div>
                 <div class="ashan-detail-item"><strong>凭证类型：</strong> ${esc(vTypeLabel)}</div>
-                <div class="ashan-detail-item"><strong>凭证单号：</strong> ${esc(vNo)}</div>
+                <div class="ashan-detail-item"><strong>整算单号：</strong> ${settlementNoHtml}</div>
+                <div class="ashan-detail-item"><strong>整算类型：</strong> ${esc(settlementType)}</div>
+                <div class="ashan-detail-item"><strong>付款凭证号：</strong> ${pvLinksHtml}</div>
                 <div class="ashan-detail-item"><strong>对方公司：</strong> <span class="${cpCls}">${esc(counterparty)}</span>${cpNote}</div>
                 <div class="ashan-detail-item"><strong>发票号码：</strong> ${esc(invNo)}</div>
                 <div class="ashan-detail-item"><strong>制单经办：</strong> ${esc(creator)}</div>
                 ${extraItems.join("")}
                 <div class="ashan-detail-item ashan-col-full"><strong>业务备注：</strong> ${esc(remark)}</div>
             </div>
+            ${foldBarHtml}
+            ${foldedSectionHtml}
         `;
         d.fields_dict.detail_html.$wrapper.html(detailHtml);
+        d.fields_dict.detail_html.$wrapper.find(".ashan-billing-detail-jump").on("click", function () {
+            const targetType = $(this).attr("data-vtype") || "";
+            const targetNo = $(this).attr("data-vno") || "";
+            if (targetNo && targetNo !== "-") {
+                AshanUI.openBillingVoucher(targetType, targetNo);
+                d.hide();
+            }
+        });
+        if (canToggleFold) {
+            d.fields_dict.detail_html.$wrapper.find("#ashan-billing-modal-fold-btn").on("click", function () {
+                const $btn = $(this);
+                $btn.prop("disabled", true);
+                opts.onToggleBillFolding(
+                    row.folded_rr_name,
+                    row.is_bill_folded ? 0 : 1,
+                    function () { d.hide(); },
+                    "",
+                    function () { $btn.prop("disabled", false); }
+                );
+            });
+        }
         d.show();
     };
 
@@ -2644,11 +3482,38 @@
         const closingBalance = Number(opts.closingBalance != null ? opts.closingBalance : openingBalance + totalIncome - totalExpense);
         const showOpeningRow = opts.showOpeningRow !== false;
         const showBalance = opts.showBalance !== false;
+        const recentlyExpandedRrName = String(opts.recentlyExpandedRrName || "").trim();
         const footerLabel = opts.footerLabel || `本期发生与期末结余（共 ${rows.length} 笔）：`;
         const emptyText = opts.emptyText || `当前账期 ${periodMonth} 暂无账单流水记录`;
+        const excludedUnlinked = Array.isArray(opts.excludedUnlinkedExpenses) ? opts.excludedUnlinkedExpenses : [];
         const esc = frappe.utils.escape_html;
 
+        let guardBannerHtml = "";
+        if (excludedUnlinked.length > 0) {
+            const blockedTotal = excludedUnlinked.reduce((acc, item) => acc + Number(item.amount || 0), 0);
+            const previewItems = excludedUnlinked.slice(0, 5).map((item) => {
+                return `${esc(item.account_name || "-")} ${esc(item.posting_date || "-")} ${esc(item.voucher_no || "-")} (${AshanUI.formatMoney(item.amount || 0)})`;
+            }).join("；");
+            const moreSuffix = excludedUnlinked.length > 5 ? ` 等共 ${excludedUnlinked.length} 笔` : "";
+            guardBannerHtml = `
+                <div class="ashan-billing-guard-banner">
+                    <div>
+                        <span class="ashan-billing-guard-banner-title">⛔ 已拦截 ${excludedUnlinked.length} 笔无整算单支出（合计 ${AshanUI.formatMoney(blockedTotal)}），未计入当前账单明细：</span>
+                        <span class="ashan-billing-guard-banner-items">${previewItems}${esc(moreSuffix)}</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        const formatQtyText = function (rawQty) {
+            if (rawQty == null || rawQty === "") return "";
+            const num = Number(rawQty);
+            if (!Number.isFinite(num) || num <= 0) return "";
+            return Math.abs(num - Math.round(num)) < 1e-6 ? String(Math.round(num)) : num.toFixed(2);
+        };
+
         let html = `
+            ${guardBannerHtml}
             <div class="ashan-billing-table-scroll">
                 <table class="ashan-billing-table">
                     <colgroup>
@@ -2656,12 +3521,17 @@
                         <col class="ashan-billing-col-date">
                         <col class="ashan-billing-col-item">
                         <col class="ashan-billing-col-spec">
+                        <col class="ashan-billing-col-qty">
+                        <col class="ashan-billing-col-uom">
+                        <col class="ashan-billing-col-rate">
                         <col class="ashan-billing-col-money">
                         <col class="ashan-billing-col-money">
                         <col class="ashan-billing-col-balance">
                         <col class="ashan-billing-col-remark">
                         <col class="ashan-billing-col-vtype">
-                        <col class="ashan-billing-col-vno">
+                        <col class="ashan-billing-col-sno">
+                        <col class="ashan-billing-col-stype">
+                        <col class="ashan-billing-col-pvno">
                         <col class="ashan-billing-col-counterparty">
                         <col class="ashan-billing-col-inv">
                         <col class="ashan-billing-col-creator">
@@ -2672,12 +3542,17 @@
                             <th class="ashan-billing-col-center ashan-billing-col-date">记账日期</th>
                             <th class="ashan-billing-col-left ashan-billing-col-item">项目</th>
                             <th class="ashan-billing-col-left ashan-billing-col-spec">规格</th>
+                            <th class="ashan-billing-col-right ashan-billing-col-qty">数量</th>
+                            <th class="ashan-billing-col-center ashan-billing-col-uom">单位</th>
+                            <th class="ashan-billing-col-right ashan-billing-col-rate">单价</th>
                             <th class="ashan-billing-col-right ashan-billing-col-money">收入</th>
                             <th class="ashan-billing-col-right ashan-billing-col-money">支出</th>
                             <th class="ashan-billing-col-right ashan-billing-col-balance">结余</th>
                             <th class="ashan-billing-col-left ashan-billing-col-remark">备注</th>
                             <th class="ashan-billing-col-center ashan-billing-col-vtype">凭证类型</th>
-                            <th class="ashan-billing-col-center ashan-billing-col-vno">凭证号</th>
+                            <th class="ashan-billing-col-center ashan-billing-col-sno">整算单号</th>
+                            <th class="ashan-billing-col-center ashan-billing-col-stype">整算类型</th>
+                            <th class="ashan-billing-col-center ashan-billing-col-pvno">付款凭证号</th>
                             <th class="ashan-billing-col-left ashan-billing-col-counterparty">对方公司</th>
                             <th class="ashan-billing-col-center ashan-billing-col-inv">发票号</th>
                             <th class="ashan-billing-col-center ashan-billing-col-creator">制单人</th>
@@ -2685,18 +3560,24 @@
                     </thead>
                     <tbody>`;
 
+        const openingDate = opts.openingDate || (periodMonth ? `${String(periodMonth).slice(0, 7)}-01` : "");
         if (showOpeningRow) {
             html += `
                         <tr class="ashan-billing-opening-row">
                             <td class="ashan-billing-col-center">0</td>
-                            <td class="ashan-billing-col-center">${esc(periodMonth)}-01</td>
+                            <td class="ashan-billing-col-center">${esc(openingDate)}</td>
                             <td class="ashan-billing-col-left"><strong>上期结转 (期初余额)</strong></td>
                             <td class="ashan-billing-col-left">-</td>
+                            <td class="ashan-billing-col-right"></td>
+                            <td class="ashan-billing-col-center"></td>
+                            <td class="ashan-billing-col-right"></td>
                             <td class="ashan-billing-col-right">-</td>
                             <td class="ashan-billing-col-right">-</td>
                             <td class="ashan-billing-col-right ashan-money-cell font-weight-bold ${openingBalance < 0 ? "text-danger" : ""}">${AshanUI.formatMoney(openingBalance)}</td>
                             <td class="ashan-billing-col-left">-</td>
                             <td class="ashan-billing-col-center">期初结转</td>
+                            <td class="ashan-billing-col-center">-</td>
+                            <td class="ashan-billing-col-center">-</td>
                             <td class="ashan-billing-col-center">-</td>
                             <td class="ashan-billing-col-left">-</td>
                             <td class="ashan-billing-col-center">-</td>
@@ -2705,7 +3586,7 @@
         }
 
         if (rows.length === 0) {
-            html += `<tr><td colspan="13" class="text-center text-muted p-4">${esc(emptyText)}</td></tr>`;
+            html += `<tr><td colspan="18" class="text-center text-muted p-4">${esc(emptyText)}</td></tr>`;
         } else {
             rows.forEach((r, idx) => {
                 const seq = r.seq != null ? r.seq : idx + 1;
@@ -2714,6 +3595,12 @@
                 const itemFull = r.item_name_full || itemName;
                 const spec = r.specification || "-";
                 const specFull = r.specification_full || spec;
+                const isFolded = Boolean(r.is_bill_folded);
+                const qtyCell = isFolded ? "" : formatQtyText(r.qty);
+                const uomCell = isFolded ? "" : String(r.uom || "").trim();
+                const rateCell = (isFolded || r.unit_price == null || r.unit_price === "" || Number(r.unit_price) <= 0)
+                    ? ""
+                    : AshanUI.formatMoney(r.unit_price);
                 const incomeNum = r.income != null ? r.income : r.debit;
                 const expenseNum = r.expense != null ? r.expense : r.credit;
                 const isExpense = !(incomeNum != null && Number(incomeNum) > 0);
@@ -2729,38 +3616,87 @@
                 const remark = r.remark || r.note || r.usage || "-";
                 const remarkFull = r.remark_full || remark;
                 const vTypeLabel = r.voucher_type_label || r.voucher_type || "-";
-                const vNo = r.voucher_no || r.reimbursement_no || "-";
-                const counterparty = isExpense ? (r.counterparty || "-") : "-";
+                const settlementNo = r.settlement_no || (r.voucher_type === "Reimbursement Request" ? (r.voucher_no || "-") : "-");
+                const settlementType = r.settlement_type || "-";
+                const pvList = Array.isArray(r.payment_vouchers) ? r.payment_vouchers : [];
+                const pvNo = r.payment_voucher_no || (r.voucher_type !== "Reimbursement Request" && r.voucher_type !== "Hardware Summary" ? (r.voucher_no || "-") : "-");
+                const pvFull = r.payment_voucher_no_full || pvNo;
+                const firstPv = pvList[0] || null;
+                const pvTargetNo = (firstPv && firstPv.voucher_no) || (pvNo && pvNo !== "-" ? pvNo : "");
+                const pvTargetType = (firstPv && firstPv.voucher_type) || r.payment_voucher_type || r.voucher_type || "";
+                const counterparty = r.counterparty || "-";
                 const cpUnreg = isExpense && counterparty !== "-" && r.is_registered_supplier === false;
                 const cpCls = cpUnreg ? "ashan-billing-counterparty-unregistered" : "";
                 const invNo = r.invoice_no || "-";
                 const creator = r.creator || "-";
 
-                const vNoHtml = vNo && vNo !== "-"
-                    ? `<button type="button" class="ashan-billing-voucher-link" data-idx="${idx}" title="点击直达系统原始单据">${esc(vNo)}</button>`
+                const sNoHtml = settlementNo && settlementNo !== "-"
+                    ? `<button type="button" class="ashan-billing-voucher-link" data-vtype="Reimbursement Request" data-vno="${esc(settlementNo)}" title="点击直达整算单">${esc(settlementNo)}</button>`
                     : "-";
+                const pvNoHtml = pvNo && pvNo !== "-" && pvTargetNo
+                    ? `<button type="button" class="ashan-billing-voucher-link" data-vtype="${esc(pvTargetType)}" data-vno="${esc(pvTargetNo)}" title="点击直达付款凭证">${esc(pvNo)}</button>`
+                    : esc(pvNo || "-");
+                const pvForce = pvFull && pvFull !== pvNo ? ' data-tooltip-force="1"' : "";
                 const invHtml = invNo === "无票"
                     ? `<span class="ashan-billing-no-inv-text">无票</span>`
                     : esc(invNo);
-                const rowCls = r.is_highlight || itemName === "五金一批"
-                    ? "ashan-billing-row-clickable ashan-billing-row-highlight"
-                    : "ashan-billing-row-clickable";
+                const isJustExpanded = Boolean(
+                    recentlyExpandedRrName
+                    && !isFolded
+                    && r.folded_rr_name === recentlyExpandedRrName
+                );
+                const prevRow = idx > 0 ? rows[idx - 1] : null;
+                const isFirstJustExpanded = Boolean(
+                    isJustExpanded
+                    && !(prevRow && !prevRow.is_bill_folded && prevRow.folded_rr_name === recentlyExpandedRrName)
+                );
+                const rowClasses = ["ashan-billing-row-clickable"];
+                if (r.is_highlight || itemName === "五金一批") {
+                    rowClasses.push("ashan-billing-row-highlight");
+                }
+                if (isJustExpanded) {
+                    rowClasses.push("ashan-billing-row-just-expanded");
+                }
+                const rowCls = rowClasses.join(" ");
 
-                const itemForce = itemFull !== itemName ? ' data-tooltip-force="1"' : "";
+                const foldedCount = Number(r.folded_item_count || (Array.isArray(r.folded_items) ? r.folded_items.length : 0) || 0);
+                const itemTooltip = isFolded
+                    ? `${itemFull}（已折叠，共 ${foldedCount} 项明细）`
+                    : itemFull;
+                const itemForce = (itemFull !== itemName || isFolded) ? ' data-tooltip-force="1"' : "";
                 const specForce = specFull !== spec ? ' data-tooltip-force="1"' : "";
+                const canToggleInline = Boolean(
+                    r.folded_rr_name
+                    && opts.canToggleBillFolding
+                    && typeof opts.onToggleBillFolding === "function"
+                    && (isFolded || foldedCount > 1)
+                );
+                const toggleBtnText = isFolded ? "展开" : "折叠";
+                const toggleBtnTitle = isFolded ? "展开为原始明细行" : "折叠该整算单明细";
+                const expandedBadgeHtml = isFirstJustExpanded
+                    ? `<span class="ashan-billing-expanded-badge" title="刚刚从折叠行展开">刚展开</span>`
+                    : "";
+                const itemCellHtml = (canToggleInline || expandedBadgeHtml)
+                    ? `<div class="ashan-billing-item-wrap"><strong class="ashan-billing-item-title">${esc(itemName)}</strong>${expandedBadgeHtml}${canToggleInline ? `<button type="button" class="ashan-billing-fold-toggle-btn" data-idx="${idx}" data-next="${isFolded ? 0 : 1}" title="${toggleBtnTitle}">${toggleBtnText}</button>` : ""}</div>`
+                    : `<strong>${esc(itemName)}</strong>`;
 
                 html += `
                     <tr class="${rowCls}" data-idx="${idx}">
                         <td class="ashan-billing-col-center">${seq}</td>
                         <td class="ashan-billing-col-center">${esc(pDate)}</td>
-                        <td class="ashan-billing-col-left" data-tooltip="${esc(itemFull)}" data-tooltip-label="项目"${itemForce}><strong>${esc(itemName)}</strong></td>
+                        <td class="ashan-billing-col-left" data-tooltip="${esc(itemTooltip)}" data-tooltip-label="项目"${itemForce}>${itemCellHtml}</td>
                         <td class="ashan-billing-col-left" data-tooltip="${esc(specFull)}" data-tooltip-label="规格"${specForce}>${esc(spec)}</td>
+                        <td class="ashan-billing-col-right">${esc(qtyCell)}</td>
+                        <td class="ashan-billing-col-center">${esc(uomCell)}</td>
+                        <td class="ashan-billing-col-right ashan-money-cell">${esc(rateCell)}</td>
                         <td class="ashan-billing-col-right ashan-money-cell ${incomeCell !== "-" ? "ashan-billing-income-val" : ""}">${incomeCell}</td>
                         <td class="ashan-billing-col-right ashan-money-cell ${expenseCell !== "-" ? "ashan-billing-expense-val" : ""}">${expenseCell}</td>
                         <td class="ashan-billing-col-right ashan-money-cell font-weight-bold ${balNegCls}">${balCell}</td>
                         <td class="ashan-billing-col-left" data-tooltip="${esc(remarkFull)}" data-tooltip-label="备注">${esc(remark)}</td>
                         <td class="ashan-billing-col-center">${esc(vTypeLabel)}</td>
-                        <td class="ashan-billing-col-center" data-tooltip="${esc(vNo)}" data-tooltip-label="凭证号">${vNoHtml}</td>
+                        <td class="ashan-billing-col-center" data-tooltip="${esc(settlementNo)}" data-tooltip-label="整算单号">${sNoHtml}</td>
+                        <td class="ashan-billing-col-center">${esc(settlementType)}</td>
+                        <td class="ashan-billing-col-center" data-tooltip="${esc(pvFull)}" data-tooltip-label="付款凭证号"${pvForce}>${pvNoHtml}</td>
                         <td class="ashan-billing-col-left ${cpCls}" data-tooltip="${esc(counterparty)}" data-tooltip-label="对方公司">${esc(counterparty)}</td>
                         <td class="ashan-billing-col-center" data-tooltip="${esc(invNo)}" data-tooltip-label="发票号">${invHtml}</td>
                         <td class="ashan-billing-col-center">${esc(creator)}</td>
@@ -2776,11 +3712,11 @@
                     </tbody>
                     <tfoot>
                         <tr>
-                            <td colspan="4" class="ashan-billing-col-right">${esc(footerLabel)}</td>
+                            <td colspan="7" class="ashan-billing-col-right">${esc(footerLabel)}</td>
                             <td class="ashan-billing-col-right ashan-money-cell ashan-billing-income-val">${totalIncome > 0 ? AshanUI.formatMoney(totalIncome) : "-"}</td>
                             <td class="ashan-billing-col-right ashan-money-cell">${AshanUI.formatMoney(totalExpense)}</td>
                             <td class="ashan-billing-col-right ashan-money-cell ${footerClosingCls}">${footerClosingCell}</td>
-                            <td colspan="6"></td>
+                            <td colspan="8"></td>
                         </tr>
                     </tfoot>
                 </table>
@@ -2790,12 +3726,31 @@
         $mount.html(html);
         AshanUI.bindHoverTooltip($mount);
 
+        $mount.find(".ashan-billing-fold-toggle-btn").on("click", function (e) {
+            e.stopPropagation();
+            const $btn = $(this);
+            const idx = Number($btn.data("idx"));
+            const nextVal = Number($btn.data("next"));
+            const row = rows[idx];
+            if (row && row.folded_rr_name && typeof opts.onToggleBillFolding === "function") {
+                $btn.prop("disabled", true);
+                opts.onToggleBillFolding(
+                    row.folded_rr_name,
+                    nextVal ? 1 : 0,
+                    function () { $btn.prop("disabled", false); },
+                    row.fold_remark || "",
+                    function () { $btn.prop("disabled", false); }
+                );
+            }
+        });
+
         $mount.find(".ashan-billing-voucher-link").on("click", function (e) {
             e.stopPropagation();
-            const idx = Number($(this).data("idx"));
-            const row = rows[idx];
-            if (row) {
-                AshanUI.openBillingVoucher(row.voucher_type, row.voucher_no || row.reimbursement_no);
+            const $link = $(this);
+            const targetType = $link.attr("data-vtype") || "";
+            const targetNo = $link.attr("data-vno") || "";
+            if (targetNo && targetNo !== "-") {
+                AshanUI.openBillingVoucher(targetType, targetNo);
             }
         });
 
@@ -2806,6 +3761,199 @@
                 opts.onRowClick(row);
             }
         });
+    };
+
+    /* =========================================================================
+       Shared Modal: 账单资金互转 / 外部收入录单（祺富与吉众双工作台共用）
+       ========================================================================= */
+    AshanUI.showBillingTransferIncomeModal = function (opts) {
+        opts = opts || {};
+        const companyLabel = opts.companyLabel || "账单";
+        const accounts = Array.isArray(opts.accounts) ? opts.accounts : [];
+        const incomeContraAccounts = Array.isArray(opts.incomeContraAccounts) ? opts.incomeContraAccounts : [];
+        const endpoint = String(opts.endpoint || "").trim();
+        if (!endpoint) {
+            frappe.msgprint("未配置记账提交接口。");
+            return;
+        }
+        if (!accounts.length) {
+            frappe.msgprint("未找到当前公司启用的现金或银行账户，请先在科目表中配置。");
+            return;
+        }
+
+        const esc = frappe.utils.escape_html;
+        const accountOptions = accounts.map(a => ({
+            label: `${a.account_name}（${a.account_type === "Bank" ? "银行" : "现金"}）`,
+            value: a.account,
+        }));
+        const contraMap = {};
+        const contraOptions = incomeContraAccounts.map(c => {
+            contraMap[c.account] = c;
+            return { label: c.account_name || c.account, value: c.account };
+        });
+
+        const preferredAcc = opts.activeAccount && accounts.some(a => a.account === opts.activeAccount)
+            ? opts.activeAccount
+            : accountOptions[0].value;
+        const altAccObj = accountOptions.find(a => a.value !== preferredAcc) || accountOptions[0];
+        const defaultContra = contraOptions.length ? contraOptions[0].value : "";
+        const defaultDate = (window.AshanUI && typeof window.AshanUI.getWorkDate === "function")
+            ? window.AshanUI.getWorkDate()
+            : ((window.AshanWorkContext && typeof window.AshanWorkContext.getWorkDate === "function" && window.AshanWorkContext.getWorkDate()) || frappe.datetime.now_date());
+
+        let currentMode = "internal_transfer";
+
+        const d = new frappe.ui.Dialog({
+            title: `${companyLabel} · 资金互转 / 收入`,
+            static: true,
+            secondary_action_label: "取消",
+            secondary_action: function () {
+                d.hide();
+            },
+            fields: [
+                { fieldtype: "HTML", fieldname: "mode_switch_html" },
+                { label: "记账日期", fieldname: "posting_date", fieldtype: "Date", default: defaultDate, reqd: 1 },
+                { label: "转出账户", fieldname: "paid_from_account", fieldtype: "Select", options: accountOptions, default: preferredAcc, reqd: 1 },
+                { label: "转入账户", fieldname: "paid_to_account", fieldtype: "Select", options: accountOptions, default: altAccObj.value, reqd: 1 },
+                { label: "收款账户", fieldname: "income_to_account", fieldtype: "Select", options: accountOptions, default: preferredAcc },
+                { label: "收入来源科目", fieldname: "contra_account", fieldtype: "Select", options: contraOptions, default: defaultContra },
+                { label: "客户名称", fieldname: "party", fieldtype: "Link", options: "Customer" },
+                { label: "项目名称", fieldname: "item_name", fieldtype: "Data", reqd: 1, description: "纯金额凭证（不录数量、规格、单价，不生成整算单）" },
+                { label: "金额 (元)", fieldname: "amount", fieldtype: "Currency", reqd: 1 },
+                { label: "业务备注", fieldname: "remarks", fieldtype: "Small Text" },
+            ],
+            primary_action_label: "提交并过账生效",
+            primary_action: function (values) {
+                const itemName = String(values.item_name || "").trim();
+                const amt = Number(values.amount || 0);
+                if (!itemName) {
+                    frappe.msgprint("请填写项目名称。");
+                    return;
+                }
+                if (!Number.isFinite(amt) || amt <= 0) {
+                    frappe.msgprint("金额必须大于 0。");
+                    return;
+                }
+
+                const args = {
+                    entry_mode: currentMode,
+                    posting_date: values.posting_date,
+                    item_name: itemName,
+                    amount: amt,
+                    remarks: values.remarks || "",
+                };
+
+                if (currentMode === "internal_transfer") {
+                    if (!values.paid_from_account || !values.paid_to_account) {
+                        frappe.msgprint("请选择转出账户和转入账户。");
+                        return;
+                    }
+                    if (values.paid_from_account === values.paid_to_account) {
+                        frappe.msgprint("转出账户与转入账户不能相同。");
+                        return;
+                    }
+                    args.paid_from_account = values.paid_from_account;
+                    args.paid_to_account = values.paid_to_account;
+                } else {
+                    if (!values.income_to_account || !values.contra_account) {
+                        frappe.msgprint("请选择收款账户与收入来源科目。");
+                        return;
+                    }
+                    const contraMeta = contraMap[values.contra_account] || {};
+                    if (contraMeta.account_type === "Receivable" && !String(values.party || "").trim()) {
+                        frappe.msgprint("所选收入来源科目为应收账款，请选择客户名称。");
+                        return;
+                    }
+                    args.paid_to_account = values.income_to_account;
+                    args.contra_account = values.contra_account;
+                    args.party = values.party || "";
+                }
+
+                frappe.call({
+                    method: endpoint,
+                    args: args,
+                    freeze: true,
+                    freeze_message: "正在过账会计总账...",
+                    callback: function (r) {
+                        if (r.message && r.message.status === "ok") {
+                            frappe.show_alert({ message: r.message.message, indicator: "green" });
+                            d.hide();
+                            if (typeof opts.onSuccess === "function") {
+                                opts.onSuccess(r.message, currentMode);
+                            }
+                        }
+                    },
+                });
+            },
+        });
+
+        function applyModeState() {
+            const isTransfer = currentMode === "internal_transfer";
+            if (!isTransfer) {
+                d.set_df_property("income_to_account", "options", accountOptions);
+                d.set_df_property("contra_account", "options", contraOptions);
+                if (!d.get_value("income_to_account") && preferredAcc) {
+                    d.set_value("income_to_account", preferredAcc);
+                }
+                if (!d.get_value("contra_account") && defaultContra) {
+                    d.set_value("contra_account", defaultContra);
+                }
+            }
+            const contraVal = d.get_value("contra_account") || defaultContra;
+            const contraMeta = contraMap[contraVal] || {};
+            const needCustomer = !isTransfer && contraMeta.account_type === "Receivable";
+
+            d.set_df_property("paid_from_account", "hidden", isTransfer ? 0 : 1);
+            d.set_df_property("paid_from_account", "reqd", isTransfer ? 1 : 0);
+            d.set_df_property("paid_to_account", "hidden", isTransfer ? 0 : 1);
+            d.set_df_property("paid_to_account", "reqd", isTransfer ? 1 : 0);
+
+            d.set_df_property("income_to_account", "hidden", isTransfer ? 1 : 0);
+            d.set_df_property("income_to_account", "reqd", isTransfer ? 0 : 1);
+            d.set_df_property("contra_account", "hidden", isTransfer ? 1 : 0);
+            d.set_df_property("contra_account", "reqd", isTransfer ? 0 : 1);
+            d.set_df_property("party", "hidden", needCustomer ? 0 : 1);
+            d.set_df_property("party", "reqd", needCustomer ? 1 : 0);
+            if (!needCustomer && d.get_value("party")) {
+                d.set_value("party", "");
+            }
+
+            const hintText = isTransfer
+                ? "同公司银行/现金账簿间内部调拨（转出记支出、转入记收入）"
+                : "外部款项入账（借记银行/现金收款账户，贷记真实收入/应收/借款科目）";
+            const $wrap = d.fields_dict.mode_switch_html.$wrapper;
+            $wrap.find(".ashan-segment-btn").each(function () {
+                const $btn = $(this);
+                $btn.toggleClass("active", $btn.data("mode") === currentMode);
+            });
+            $wrap.find(".ashan-billing-transfer-mode-hint").text(hintText);
+        }
+
+        const switchHtml = `
+            <div class="ashan-billing-transfer-switch-bar">
+                <div class="ashan-segmented-control" role="tablist" aria-label="录单模式切换">
+                    <button type="button" class="ashan-segment-btn active" data-mode="internal_transfer">内部互转</button>
+                    <button type="button" class="ashan-segment-btn" data-mode="external_income">外部收入</button>
+                </div>
+                <span class="ashan-billing-transfer-mode-hint">${esc("同公司银行/现金账簿间内部调拨（转出记支出、转入记收入）")}</span>
+            </div>
+        `;
+        d.fields_dict.mode_switch_html.$wrapper.html(switchHtml);
+        d.fields_dict.mode_switch_html.$wrapper.on("click", ".ashan-segment-btn", function () {
+            const nextMode = $(this).data("mode");
+            if (nextMode && nextMode !== currentMode) {
+                currentMode = nextMode;
+                applyModeState();
+            }
+        });
+        if (d.fields_dict.contra_account && d.fields_dict.contra_account.$input) {
+            d.fields_dict.contra_account.$input.on("change", function () {
+                applyModeState();
+            });
+        }
+
+        d.show();
+        applyModeState();
     };
 
     /* =========================================================================
@@ -2859,6 +4007,9 @@
                 escBound = true;
                 $(document).on("keydown.ashanWsDrawer", function (e) {
                     if (e.key !== "Escape" || !AshanUI.workspaceDrawer.isOpen()) return;
+                    if ($("#ashan-reim-print-preview-overlay").length) return;
+                    if (document.querySelector(".modal.in, .modal.show")) return;
+                    if (document.querySelector(".ashan-suggest-dropdown.is-open, .picker-suggest-dropdown.is-open")) return;
                     const $audit = dom && dom.$drawer ? dom.$drawer.find("#picker-audit-drawer.is-open") : $();
                     if ($audit.length) {
                         AshanUI.workspaceDrawer.closeAudit();
@@ -3000,6 +4151,9 @@
                 d.$body.scrollTop(0);
                 d.$backdrop.addClass("is-open");
                 d.$drawer.addClass("is-open");
+                if (typeof window.AshanUI._reconcileModalLayers === "function") {
+                    window.AshanUI._reconcileModalLayers();
+                }
                 return { $drawer: d.$drawer, $body: d.$body, $footer: d.$footer, seq };
             },
             update(opts) {
@@ -3014,6 +4168,9 @@
                 }
                 d.$backdrop.addClass("is-open");
                 d.$drawer.addClass("is-open");
+                if (typeof window.AshanUI._reconcileModalLayers === "function") {
+                    window.AshanUI._reconcileModalLayers();
+                }
                 return { $drawer: d.$drawer, $body: d.$body, $footer: d.$footer, seq };
             },
             mountAuditDrawer($overlay, $auditDrawer) {
@@ -3321,18 +4478,613 @@
         "Material Request": "采购申请单",
         "Purchase Order": "采购订单",
         "Purchase Receipt": "采购入库单",
+        "Tax Invoice": "税局发票",
         "Purchase Invoice": "采购发票",
         "Reimbursement Request": "整算单",
         "Payment Entry": "付款凭证",
         "Stock Entry": "领料出库单",
+        "Journal Entry": "日记账凭证",
     };
 
     function defaultDocStatusHtml(doctype, status, docstatus) {
         const ds = Number(docstatus || 0);
         if (ds === 0) return '<span class="ashan-status-badge ashan-status-yellow">草稿</span>';
         if (ds === 2) return '<span class="ashan-status-badge ashan-status-gray">已作废</span>';
-        return `<span class="ashan-status-badge ashan-status-green">${frappe.utils.escape_html(status || "已提交")}</span>`;
+        const st = String(status || "").trim();
+        if (doctype === "Payment Entry" || doctype === "Journal Entry" || doctype === "Stock Entry") {
+            return '<span class="ashan-status-badge ashan-status-green">已过账</span>';
+        }
+        const labelMap = {
+            Submitted: "已提交",
+            Paid: "已结清",
+            Unpaid: "待付款",
+            "Partly Paid": "部分付款",
+            Completed: "已完成",
+            "To Bill": "待开票",
+            "To Receive": "待入库",
+            "To Receive and Bill": "待入库开票",
+            Ordered: "已下单",
+            Pending: "待处理",
+            Closed: "已关闭",
+        };
+        const zh = labelMap[st] || st || "已提交";
+        const badgeCls = ["待付款", "部分付款"].includes(zh) ? "ashan-status-yellow" : "ashan-status-green";
+        return `<span class="ashan-status-badge ${badgeCls}">${frappe.utils.escape_html(zh)}</span>`;
     }
+
+    AshanUI.buildFlowTraceabilityHtml = function (flowTrace, fallbackUpstream, fallbackDownstream, opts) {
+        opts = opts || {};
+        const esc = frappe.utils.escape_html;
+        const moneyFn = typeof opts.formatMoney === "function" ? opts.formatMoney : AshanUI.formatMoney;
+        const nodes = (flowTrace && Array.isArray(flowTrace.nodes) && flowTrace.nodes.length)
+            ? flowTrace.nodes
+            : []
+                .concat((fallbackUpstream || []).map((n) => Object.assign({ is_current: false }, n)))
+                .concat((fallbackDownstream || []).map((n) => Object.assign({ is_current: false }, n)));
+
+        if (!nodes.length) {
+            return `
+                <div class="picker-doc-flow-card">
+                    <div class="picker-doc-flow-title picker-flow-empty-hint">当前单据无关联上下游单据（独立单据）</div>
+                </div>
+            `;
+        }
+
+        const originLabel = (flowTrace && flowTrace.origin_label) || "";
+        const pay = (flowTrace && flowTrace.payment_summary) || {};
+        let payHtml = "";
+        if (pay.applicable) {
+            const totalAmt = moneyFn(pay.total_amount || 0);
+            const paidAmt = moneyFn(pay.paid_amount || 0);
+            const outAmt = moneyFn(pay.outstanding_amount || 0);
+            const cls = Number(pay.outstanding_amount || 0) <= 0.01 && (Number(pay.paid_amount || 0) > 0 || Number(pay.payment_count || 0) > 0)
+                ? "is-settled"
+                : (Number(pay.outstanding_amount || 0) > 0.01 ? "is-unpaid" : "");
+            const acctText = (pay.accounts_used && pay.accounts_used.length)
+                ? ` · 账单: ${esc(pay.accounts_used.join("、"))}`
+                : "";
+            payHtml = `
+                <span class="ashan-flow-pay-summary ${cls}">
+                    <span>付款状态: <strong>${esc(pay.payment_status_label || "-")}</strong></span>
+                    <span>｜ 总额 ${totalAmt}</span>
+                    <span>｜ 已付 ${paidAmt}</span>
+                    <span>｜ 距离结清差 ${outAmt}${acctText}</span>
+                </span>
+            `;
+        }
+
+        const nodeRowsHtml = nodes.map((node) => {
+            const dt = node.doctype || "";
+            const dtLabel = node.doctype_label || DOC_TYPE_LABELS[dt] || dt;
+            const statusText = node.status_label || node.status || (Number(node.docstatus) === 0 ? "草稿" : "已提交");
+            const ds = Number(node.docstatus || 0);
+            let badgeCls = "ashan-status-blue";
+            let dotCls = "is-submitted";
+            if (dt === "Tax Invoice") {
+                if (statusText === "已录入") {
+                    badgeCls = "ashan-status-green";
+                    dotCls = "is-settled";
+                } else if (statusText === "已对冲") {
+                    badgeCls = "ashan-status-purple";
+                    dotCls = "is-submitted";
+                } else if (statusText === "已废弃" || statusText === "废弃冲突") {
+                    badgeCls = "ashan-status-gray";
+                    dotCls = "";
+                } else {
+                    badgeCls = "ashan-status-yellow";
+                    dotCls = "is-draft";
+                }
+            } else if (ds === 0) {
+                badgeCls = "ashan-status-yellow";
+                dotCls = "is-draft";
+            } else if (ds === 2) {
+                badgeCls = "ashan-status-gray";
+                dotCls = "";
+            } else if (["已结清", "已过账", "已完成", "Paid"].includes(statusText)) {
+                badgeCls = "ashan-status-green";
+                dotCls = "is-settled";
+            } else if (["部分付款", "待付款", "Unpaid", "Partly Paid"].includes(statusText)) {
+                badgeCls = "ashan-status-yellow";
+                dotCls = "is-draft";
+            }
+            if (node.is_current) {
+                dotCls = "is-current";
+            }
+
+            const bizDate = node.posting_date || node.date || "-";
+            const createTime = node.creation || "-";
+            const ownerName = node.owner_fullname || node.owner || "-";
+            const hintParts = [];
+            if (node.biz_mode) hintParts.push(node.biz_mode);
+            if (node.role_hint && node.role_hint !== node.biz_mode) hintParts.push(node.role_hint);
+            const hintText = hintParts.join(" · ");
+
+            const amtVal = Number(node.amount != null ? node.amount : (node.grand_total || 0));
+            const outVal = Number(node.outstanding_amount || 0);
+            const amtHtml = amtVal > 0 ? moneyFn(amtVal) : "-";
+            const outHtml = (["Purchase Invoice", "Reimbursement Request"].includes(dt) && ds === 1 && outVal > 0.01)
+                ? `<span class="ashan-flow-step-outstanding">(待付 ${moneyFn(outVal)})</span>`
+                : "";
+
+            const stepCls = node.is_current
+                ? "ashan-flow-step is-current"
+                : "ashan-flow-step is-clickable picker-doc-modal-link";
+            const linkAttrs = node.is_current
+                ? ""
+                : `data-doctype="${esc(dt)}" data-name="${esc(node.name || "")}" title="点击就地穿透查看 ${esc(dtLabel)} ${esc(node.name || "")}"`;
+
+            return `
+                <div class="${stepCls}" ${linkAttrs}>
+                    <span class="ashan-flow-step-dot ${dotCls}"></span>
+                    <div class="ashan-flow-step-top">
+                        <div class="ashan-flow-step-left">
+                            <span class="ashan-flow-step-type">${esc(dtLabel)}:</span>
+                            <span class="ashan-flow-step-name">${esc(node.name || "-")}</span>
+                            <span class="ashan-status-badge ${badgeCls}">${esc(statusText)}</span>
+                            ${node.is_current ? '<span class="ashan-flow-current-tag">当前查看</span>' : ""}
+                        </div>
+                        <div class="ashan-flow-step-dates">
+                            业务日期 ${esc(bizDate)} · 创建 ${esc(createTime)}
+                        </div>
+                    </div>
+                    <div class="ashan-flow-step-bottom">
+                        <div class="ashan-flow-step-meta">
+                            <span>制单: <strong>${esc(ownerName)}</strong></span>
+                            ${hintText ? `<span>说明: ${esc(hintText)}</span>` : ""}
+                        </div>
+                        <div class="ashan-flow-step-amounts">
+                            <span>${amtHtml}</span>
+                            ${outHtml}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join("");
+
+        const rrBundleRows = (flowTrace && flowTrace.compact_multi_invoice && Array.isArray(flowTrace.rr_bundle_rows))
+            ? flowTrace.rr_bundle_rows
+            : [];
+        const rrBundleHtml = rrBundleRows.length ? `
+            <div class="ashan-flow-bundle-wrap">
+                <div class="ashan-flow-bundle-head">
+                    <span>关联发票与付款明细 (${rrBundleRows.length} 张)</span>
+                </div>
+                <div class="ashan-table-wrapper ashan-flow-bundle-table-wrap">
+                    <table class="ashan-data-table ashan-flow-bundle-table">
+                        <thead>
+                            <tr>
+                                <th class="ashan-cell-center col-w-seq">#</th>
+                                <th>税局发票</th>
+                                <th>销售方 / 明细</th>
+                                <th>采购发票</th>
+                                <th>付款凭证</th>
+                                <th class="ashan-cell-center">状态</th>
+                                <th class="ashan-th-right">金额</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${rrBundleRows.map((row, idx) => {
+                                const tiLink = row.tax_invoice_no
+                                    ? `<button type="button" class="ashan-link-drill picker-doc-modal-link" data-doctype="Tax Invoice" data-name="${esc(row.tax_invoice_no)}">${esc(row.tax_invoice_no)}</button>`
+                                    : '<span class="ashan-text-muted">未关联</span>';
+                                const piLink = row.pi_name
+                                    ? `<button type="button" class="ashan-link-drill picker-doc-modal-link" data-doctype="Purchase Invoice" data-name="${esc(row.pi_name)}">${esc(row.pi_name)}</button>`
+                                    : "-";
+                                const peLinks = (row.payment_entries && row.payment_entries.length)
+                                    ? row.payment_entries.map((pe) => `<button type="button" class="ashan-link-drill picker-doc-modal-link" data-doctype="Payment Entry" data-name="${esc(pe.name)}">${esc(pe.name)}</button>`).join("、")
+                                    : '<span class="ashan-text-muted">-</span>';
+                                const sellerMeta = [row.seller_name, row.display_summary].filter(Boolean).join(" · ") || (row.role_hint || "-");
+                                const stCls = row.pi_status_label === "已结清" ? "ashan-status-green" : "ashan-status-yellow";
+                                return `
+                                    <tr>
+                                        <td class="ashan-cell-center">${idx + 1}</td>
+                                        <td class="info-mono">${tiLink}</td>
+                                        <td>${esc(sellerMeta)}</td>
+                                        <td class="info-mono">${piLink}</td>
+                                        <td class="info-mono">${peLinks}</td>
+                                        <td class="ashan-cell-center"><span class="ashan-status-badge ${stCls}">${esc(row.pi_status_label || "-")}</span></td>
+                                        <td class="ashan-money-cell">${moneyFn(row.amount)}</td>
+                                    </tr>
+                                `;
+                            }).join("")}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        ` : "";
+
+        const siblingBundles = (flowTrace && Array.isArray(flowTrace.sibling_bundles)) ? flowTrace.sibling_bundles : [];
+        const siblingBundlesHtml = siblingBundles.map((bundle) => {
+            const sibRows = (bundle.items || []).map((it, idx) => {
+                const tiLink = it.tax_invoice_no
+                    ? `<button type="button" class="ashan-link-drill picker-doc-modal-link" data-doctype="Tax Invoice" data-name="${esc(it.tax_invoice_no)}">${esc(it.tax_invoice_no)}</button>`
+                    : `<span class="ashan-text-muted">${esc(it.bill_no || "-")}</span>`;
+                const sellerDesc = [it.seller_name, it.display_summary].filter(Boolean).join(" · ") || (it.supplier || "-");
+                const stCls = it.status_label === "已结清" ? "ashan-status-green" : (it.docstatus === 0 ? "ashan-status-yellow" : "ashan-status-blue");
+                return `
+                    <tr>
+                        <td class="ashan-cell-center">${idx + 1}</td>
+                        <td class="info-mono">
+                            <button type="button" class="ashan-link-drill picker-doc-modal-link" data-doctype="Purchase Invoice" data-name="${esc(it.name)}">${esc(it.name)}</button>
+                        </td>
+                        <td class="info-mono">${tiLink}</td>
+                        <td>${esc(sellerDesc)}</td>
+                        <td class="ashan-cell-center"><span class="ashan-status-badge ${stCls}">${esc(it.status_label || "-")}</span></td>
+                        <td class="ashan-money-cell">${moneyFn(it.amount)}</td>
+                    </tr>
+                `;
+            }).join("");
+            return `
+                <div class="ashan-flow-siblings-wrap">
+                    <button type="button" class="ashan-flow-cancelled-toggle ashan-flow-siblings-toggle" data-label="同报销单 ${esc(bundle.rr_name)} 关联的其他发票 (${bundle.sibling_count} 张 · ${esc(moneyFn(bundle.sibling_total_amount))})">
+                        同报销单 ${esc(bundle.rr_name)} 关联的其他发票 (${bundle.sibling_count} 张 · ${moneyFn(bundle.sibling_total_amount)}) · 展开
+                    </button>
+                    <div class="ashan-flow-siblings-list ashan-hidden">
+                        <div class="ashan-table-wrapper ashan-flow-bundle-table-wrap">
+                            <table class="ashan-data-table ashan-flow-bundle-table">
+                                <thead>
+                                    <tr>
+                                        <th class="ashan-cell-center col-w-seq">#</th>
+                                        <th>采购发票</th>
+                                        <th>税局发票</th>
+                                        <th>销售方 / 明细</th>
+                                        <th class="ashan-cell-center">状态</th>
+                                        <th class="ashan-th-right">金额</th>
+                                    </tr>
+                                </thead>
+                                <tbody>${sibRows}</tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join("");
+
+        const cancelledNodes = (flowTrace && Array.isArray(flowTrace.cancelled_history)) ? flowTrace.cancelled_history : [];
+        const cancelledHtml = cancelledNodes.length ? `
+            <div class="ashan-flow-cancelled-wrap">
+                <button type="button" class="ashan-flow-cancelled-toggle" data-count="${cancelledNodes.length}">
+                    已冲销/修订历史凭证 (${cancelledNodes.length} 笔) · 展开
+                </button>
+                <div class="ashan-flow-cancelled-list ashan-hidden">
+                    ${cancelledNodes.map((cn) => {
+                        const dt = cn.doctype || "";
+                        const dtLabel = cn.doctype_label || DOC_TYPE_LABELS[dt] || dt;
+                        const amtVal = Number(cn.amount != null ? cn.amount : (cn.grand_total || 0));
+                        const repTag = cn.replaced_by
+                            ? `<span class="ashan-flow-replaced-tag">已修订为 ${esc(cn.replaced_by)}</span>`
+                            : "";
+                        return `
+                            <div class="ashan-flow-step is-cancelled is-clickable picker-doc-modal-link" data-doctype="${esc(dt)}" data-name="${esc(cn.name || "")}" title="查看已作废原单底稿">
+                                <div class="ashan-flow-step-top">
+                                    <div class="ashan-flow-step-left">
+                                        <span class="ashan-flow-step-type">${esc(dtLabel)}:</span>
+                                        <span class="ashan-flow-step-name is-cancelled">${esc(cn.name || "-")}</span>
+                                        <span class="ashan-status-badge ashan-status-gray">已作废冲销</span>
+                                        ${repTag}
+                                    </div>
+                                    <div class="ashan-flow-step-dates">
+                                        业务日期 ${esc(cn.posting_date || "-")} · 创建 ${esc(cn.creation || "-")}
+                                    </div>
+                                </div>
+                                <div class="ashan-flow-step-bottom">
+                                    <div class="ashan-flow-step-meta">
+                                        <span>制单: <strong>${esc(cn.owner_fullname || cn.owner || "-")}</strong></span>
+                                        ${cn.role_hint ? `<span>说明: ${esc(cn.role_hint)}</span>` : ""}
+                                    </div>
+                                    <div class="ashan-flow-step-amounts">
+                                        <span>${amtVal > 0 ? moneyFn(amtVal) : "-"}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    }).join("")}
+                </div>
+            </div>
+        ` : "";
+
+        return `
+            <div class="picker-doc-flow-card">
+                <div class="picker-doc-flow-title">
+                    <span>上下游业务全链路追溯</span>
+                    <div class="ashan-flow-header-meta">
+                        ${originLabel ? `<span class="ashan-flow-origin-pill">原始来源: ${esc(originLabel)}</span>` : ""}
+                        ${payHtml}
+                    </div>
+                </div>
+                <div class="ashan-flow-timeline">
+                    ${nodeRowsHtml}
+                </div>
+                ${rrBundleHtml}
+                ${siblingBundlesHtml}
+                ${cancelledHtml}
+            </div>
+        `;
+    };
+
+    AshanUI.bindFlowTraceEvents = function ($scope) {
+        if (!$scope || !$scope.length) return;
+        $scope.on("click.wsContent", ".ashan-flow-cancelled-toggle:not(.ashan-flow-siblings-toggle)", function () {
+            const $btn = $(this);
+            const count = $btn.attr("data-count") || "0";
+            const $list = $btn.closest(".ashan-flow-cancelled-wrap").find(".ashan-flow-cancelled-list");
+            const isHidden = $list.hasClass("ashan-hidden");
+            if (isHidden) {
+                $list.removeClass("ashan-hidden");
+                $btn.text(`收起已冲销/修订历史凭证 (${count} 笔)`);
+            } else {
+                $list.addClass("ashan-hidden");
+                $btn.text(`已冲销/修订历史凭证 (${count} 笔) · 展开`);
+            }
+        });
+        $scope.on("click.wsContent", ".ashan-flow-siblings-toggle", function () {
+            const $btn = $(this);
+            const baseLabel = $btn.attr("data-label") || "关联的其他发票";
+            const $list = $btn.closest(".ashan-flow-siblings-wrap").find(".ashan-flow-siblings-list");
+            const isHidden = $list.hasClass("ashan-hidden");
+            if (isHidden) {
+                $list.removeClass("ashan-hidden");
+                $btn.text(`${baseLabel} · 收起`);
+            } else {
+                $list.addClass("ashan-hidden");
+                $btn.text(`${baseLabel} · 展开`);
+            }
+        });
+    };
+
+    AshanUI.buildTaxInvoiceDetailBodyHtml = function (d, opts) {
+        opts = opts || {};
+        const esc = frappe.utils.escape_html;
+        const moneyFn = typeof opts.formatMoney === "function" ? opts.formatMoney : AshanUI.formatMoney;
+        const warnHtml = d.parse_warning
+            ? `<div class="ashan-dialog-note ashan-dialog-note--warn ashan-mb-3">${esc(d.parse_warning)}</div>`
+            : "";
+
+        const itemsHtml = (d.items || []).map((it, i) => {
+            const isVv = it.line_type === "车船税";
+            const isToll = it.line_type === "通行费";
+            const rowCls = isVv ? "row-vv-tax" : (isToll ? "row-toll" : "");
+            const tollDatePart = (it.pass_start_date || it.pass_end_date)
+                ? ` (${esc(it.pass_start_date || "")}~${esc(it.pass_end_date || "")})`
+                : "";
+            const tollExtra = (isToll && it.plate_number)
+                ? ` <span class="ashan-tax-toll-extra">${esc(it.plate_number)}${tollDatePart}</span>`
+                : "";
+            return `
+                <tr class="${rowCls}">
+                    <td class="ashan-cell-center">${i + 1}</td>
+                    <td>${esc(it.line_type || "商品")}${tollExtra}</td>
+                    <td>${esc(it.item_name || "-")}</td>
+                    <td>${esc(it.specification || "-")}</td>
+                    <td class="ashan-cell-center">${esc(it.uom || "-")}</td>
+                    <td class="ashan-money-cell">${it.qty != null ? flt(it.qty) : "-"}</td>
+                    <td class="ashan-money-cell">${it.unit_price ? moneyFn(it.unit_price) : "-"}</td>
+                    <td class="ashan-money-cell">${moneyFn(it.amount_without_tax)}</td>
+                    <td class="ashan-cell-center">${esc(it.tax_rate_label || (it.tax_rate ? `${it.tax_rate}%` : "-"))}</td>
+                    <td class="ashan-money-cell">${moneyFn(it.tax_amount)}</td>
+                    <td class="ashan-money-cell ashan-fw-700">${moneyFn(it.line_total)}</td>
+                </tr>
+            `;
+        }).join("") || '<tr><td colspan="11" class="ashan-empty-cell">暂无逐行明细</td></tr>';
+
+        const flowSectionHtml = opts.includeFlowTrace === false
+            ? ""
+            : AshanUI.buildFlowTraceabilityHtml(d.flow_trace, d.linked_upstream, d.linked_downstream, { formatMoney: moneyFn });
+
+        const expandPdf = Boolean(opts.expandPdf);
+        const pdfEmbedHtml = d.invoice_pdf
+            ? `
+                <div class="ashan-ws-section ashan-tax-pdf-section${expandPdf ? "" : " is-collapsed"}" id="tax-drawer-pdf-box">
+                    <div class="ashan-tax-section-head">
+                        <span>原始发票 PDF 凭证</span>
+                        <div class="ashan-flex-row">
+                            <a href="${esc(d.invoice_pdf)}" target="_blank" rel="noopener" class="btn btn-xs btn-default">新窗口打开</a>
+                            <button type="button" class="btn btn-xs btn-default tax-drawer-toggle-pdf">${expandPdf ? "收起预览" : "展开预览"}</button>
+                        </div>
+                    </div>
+                    <iframe class="ashan-pdf-preview-frame tax-drawer-pdf-frame${expandPdf ? "" : " ashan-hidden"}" src="${esc(d.invoice_pdf)}" title="原始发票PDF"></iframe>
+                </div>
+            `
+            : "";
+
+        return `
+            ${warnHtml}
+            <div class="ashan-tax-drawer-grid">
+                <div class="ashan-ws-section">
+                    <div class="ashan-tax-section-title">票面与交易方信息</div>
+                    <div class="ashan-tax-info-grid">
+                        <span class="k">发票号码</span><span class="v info-mono">${esc(d.invoice_no || d.name)}</span>
+                        <span class="k">开票日期</span><span class="v">${esc(d.issue_date || "-")}</span>
+                        <span class="k">发票类型</span><span class="v">${esc(d.invoice_type || "-")}</span>
+                        <span class="k">销售方</span><span class="v">${esc(d.seller_name || "-")} <span class="ashan-text-muted">(${esc(d.seller_tax_id || "无税号")})</span></span>
+                        <span class="k">购买方</span><span class="v">${esc(d.buyer_name || "-")} <span class="ashan-text-muted">(${esc(d.buyer_tax_id || "无税号")})</span></span>
+                        <span class="k">归属账套</span><span class="v">${esc(d.company || "未识别")}</span>
+                        <span class="k">开票人</span><span class="v">${esc(d.drawer || "-")}</span>
+                        ${d.remark ? `<span class="k">备注</span><span class="v ashan-tax-remark-box">${esc(d.remark)}</span>` : ""}
+                    </div>
+                </div>
+                <div class="ashan-ws-section">
+                    <div class="ashan-tax-section-title">金额构成与入账校验</div>
+                    <div class="ashan-tax-info-grid">
+                        <span class="k">不含税金额</span><span class="v ashan-money-cell">${moneyFn(d.amount_without_tax)}</span>
+                        <span class="k">增值税额</span><span class="v ashan-money-cell">${moneyFn(d.tax_amount)}</span>
+                        <span class="k">价税合计</span><span class="v ashan-money-cell ashan-fw-700">${moneyFn(d.invoice_grand_total)}</span>
+                        ${flt(d.remark_total) > 0 ? `<span class="k">备注核定合计</span><span class="v ashan-money-cell">${moneyFn(d.remark_total)}</span>` : ""}
+                        <span class="k">实际应付合计</span><span class="v ashan-money-cell ashan-fw-700">${moneyFn(d.payable_total)}</span>
+                        <span class="k">ERP 关联状态</span><span class="v">${d.matched_purchase_invoice ? esc(`${d.matched_purchase_invoice} (${d.match_status || "已匹配"})`) : "待录入"}</span>
+                        ${d.offset_invoice ? `<span class="k">对冲发票</span><span class="v">${esc(d.offset_invoice)} ${esc(d.offset_note || "")}</span>` : ""}
+                        ${d.abandoned_reason ? `<span class="k">废弃说明</span><span class="v">${esc(d.abandoned_reason)} ${esc(d.abandoned_note || "")}</span>` : ""}
+                    </div>
+                </div>
+            </div>
+            <div class="ashan-ws-section">
+                <div class="ashan-tax-section-title">逐行明细 (${(d.items || []).length} 项)</div>
+                <div class="ashan-table-wrapper">
+                    <table class="ashan-data-table ashan-tax-items-table">
+                        <thead>
+                            <tr>
+                                <th class="ashan-cell-center">#</th>
+                                <th>类型</th>
+                                <th>项目名称</th>
+                                <th>规格型号</th>
+                                <th class="ashan-cell-center">单位</th>
+                                <th class="ashan-th-right">数量</th>
+                                <th class="ashan-th-right">单价</th>
+                                <th class="ashan-th-right">不含税金额</th>
+                                <th class="ashan-cell-center">税率</th>
+                                <th class="ashan-th-right">税额</th>
+                                <th class="ashan-th-right">本行合计</th>
+                            </tr>
+                        </thead>
+                        <tbody>${itemsHtml}</tbody>
+                    </table>
+                </div>
+            </div>
+            ${flowSectionHtml}
+            ${pdfEmbedHtml}
+        `;
+    };
+
+    AshanUI.bindTaxInvoicePdfToggle = function ($drawer) {
+        if (!$drawer || !$drawer.length) return;
+        $drawer.on("click.wsContent", ".tax-drawer-toggle-pdf", function () {
+            const $box = $drawer.find("#tax-drawer-pdf-box");
+            const $frame = $box.find(".tax-drawer-pdf-frame");
+            const hidden = $frame.hasClass("ashan-hidden");
+            $frame.toggleClass("ashan-hidden", !hidden);
+            $box.toggleClass("is-collapsed", !hidden);
+            $(this).text(hidden ? "收起预览" : "展开预览");
+            if (hidden && $box.length && $box[0].scrollIntoView) {
+                $box[0].scrollIntoView({ behavior: "auto", block: "start" });
+            }
+        });
+    };
+
+    AshanUI.openAmendPaymentEntryModal = async function (doc, opts) {
+        opts = opts || {};
+        if (!doc || doc.doctype !== "Payment Entry") return;
+        const company = doc.company || "";
+        let accounts = [];
+        if (company) {
+            try {
+                const res = await frappe.call({
+                    method: "ashan_cn_procurement.reimbursement.api.get_quick_pay_accounts",
+                    args: { company: company },
+                });
+                accounts = (res && res.message && res.message.accounts) || [];
+            } catch (err) {
+                console.error("Failed to load accounts for payment amendment:", err);
+            }
+        }
+        const accountOptions = accounts.length
+            ? accounts.map((a) => ({ label: a.account_name || a.label || a.paid_from_account, value: a.paid_from_account }))
+            : [{ label: doc.paid_from_name || doc.paid_from || "默认账户", value: doc.paid_from || "" }];
+
+        const defaultAcc = (accounts.find((a) => a.paid_from_account === doc.paid_from) || {}).paid_from_account
+            || accountOptions[0].value;
+
+        const actionLabel = Number(doc.docstatus) === 2 ? __("确认修订并过账") : __("确认作废原单并修订过账");
+        const d = AshanUI.workspaceDrawer.createDialogAdapter({
+            title: __("修改付款凭证 · {0}", [doc.name]),
+            size: "medium",
+            static: true,
+            onBack: typeof opts.onBack === "function" ? opts.onBack : undefined,
+            fields: [
+                {
+                    fieldtype: "HTML",
+                    fieldname: "amend_notice_html",
+                    options: `<div class="ashan-pe-remarks-note">合规审计提示：已过账凭证将自动作废冲销 <strong>${frappe.utils.escape_html(doc.name)}</strong> 的总账分录，并按以下修改内容生成带修订编号的新过账凭证（保留完整修改轨迹）。</div>`,
+                },
+                {
+                    fieldname: "posting_date",
+                    label: __("付款/出账日期"),
+                    fieldtype: "Date",
+                    default: AshanUI.getWorkDate(doc.date),
+                    reqd: 1,
+                },
+                {
+                    fieldname: "paid_from_account",
+                    label: __("出账账单科目"),
+                    fieldtype: "Select",
+                    options: accountOptions,
+                    default: defaultAcc,
+                    reqd: 1,
+                },
+                {
+                    fieldname: "paid_amount",
+                    label: __("本次实付金额 (¥)"),
+                    fieldtype: "Currency",
+                    default: flt(doc.paid_amount || doc.grand_total),
+                    reqd: 1,
+                },
+                {
+                    fieldname: "reference_no",
+                    label: __("参考单号 / 交易流水号"),
+                    fieldtype: "Data",
+                    default: doc.reference_no || "",
+                },
+                {
+                    fieldname: "remarks",
+                    label: __("付款备注"),
+                    fieldtype: "Small Text",
+                    default: doc.remarks || "",
+                },
+            ],
+            primary_action_label: actionLabel,
+            secondary_action_label: __("取消"),
+            secondary_action: () => d.hide(),
+            primary_action: async (values) => {
+                if (!values.posting_date) {
+                    frappe.msgprint(__("请填写付款日期！"));
+                    return;
+                }
+                if (!values.paid_from_account) {
+                    frappe.msgprint(__("请选择出账账单科目！"));
+                    return;
+                }
+                const amt = flt(values.paid_amount);
+                if (!amt || amt <= 0) {
+                    frappe.msgprint(__("实付金额必须大于 0！"));
+                    return;
+                }
+                const selectedOpt = accountOptions.find((o) => o.value === values.paid_from_account);
+                const $btn = d.get_primary_btn();
+                $btn.prop("disabled", true);
+                try {
+                    const r = await frappe.call({
+                        method: "ashan_cn_procurement.services.procurement_picker_service.make_wire_transfer_payment_from_invoices",
+                        args: {
+                            company: company,
+                            amend_from_pe: doc.name,
+                            paid_from_account: values.paid_from_account,
+                            mode_of_payment: selectedOpt ? selectedOpt.label : "",
+                            posting_date: values.posting_date,
+                            paid_amount: amt,
+                            reference_no: values.reference_no || "",
+                            remarks: values.remarks || "",
+                        },
+                    });
+                    if (r.message && r.message.success) {
+                        frappe.show_alert({
+                            message: r.message.message || __("付款凭证修订成功！"),
+                            indicator: "green",
+                        }, 5);
+                        if (typeof opts.onSuccess === "function") {
+                            opts.onSuccess(r.message.payment_entry_name, r.message);
+                        } else {
+                            d.hide();
+                        }
+                    }
+                } catch (err) {
+                    console.error("Failed to amend Payment Entry:", err);
+                    frappe.msgprint(err.message || __("修订付款凭证失败"));
+                } finally {
+                    $btn.prop("disabled", false);
+                }
+            },
+        });
+        d.show();
+    };
 
     AshanUI.buildEmbeddedAuditDrawerHtml = function (opts) {
         opts = opts || {};
@@ -3401,7 +5153,7 @@
                 loadingHint: `正在加载 ${dtLabel} ${name} 的明细与链路...`,
                 static: false,
                 hideFooter: true,
-                size: opts.size || "wide",
+                size: opts.size || "xl",
                 bumpSeq: true,
             })
             : ws.open({
@@ -3411,7 +5163,7 @@
                 loadingHint: `正在加载 ${dtLabel} ${name} 的明细与链路...`,
                 static: false,
                 hideFooter: true,
-                size: opts.size || "wide",
+                size: opts.size || "xl",
                 onClose: opts.onClose,
             });
         const reqSeq = ws.getSeq();
@@ -3486,32 +5238,12 @@
                 </tfoot>
             ` : "";
 
-            const buildFlowChips = (list, cls) => (list || []).map((node) => {
-                const st = formatStatus(node.doctype, node.status, node.docstatus, node);
-                return `
-                    <span class="picker-doc-flow-item ${cls} picker-doc-modal-link" data-doctype="${frappe.utils.escape_html(node.doctype)}" data-name="${frappe.utils.escape_html(node.name)}" title="点击就地查看详情">
-                        <span>${frappe.utils.escape_html(node.doctype_label || DOC_TYPE_LABELS[node.doctype] || node.doctype)}:</span>
-                        <strong>${frappe.utils.escape_html(node.name)}</strong>
-                        ${st}
-                    </span>
-                `;
-            }).join("");
-
-            const upstreamHtml = buildFlowChips(doc.linked_upstream, "upstream");
-            const downstreamHtml = buildFlowChips(doc.linked_downstream, "downstream");
-            const flowSectionHtml = (upstreamHtml || downstreamHtml) ? `
-                <div class="picker-doc-flow-card">
-                    <div class="picker-doc-flow-title">上下游业务全链路追溯（点击可就地平滑穿透查看）</div>
-                    <div class="picker-doc-flow-list">
-                        ${upstreamHtml}
-                        ${downstreamHtml}
-                    </div>
-                </div>
-            ` : `
-                <div class="picker-doc-flow-card">
-                    <div class="picker-doc-flow-title picker-flow-empty-hint">当前单据无关联上下游单据（独立单据）</div>
-                </div>
-            `;
+            const flowSectionHtml = AshanUI.buildFlowTraceabilityHtml(
+                doc.flow_trace,
+                doc.linked_upstream,
+                doc.linked_downstream,
+                { formatMoney: moneyFn }
+            );
 
             const compBadgeCls = (doc.company || "").includes("祺富") ? "picker-company-badge-qifu" : "picker-company-badge-jizhong";
             const mainStatusBadge = formatStatus(doc.doctype, doc.status, doc.docstatus, doc);
@@ -3548,7 +5280,162 @@
             const primaryActionsHtml = typeof opts.primaryActionsHtml === "function" ? (opts.primaryActionsHtml(doc) || "") : "";
             const showCopySupplier = doc.doctype === "Purchase Order" && typeof opts.onCopySupplierText === "function";
 
-            const bodyHtml = `
+            const isPaymentEntry = doc.doctype === "Payment Entry";
+            const isTaxInvoice = doc.doctype === "Tax Invoice";
+            let metaGridHtml = "";
+            let tableBoxHtml = "";
+            let taxBodyHtml = "";
+
+            if (isTaxInvoice) {
+                taxBodyHtml = AshanUI.buildTaxInvoiceDetailBodyHtml(doc, {
+                    formatMoney: moneyFn,
+                    expandPdf: Boolean(opts.expandPdf),
+                    includeFlowTrace: false,
+                });
+            } else if (isPaymentEntry) {
+                const peRefs = Array.isArray(doc.pe_references) ? doc.pe_references : [];
+                let peSumAlloc = 0;
+                const peRowsHtml = peRefs.map((ref, idx) => {
+                    const alloc = flt(ref.allocated_amount);
+                    peSumAlloc += alloc;
+                    const refLabel = ref.reference_doctype_label || DOC_TYPE_LABELS[ref.reference_doctype] || ref.reference_doctype || "-";
+                    const refLink = ref.reference_name
+                        ? `<span class="picker-doc-modal-link ashan-flow-step-name" data-doctype="${frappe.utils.escape_html(ref.reference_doctype)}" data-name="${frappe.utils.escape_html(ref.reference_name)}" title="点击查看关联单据">${frappe.utils.escape_html(ref.reference_name)}</span>`
+                        : "-";
+                    return `
+                        <tr>
+                            <td class="picker-cell-center">${ref.idx || (idx + 1)}</td>
+                            <td>${frappe.utils.escape_html(refLabel)}</td>
+                            <td>${refLink}${ref.bill_no ? ` <span class="text-muted text-xs">(票号 ${frappe.utils.escape_html(ref.bill_no)})</span>` : ""}</td>
+                            <td class="picker-money-cell">${moneyFn(ref.total_amount)}</td>
+                            <td class="picker-money-cell">${moneyFn(ref.outstanding_amount)}</td>
+                            <td class="picker-money-cell"><strong>${moneyFn(alloc)}</strong></td>
+                        </tr>
+                    `;
+                }).join("") || '<tr><td colspan="6" class="picker-doc-empty-state">无关联核销明细</td></tr>';
+
+                const peTfootHtml = peRefs.length ? `
+                    <tfoot>
+                        <tr>
+                            <td colspan="5" class="picker-cell-right">核销合计:</td>
+                            <td class="picker-money-cell picker-total-highlight">${moneyFn(peSumAlloc || doc.paid_amount || doc.grand_total)}</td>
+                        </tr>
+                    </tfoot>
+                ` : "";
+
+                metaGridHtml = `
+                    <div class="picker-doc-meta-grid">
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">付款日期</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.date || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">收款方</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.supplier || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">出账账单科目</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.paid_from_name || doc.paid_from || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">结算方式</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.mode_of_payment || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">参考单号</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.reference_no || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">实付总额</span>
+                            <span class="picker-doc-meta-val picker-meta-val-highlight">${moneyFn(doc.paid_amount || doc.grand_total)}</span>
+                        </div>
+                    </div>
+                    ${doc.remarks ? `<div class="ashan-pe-remarks-note"><strong>付款备注：</strong>${frappe.utils.escape_html(doc.remarks)}</div>` : ""}
+                `;
+
+                tableBoxHtml = `
+                    <div class="picker-doc-table-box">
+                        <table class="picker-doc-modal-table">
+                            <thead>
+                                <tr>
+                                    <th class="picker-cell-col-idx">#</th>
+                                    <th>核销单据类型</th>
+                                    <th>关联单据编号</th>
+                                    <th class="picker-cell-right">单据总额</th>
+                                    <th class="picker-cell-right">核销前待付</th>
+                                    <th class="picker-cell-right">本次核销金额</th>
+                                </tr>
+                            </thead>
+                            <tbody>${peRowsHtml}</tbody>
+                            ${peTfootHtml}
+                        </table>
+                    </div>
+                `;
+            } else {
+                metaGridHtml = `
+                    <div class="picker-doc-meta-grid">
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">单据日期</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.date || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">${doc.supplier ? "供应商" : "需求部门"}</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.supplier || doc.department || "-")}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">物料总数量</span>
+                            <span class="picker-doc-meta-val">${frappe.utils.escape_html(String(doc.total_qty != null ? doc.total_qty : "-"))}</span>
+                        </div>
+                        <div class="picker-doc-meta-item">
+                            <span class="picker-doc-meta-label">单据总金额</span>
+                            <span class="picker-doc-meta-val picker-meta-val-highlight">${moneyFn(doc.grand_total)}</span>
+                        </div>
+                    </div>
+                `;
+                tableBoxHtml = `
+                    <div class="picker-doc-table-box">
+                        <table class="picker-doc-modal-table">
+                            <thead>
+                                <tr>
+                                    <th class="picker-cell-col-idx">#</th>
+                                    <th>物料代码</th>
+                                    <th>物料名称</th>
+                                    <th>规格</th>
+                                    <th>单位</th>
+                                    <th class="picker-cell-right">数量</th>
+                                    <th class="picker-cell-right">单价</th>
+                                    <th class="picker-cell-right">金额</th>
+                                    <th class="picker-cell-right">税率</th>
+                                    <th class="picker-cell-right">税额</th>
+                                    <th class="picker-cell-right">价税合计</th>
+                                    <th>备注</th>
+                                </tr>
+                            </thead>
+                            <tbody>${itemsTbodyHtml}</tbody>
+                            ${tfootHtml}
+                        </table>
+                    </div>
+                `;
+            }
+
+            const bodyHtml = isTaxInvoice ? `
+                <div class="picker-doc-modal-container">
+                    ${navBannerHtml}
+                    ${taxBodyHtml}
+                    ${flowSectionHtml}
+                    <div class="picker-modal-footer-bar">
+                        <div></div>
+                        <div class="picker-modal-actions-right">
+                            <button type="button" class="picker-btn-action-view" id="picker-modal-audit-btn" title="查看单据完整操作流转与修改履历">
+                                操作履历
+                            </button>
+                            <button type="button" class="picker-btn-action-view" id="picker-modal-close-btn">
+                                关闭
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            ` : `
                 <div class="picker-doc-modal-container">
                     ${navBannerHtml}
                     <div class="picker-doc-meta-card">
@@ -3576,53 +5463,20 @@
                                 </div>
                             </div>
                         </div>
-                        <div class="picker-doc-meta-grid">
-                            <div class="picker-doc-meta-item">
-                                <span class="picker-doc-meta-label">单据日期</span>
-                                <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.date || "-")}</span>
-                            </div>
-                            <div class="picker-doc-meta-item">
-                                <span class="picker-doc-meta-label">${doc.supplier ? "供应商" : "需求部门"}</span>
-                                <span class="picker-doc-meta-val">${frappe.utils.escape_html(doc.supplier || doc.department || "-")}</span>
-                            </div>
-                            <div class="picker-doc-meta-item">
-                                <span class="picker-doc-meta-label">物料总数量</span>
-                                <span class="picker-doc-meta-val">${frappe.utils.escape_html(String(doc.total_qty != null ? doc.total_qty : "-"))}</span>
-                            </div>
-                            <div class="picker-doc-meta-item">
-                                <span class="picker-doc-meta-label">单据总金额</span>
-                                <span class="picker-doc-meta-val picker-meta-val-highlight">${moneyFn(doc.grand_total)}</span>
-                            </div>
-                        </div>
+                        ${metaGridHtml}
                     </div>
 
-                    <div class="picker-doc-table-box">
-                        <table class="picker-doc-modal-table">
-                            <thead>
-                                <tr>
-                                    <th class="picker-cell-col-idx">#</th>
-                                    <th>物料代码</th>
-                                    <th>物料名称</th>
-                                    <th>规格</th>
-                                    <th>单位</th>
-                                    <th class="picker-cell-right">数量</th>
-                                    <th class="picker-cell-right">单价</th>
-                                    <th class="picker-cell-right">金额</th>
-                                    <th class="picker-cell-right">税率</th>
-                                    <th class="picker-cell-right">税额</th>
-                                    <th class="picker-cell-right">价税合计</th>
-                                    <th>备注</th>
-                                </tr>
-                            </thead>
-                            <tbody>${itemsTbodyHtml}</tbody>
-                            ${tfootHtml}
-                        </table>
-                    </div>
+                    ${tableBoxHtml}
 
                     ${flowSectionHtml}
 
                     <div class="picker-modal-footer-bar">
                         <div>
+                            ${isPaymentEntry && doc.can_cancel_pe ? `
+                                <button type="button" class="picker-btn-danger-del" id="picker-modal-cancel-pe-btn" title="作废此付款凭证并红字冲销分录（保留审计底稿）">
+                                    作废凭证
+                                </button>
+                            ` : ""}
                             ${canDeleteDoc && typeof opts.onDelete === "function" ? `
                                 <button type="button" class="picker-btn-danger-del" id="picker-modal-del-btn" title="${isDraft ? "彻底删除草稿" : "连带撤单并删除单据"}">
                                     ${isDraft ? "删除草稿" : "删除单据"}
@@ -3634,6 +5488,11 @@
                             ${showCopySupplier ? `
                                 <button type="button" class="picker-btn-action-view" id="picker-modal-copy-supplier-text-btn" title="复制格式化文本直接发给供应商">
                                     复制文本给供应商
+                                </button>
+                            ` : ""}
+                            ${isPaymentEntry && doc.can_amend_pe ? `
+                                <button type="button" class="picker-btn-primary" id="picker-modal-amend-pe-btn" title="修改付款日期、出账账单或金额（作废原单并生成修订单）">
+                                    ${Number(doc.docstatus) === 2 ? "修订重开" : "修改凭证"}
                                 </button>
                             ` : ""}
                             ${canEditDoc && typeof opts.onEdit === "function" ? `
@@ -3665,18 +5524,28 @@
             });
             const $auditNodes = $(auditHtml);
 
+            const badgeExtraHtml = (doc.doctype === "Reimbursement Request")
+                ? AshanUI.formatPrintCountBadge(doc.print_count, doc.docstatus)
+                : "";
+
             const { $drawer } = ws.update({
                 title: `${docDtLabel} ${doc.name}`,
-                badgesHtml: `<span class="picker-company-badge ${compBadgeCls}">${frappe.utils.escape_html(doc.company || "-")}</span>${mainStatusBadge}`,
-                subtitle: doc.supplier ? `供应商: ${doc.supplier}` : (doc.department ? `部门: ${doc.department}` : ""),
+                badgesHtml: `<span class="picker-company-badge ${compBadgeCls}">${frappe.utils.escape_html(doc.company || "-")}</span>${mainStatusBadge}${badgeExtraHtml}`,
+                subtitle: isTaxInvoice
+                    ? `${doc.seller_name || "-"} · ${doc.issue_date || "-"} · ${moneyFn(doc.payable_total)}`
+                    : (doc.supplier ? `供应商: ${doc.supplier}` : (doc.department ? `部门: ${doc.department}` : "")),
                 loading: false,
                 bodyHtml: bodyHtml,
                 static: false,
                 hideFooter: true,
-                size: opts.size || "wide",
+                size: opts.size || "xl",
                 bumpSeq: true,
             });
             ws.mountAuditDrawer($auditNodes.filter("#picker-audit-drawer-overlay"), $auditNodes.filter("#picker-audit-drawer"));
+            AshanUI.bindFlowTraceEvents($drawer);
+            if (isTaxInvoice) {
+                AshanUI.bindTaxInvoicePdfToggle($drawer);
+            }
 
             const drawerApi = {
                 close: () => ws.close(),
@@ -3749,6 +5618,17 @@
             });
 
             $drawer.on("click.wsContent", "#picker-modal-print-btn", function () {
+                if (doc.doctype === "Reimbursement Request") {
+                    AshanUI.openReimbursementPrintPreview(doc.name, {
+                        onPrinted: () => {
+                            if (typeof opts.onAfterMutate === "function") {
+                                opts.onAfterMutate({ printed: true, name: doc.name });
+                            }
+                            drawerApi.refresh();
+                        },
+                    });
+                    return;
+                }
                 if (typeof opts.onPrint === "function") {
                     opts.onPrint(doc);
                     return;
@@ -3765,6 +5645,48 @@
             $drawer.on("click.wsContent", "#picker-audit-drawer-close-btn, #picker-audit-drawer-overlay", function () {
                 ws.closeAudit();
             });
+
+            if (isPaymentEntry && doc.can_cancel_pe) {
+                $drawer.on("click.wsContent", "#picker-modal-cancel-pe-btn", function () {
+                    frappe.confirm(
+                        __("确定要作废付款凭证 <strong>{0}</strong> 吗？<br><span class=\"text-muted text-xs\">系统将红字冲销总账分录、恢复关联发票及报销整算单的待付余额，并保留作废底稿。</span>", [frappe.utils.escape_html(doc.name)]),
+                        async () => {
+                            try {
+                                frappe.dom.freeze(__("正在作废冲销付款凭证..."));
+                                const r = await frappe.call({
+                                    method: "ashan_cn_procurement.services.procurement_picker_service.delete_procurement_document",
+                                    args: { doctype: "Payment Entry", name: doc.name, cancel_only: 1 },
+                                });
+                                frappe.dom.unfreeze();
+                                if (r.message && r.message.success) {
+                                    frappe.show_alert({ message: r.message.message || __("凭证已作废冲销"), indicator: "green" }, 5);
+                                    if (typeof opts.onAfterMutate === "function") opts.onAfterMutate(r.message);
+                                    drawerApi.refresh();
+                                }
+                            } catch (err) {
+                                frappe.dom.unfreeze();
+                                frappe.msgprint((err && err.message) || __("作废付款凭证失败"));
+                            }
+                        }
+                    );
+                });
+            }
+
+            if (isPaymentEntry && doc.can_amend_pe) {
+                $drawer.on("click.wsContent", "#picker-modal-amend-pe-btn", function () {
+                    AshanUI.openAmendPaymentEntryModal(doc, {
+                        onBack: () => drawerApi.refresh(),
+                        onSuccess: (newPeName, resMsg) => {
+                            if (typeof opts.onAfterMutate === "function") opts.onAfterMutate(resMsg);
+                            AshanUI.openDocumentWorkspaceDrawer(Object.assign({}, opts, {
+                                doctype: "Payment Entry",
+                                name: newPeName,
+                                navStack: navStack,
+                            }));
+                        },
+                    });
+                });
+            }
 
             if (typeof opts.onBindCustomEvents === "function") {
                 opts.onBindCustomEvents($drawer, doc, drawerApi);
@@ -3824,16 +5746,236 @@
             return Array.from(parserTbody.children);
         }
 
+        const CANONICAL_CLASS_WIDTHS = [
+            ["picker-col-sticky-1", 44],
+            ["col-w-seq", 44],
+            ["picker-col-sticky-2", 40],
+            ["col-w-check", 40],
+            ["picker-col-company", 72],
+            ["col-w-company-badge", 72],
+            ["col-w-company-short", 78],
+            ["col-w-docname", 135],
+            ["picker-col-docname", 135],
+            ["col-w-date", 108],
+            ["picker-col-date", 108],
+            ["col-w-tax-rate", 84],
+            ["col-w-status", 108],
+            ["picker-col-status", 88],
+            ["col-w-bill-no", 180],
+            ["col-w-invoice-no", 180],
+            ["picker-col-bill-no", 180],
+            ["col-w-supplier", 205],
+            ["picker-col-supplier", 205],
+            ["col-w-item-code", 125],
+            ["picker-col-item-code", 125],
+            ["col-w-spec", 165],
+            ["picker-col-spec", 165],
+            ["col-w-uom", 64],
+            ["picker-col-uom", 64],
+            ["col-w-tax-inv-type", 104],
+            ["col-w-pdf-link", 76],
+            ["col-w-dept", 110],
+            ["picker-col-dept", 110],
+            ["col-w-bank", 165],
+            ["picker-col-warehouse", 145],
+            ["col-w-item-count", 78],
+            ["picker-col-item-count", 78],
+            ["col-w-qty", 92],
+            ["picker-col-qty-val", 92],
+            ["col-w-rate", 100],
+            ["picker-col-rate", 100],
+            ["col-w-tax-amount", 118],
+            ["col-w-money", 118],
+            ["col-w-amount", 118],
+            ["picker-col-money", 118],
+            ["col-w-linked-doc", 155],
+            ["picker-col-linked-doc", 155],
+            ["col-w-remarks", 220],
+            ["picker-col-remarks", 220],
+            ["col-w-user", 92],
+            ["picker-col-user", 92],
+            ["col-w-action", 118],
+            ["picker-col-action", 118],
+        ];
+
+        function resolveCanonicalColSpec(th) {
+            const cls = String((th && th.className) || "");
+            const isFluid = /\bcol-w-(fluid|expand|fill)\b/.test(cls);
+            if (isFluid) {
+                const isName = /\bpicker-col-name\b/.test(cls);
+                return { elastic: true, minPx: isName ? 210 : 250 };
+            }
+            for (let i = 0; i < CANONICAL_CLASS_WIDTHS.length; i += 1) {
+                const [name, px] = CANONICAL_CLASS_WIDTHS[i];
+                if (cls.split(/\s+/).includes(name)) {
+                    return { elastic: false, px };
+                }
+            }
+            const label = String((th && (th.innerText || th.textContent)) || "").trim();
+            if (/推进进度/.test(label)) return { elastic: false, px: 160 };
+            if (/全流程足迹/.test(label)) return { elastic: true, minPx: 260 };
+            return { elastic: false, px: 120 };
+        }
+
+        function syncCanonicalColgroup(tableTarget) {
+            const table = resolveEl(tableTarget);
+            if (!table) return;
+            const staleCanonical = table.querySelector(":scope > colgroup.ashan-canonical-colgroup");
+            if (table.classList.contains("ashan-layout-managed")) {
+                if (staleCanonical) staleCanonical.remove();
+                table.classList.remove("ashan-canonical-table-fit");
+                table.style.removeProperty("width");
+                table.style.removeProperty("min-width");
+                return;
+            }
+            const headRow = table.tHead && table.tHead.rows && table.tHead.rows[0];
+            if (!headRow || !headRow.cells || !headRow.cells.length) return;
+
+            const specs = Array.from(headRow.cells).map(resolveCanonicalColSpec);
+            const totalMinPx = specs.reduce((sum, s) => sum + (s.elastic ? s.minPx : s.px), 0);
+            const hasElastic = specs.some((s) => s.elastic);
+            const scrollEl = table.closest(".ashan-table-wrapper, .picker-main-table-scroll, .si-table-wrapper");
+            const containerWidth = scrollEl ? scrollEl.clientWidth : (table.parentElement ? table.parentElement.clientWidth : 0);
+
+            let group = staleCanonical;
+            if (!group) {
+                group = document.createElement("colgroup");
+                group.className = "ashan-canonical-colgroup";
+                table.insertBefore(group, table.firstChild);
+            }
+            while (group.children.length < specs.length) group.appendChild(document.createElement("col"));
+            while (group.children.length > specs.length) group.lastElementChild.remove();
+
+            const fitViewport = Boolean(hasElastic && containerWidth > 0 && totalMinPx <= containerWidth);
+            table.classList.toggle("ashan-canonical-table-fit", fitViewport);
+            if (fitViewport) {
+                table.style.setProperty("width", "100%", "important");
+                table.style.setProperty("min-width", `${totalMinPx}px`, "important");
+            } else {
+                table.style.setProperty("width", `${totalMinPx}px`, "important");
+                table.style.setProperty("min-width", `${totalMinPx}px`, "important");
+            }
+
+            specs.forEach((spec, idx) => {
+                const col = group.children[idx];
+                if (!col) return;
+                if (spec.elastic) {
+                    if (fitViewport) {
+                        col.style.width = "";
+                        col.style.minWidth = `${spec.minPx}px`;
+                        col.style.maxWidth = "";
+                    } else {
+                        col.style.width = `${spec.minPx}px`;
+                        col.style.minWidth = `${spec.minPx}px`;
+                        col.style.maxWidth = "";
+                    }
+                } else {
+                    col.style.width = `${spec.px}px`;
+                    col.style.minWidth = `${spec.px}px`;
+                    col.style.maxWidth = `${spec.px}px`;
+                }
+            });
+            syncStickyOffsets(table);
+        }
+
+        const STICKY_COL_RE = /\b(picker-col-sticky-[12]|picker-col-company-sticky|contract-col-sticky-[12]|si-v-(?:seq|code)|si-i-(?:check|seq|code)|si-col-sticky-[12]|sl-sticky-col-[123]|mcc-col-sticky-[12])\b/;
+
+        function syncStickyOffsets(tableTarget) {
+            const table = resolveEl(tableTarget);
+            if (!table || !table.tHead || !table.tHead.rows || table.tHead.rows.length !== 1) return;
+            const headCells = Array.from(table.tHead.rows[0].cells || []);
+            if (!headCells.length) return;
+
+            const stickyIndices = [];
+            headCells.forEach((th, idx) => {
+                const cls = String(th.className || "");
+                if (cls.includes("picker-col-sticky-3")) return;
+                if (th.classList.contains("ashan-layout-hidden-col")) return;
+                if (STICKY_COL_RE.test(cls)) {
+                    stickyIndices.push(idx);
+                }
+            });
+            if (!stickyIndices.length) return;
+
+            let leftPx = 0;
+            const colLefts = new Map();
+            stickyIndices.forEach((idx) => {
+                const th = headCells[idx];
+                const rect = th.getBoundingClientRect();
+                const w = rect.width > 0 ? Math.round(rect.width) : (th.offsetWidth || 0);
+                colLefts.set(idx, leftPx);
+                th.style.left = `${leftPx}px`;
+                th.setAttribute("data-ashan-sticky-col", "1");
+                leftPx += w;
+            });
+
+            const colCount = headCells.length;
+            const applyRowSticky = (rows) => {
+                for (let r = 0; r < rows.length; r += 1) {
+                    const cells = rows[r].cells;
+                    if (!cells || cells.length !== colCount) continue;
+                    colLefts.forEach((px, idx) => {
+                        const cell = cells[idx];
+                        if (cell) {
+                            cell.style.left = `${px}px`;
+                            cell.setAttribute("data-ashan-sticky-col", "1");
+                        }
+                    });
+                }
+            };
+            if (table.tBodies) {
+                Array.from(table.tBodies).forEach((tb) => applyRowSticky(tb.rows || []));
+            }
+            if (table.tFoot) {
+                applyRowSticky(table.tFoot.rows || []);
+            }
+        }
+
+        function resetSort(tableTarget) {
+            const table = resolveEl(tableTarget);
+            if (!table) return;
+            table._ashanSortState = null;
+            if (table.tHead) {
+                table.tHead.querySelectorAll("th").forEach((th) => {
+                    th.removeAttribute("data-sort-dir");
+                    th.removeAttribute("aria-sort");
+                    th.classList.remove("ashan-sort-asc", "ashan-sort-desc");
+                    th.querySelectorAll(".ashan-sort-indicator").forEach((el) => el.remove());
+                });
+            }
+        }
+
+        function applySortState(tableTarget) {
+            const table = resolveEl(tableTarget);
+            if (!table || !table._ashanSortState) return false;
+            const state = table._ashanSortState;
+            if (!state || (state.dir !== "asc" && state.dir !== "desc")) return false;
+            if (typeof AshanUI._executeTableSort === "function") {
+                return AshanUI._executeTableSort(table, state.colIndex, state.dir);
+            }
+            return false;
+        }
+
         function syncHeader(theadTarget, headerKey, headerHtml) {
             const els = resolveAll(theadTarget);
             if (!els.length) return false;
             let changed = false;
             els.forEach((el) => {
+                const table = el.closest("table");
                 if (el._ashanHeaderKey === headerKey && el.children.length > 0) {
+                    if (table) {
+                        syncCanonicalColgroup(table);
+                        syncStickyOffsets(table);
+                    }
                     return;
                 }
                 el.innerHTML = headerHtml || "";
                 el._ashanHeaderKey = headerKey;
+                if (table) {
+                    resetSort(table);
+                    syncCanonicalColgroup(table);
+                    syncStickyOffsets(table);
+                }
                 changed = true;
             });
             return changed;
@@ -3850,6 +5992,8 @@
                 }
                 el.innerHTML = footerHtml || "";
                 el._ashanFooterKey = normKey;
+                const table = el.closest("table");
+                if (table) syncStickyOffsets(table);
                 changed = true;
             });
             return changed;
@@ -3860,9 +6004,14 @@
             if (!tbody) return { mutated: false, reused: 0, patched: 0, inserted: 0, removed: 0 };
 
             opts = opts || {};
+            const table = tbody.closest("table");
             const scrollEl = resolveEl(opts.scrollEl);
             const savedScrollLeft = scrollEl ? scrollEl.scrollLeft : 0;
             const savedScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+
+            if (opts.resetSort && table) {
+                resetSort(table);
+            }
 
             const list = Array.isArray(rows) ? rows : [];
             if (list.length === 0) {
@@ -3894,7 +6043,7 @@
                 const rowHtml = (opts.buildRowHtml(row, idx) || "").trim();
                 const extraHtml = typeof opts.buildExtraHtml === "function" ? (opts.buildExtraHtml(row, idx) || "").trim() : "";
                 const fp = extraHtml ? `${rowHtml}\n${extraHtml}` : rowHtml;
-                return { key: rawKey, rowHtml, extraHtml, fp };
+                return { key: rawKey, rowHtml, extraHtml, fp, origIdx: idx };
             });
 
             let reused = 0;
@@ -3923,7 +6072,7 @@
                 const rec = existingMap.get(item.key);
 
                 if (rec && rec.fp === item.fp && rec.tr && rec.tr.parentNode === tbody) {
-                    // Unchanged row: reuse existing DOM node in place
+                    rec.tr._ashanOrigIdx = item.origIdx;
                     if (rec.tr !== cursor) {
                         tbody.insertBefore(rec.tr, cursor);
                     } else {
@@ -3945,7 +6094,6 @@
                     const newExtras = parsedNodes.slice(1);
 
                     if (rec) {
-                        // Content changed for existing key: insert updated nodes before old node, then remove old nodes
                         const anchor = (rec.tr && rec.tr.parentNode === tbody) ? rec.tr : cursor;
                         parsedNodes.forEach((node) => {
                             tbody.insertBefore(node, anchor);
@@ -3968,12 +6116,21 @@
                     }
                     if (newTr) {
                         newTr._ashanRowKey = item.key;
+                        newTr._ashanOrigIdx = item.origIdx;
                         existingMap.set(item.key, { tr: newTr, extraNodes: newExtras, fp: item.fp });
                     }
                 }
             }
 
             tbody._ashanRowMap = existingMap;
+            tbody._ashanOrigCounter = desired.length;
+
+            if (table && table._ashanSortState && !opts.resetSort) {
+                applySortState(table);
+            }
+            if (table) {
+                syncStickyOffsets(table);
+            }
 
             if (scrollEl) {
                 if (scrollEl.scrollLeft !== savedScrollLeft) scrollEl.scrollLeft = savedScrollLeft;
@@ -3998,19 +6155,23 @@
                 theadEl.removeEventListener("wheel", theadEl._ashanWheelHandler);
             }
             const onWheel = (e) => {
-                if (scrollEl.scrollWidth > scrollEl.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                if (e._ashanWheelHandled || e.defaultPrevented) return;
+                if (scrollEl.scrollWidth > scrollEl.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+                    e._ashanWheelHandled = true;
                     e.preventDefault();
                     scrollEl.scrollLeft += e.deltaY;
                 }
             };
             theadEl._ashanWheelHandler = onWheel;
             theadEl._ashanWheelScrollEl = scrollEl;
+            theadEl._ashanWheelBound = true;
             theadEl.addEventListener("wheel", onWheel, { passive: false });
         }
 
         function scheduleViewportHeight(scrollTarget, bottomMargin = 24, minHeight = 360, useImportant = false) {
             const scrollEl = resolveEl(scrollTarget);
             if (!scrollEl) return;
+            const tableEl = scrollEl.querySelector("table.picker-data-table, table.ashan-data-table, table.contract-main-table, table.si-data-table, table");
             if (scrollEl._ashanHeightRaf) {
                 cancelAnimationFrame(scrollEl._ashanHeightRaf);
             }
@@ -4018,13 +6179,18 @@
                 scrollEl._ashanHeightRaf = 0;
                 const rect = scrollEl.getBoundingClientRect();
                 const finalHeight = Math.max(minHeight, Math.floor(window.innerHeight - rect.top - bottomMargin));
-                if (scrollEl._ashanLastHeight === finalHeight) return;
-                scrollEl._ashanLastHeight = finalHeight;
-                if (useImportant) {
-                    scrollEl.style.setProperty("height", `${finalHeight}px`, "important");
-                    scrollEl.style.setProperty("max-height", `${finalHeight}px`, "important");
-                } else {
-                    scrollEl.style.height = `${finalHeight}px`;
+                if (scrollEl._ashanLastHeight !== finalHeight) {
+                    scrollEl._ashanLastHeight = finalHeight;
+                    if (useImportant) {
+                        scrollEl.style.setProperty("height", `${finalHeight}px`, "important");
+                        scrollEl.style.setProperty("max-height", `${finalHeight}px`, "important");
+                    } else {
+                        scrollEl.style.height = `${finalHeight}px`;
+                    }
+                }
+                if (tableEl) {
+                    syncCanonicalColgroup(tableEl);
+                    syncStickyOffsets(tableEl);
                 }
             });
         }
@@ -4032,6 +6198,10 @@
         return {
             syncHeader,
             syncFooter,
+            syncCanonicalColgroup,
+            syncStickyOffsets,
+            resetSort,
+            applySortState,
             reconcileBody,
             bindWheelScroll,
             scheduleViewportHeight,
@@ -4048,7 +6218,8 @@
         const kt = AshanUI.keyedTable;
 
         return {
-            render(rows) {
+            render(rows, renderOpts) {
+                renderOpts = renderOpts || {};
                 const sel = typeof profile.getSelectors === "function" ? profile.getSelectors() : (profile.selectors || {});
                 const headerSpec = typeof profile.getHeaderSpec === "function" ? profile.getHeaderSpec() : null;
                 if (headerSpec && sel.thead) {
@@ -4068,6 +6239,7 @@
                         buildExtraHtml: profile.buildExtraHtml,
                         emptyKey: emptySpec.key,
                         emptyHtml: emptySpec.html,
+                        resetSort: Boolean(renderOpts.resetSort),
                     });
                 }
 
@@ -4135,8 +6307,12 @@
                     this._ctxBound = true;
                     document.addEventListener("ashan-work-context-changed", (event) => {
                         const selectedCompany = event.detail && event.detail.company ? event.detail.company : "All";
+                        const workDate = event.detail && event.detail.work_date ? event.detail.work_date : "";
                         if (typeof opts.onContextChange === "function") {
-                            opts.onContextChange(selectedCompany);
+                            opts.onContextChange(selectedCompany, event.detail);
+                        }
+                        if (typeof opts.onWorkDateChange === "function" && workDate) {
+                            opts.onWorkDateChange(workDate, event.detail);
                         }
                     });
                 }
@@ -4144,7 +6320,2612 @@
         };
     };
 
+    AshanUI.showInvoiceQuotaOccupancyModal = function (snapshot, options = {}) {
+        const snap = snapshot || {};
+        const esc = (v) => frappe.utils.escape_html(v == null ? "" : String(v));
+        const occupancies = Array.isArray(snap.occupancies) ? snap.occupancies : [];
+        const isOver = Boolean(snap.is_overclaimed);
+        const billLabel = snap.bill_no || snap.pi_name || "-";
+        const piName = snap.pi_name || "";
+
+        const rowsHtml = occupancies.length ? occupancies.map((occ, idx) => {
+            const st = occ.status_label || "-";
+            const stCls = st === "草稿"
+                ? "ashan-status-amber"
+                : (st === "已结清" ? "ashan-status-green" : "ashan-status-blue");
+            const bizCls = occ.biz_mode_label === "电汇" ? "ashan-status-purple" : "ashan-status-blue";
+            return `
+                <tr>
+                    <td class="ashan-cell-center">${idx + 1}</td>
+                    <td><span class="ashan-link-drill ashan-quota-doc-link" data-doctype="Reimbursement Request" data-name="${esc(occ.rr_name)}">${esc(occ.rr_name)}</span></td>
+                    <td class="ashan-cell-center"><span class="ashan-status-badge ${bizCls}">${esc(occ.biz_mode_label || "报销")}</span></td>
+                    <td class="ashan-cell-center"><span class="ashan-status-badge ${stCls}">${esc(st)}</span></td>
+                    <td>${esc(occ.owner_fullname || occ.owner || "-")}</td>
+                    <td class="ashan-cell-center">${esc(occ.posting_date || "-")}</td>
+                    <td>${esc(occ.title || "-")}</td>
+                    <td class="ashan-money-cell ashan-fw-700">${AshanUI.formatMoney(occ.occupied_amount || 0)}</td>
+                </tr>
+            `;
+        }).join("") : `<tr><td colspan="8" class="ashan-empty-cell">暂无有效整算单占用记录</td></tr>`;
+
+        const bannerHtml = options.error_message
+            ? `<div class="ashan-dialog-note ${isOver ? "ashan-dialog-note--warn" : "ashan-dialog-note--info"}">${esc(options.error_message)}</div>`
+            : (isOver
+                ? `<div class="ashan-dialog-note ashan-dialog-note--warn">该发票当前累计占用已超出发票总额（超额 ${AshanUI.formatMoney(snap.overclaimed_amount || 0)}），请核对下方单据并作废多余重复单据后再继续操作。</div>`
+                : `<div class="ashan-dialog-note ashan-dialog-note--info">同一发票支持拆分多张报销/电汇单，但累计占用不得超过发票可报销总额。点击下方单号可直接穿透查看详情。</div>`);
+
+        const bodyHtml = `
+            ${bannerHtml}
+            <div class="ashan-quota-summary-grid">
+                <div class="ashan-quota-summary-cell">
+                    <div class="ashan-quota-summary-label">发票号码 / 采购发票</div>
+                    <div class="ashan-quota-summary-val">
+                        ${esc(billLabel)}
+                        ${piName ? ` (<span class="ashan-link-drill ashan-quota-doc-link" data-doctype="Purchase Invoice" data-name="${esc(piName)}">${esc(piName)}</span>)` : ""}
+                    </div>
+                </div>
+                <div class="ashan-quota-summary-cell">
+                    <div class="ashan-quota-summary-label">发票总额</div>
+                    <div class="ashan-quota-summary-val">${AshanUI.formatMoney(snap.grand_total || 0)}</div>
+                </div>
+                <div class="ashan-quota-summary-cell">
+                    <div class="ashan-quota-summary-label">已占用额度 (${occupancies.length} 笔)</div>
+                    <div class="ashan-quota-summary-val ${isOver ? "ashan-text-red" : "ashan-text-blue"}">${AshanUI.formatMoney(snap.occupied_amount || 0)}</div>
+                </div>
+                <div class="ashan-quota-summary-cell">
+                    <div class="ashan-quota-summary-label">剩余可用额度</div>
+                    <div class="ashan-quota-summary-val ${flt(snap.available_amount) > 0 ? "ashan-text-green" : "ashan-text-red"}">${AshanUI.formatMoney(snap.available_amount || 0)}</div>
+                </div>
+            </div>
+            <div class="ashan-table-scroll-box">
+                <table class="table table-bordered ashan-modal-table">
+                    <thead>
+                        <tr>
+                            <th class="ashan-cell-center">#</th>
+                            <th>整算单号</th>
+                            <th class="ashan-cell-center">类型</th>
+                            <th class="ashan-cell-center">状态</th>
+                            <th>经办人</th>
+                            <th class="ashan-cell-center">单据日期</th>
+                            <th>事由 / 标题</th>
+                            <th class="ashan-cell-right">占用金额</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>
+        `;
+
+        const dlg = new frappe.ui.Dialog({
+            title: __("发票额度占用明细 · {0}", [billLabel]),
+            size: "large",
+            static: true,
+            fields: [{ fieldtype: "HTML", fieldname: "quota_html", options: bodyHtml }],
+            primary_action_label: __("关闭"),
+            primary_action: () => dlg.hide(),
+        });
+        dlg.$wrapper.addClass("ashan-modal-above-drawer");
+        dlg.show();
+        dlg.$wrapper.on("click", ".ashan-quota-doc-link", function () {
+            const dt = $(this).attr("data-doctype");
+            const nm = $(this).attr("data-name");
+            if (!dt || !nm) return;
+            dlg.hide();
+            if (typeof options.onOpenDoc === "function") {
+                options.onOpenDoc(dt, nm);
+            } else if (typeof AshanUI.openDocumentWorkspaceDrawer === "function") {
+                AshanUI.openDocumentWorkspaceDrawer({ doctype: dt, name: nm });
+            } else {
+                frappe.set_route("Form", dt, nm);
+            }
+        });
+    };
+
+    AshanUI.amountToChineseUpper = function (amount) {
+        let n = Number(amount || 0);
+        if (!Number.isFinite(n)) n = 0;
+        const fraction = ["角", "分"];
+        const digit = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
+        const unit = [["元", "万", "亿"], ["", "拾", "佰", "仟"]];
+        const head = n < 0 ? "负" : "";
+        n = Math.abs(n);
+        const totalCents = Math.round(n * 100);
+        if (totalCents === 0) return "零元整";
+
+        let s = "";
+        const fen = totalCents % 10;
+        const jiao = Math.floor(totalCents / 10) % 10;
+        if (jiao > 0) s += digit[jiao] + fraction[0];
+        if (fen > 0) {
+            if (jiao === 0 && Math.floor(totalCents / 100) > 0) s += "零";
+            s += digit[fen] + fraction[1];
+        }
+        if (!s) s = "整";
+
+        let intPart = Math.floor(totalCents / 100);
+        for (let i = 0; i < unit[0].length && intPart > 0; i++) {
+            let p = "";
+            for (let j = 0; j < unit[1].length && intPart > 0; j++) {
+                p = digit[intPart % 10] + unit[1][j] + p;
+                intPart = Math.floor(intPart / 10);
+            }
+            s = p.replace(/(零.)*零$/, "").replace(/^$/, "零") + unit[0][i] + s;
+        }
+        return head + s.replace(/(零.)*零元/, "元").replace(/(零.)+/g, "零").replace(/^整$/, "零元整");
+    };
+
+    AshanUI.formatPrintCountBadge = function (printCount, docstatus) {
+        const count = Math.max(0, parseInt(printCount || 0, 10) || 0);
+        const ds = Number(docstatus);
+        if (ds === 0) {
+            return `<span class="ashan-print-count-pill" title="草稿单据仅支持预览打印，不计入正式打印次数">草稿未计次</span>`;
+        }
+        if (ds === 2) {
+            return `<span class="ashan-print-count-pill" title="作废底稿打印不计入正式打印次数">已打印 ${count} 次</span>`;
+        }
+        if (count <= 0) {
+            return `<span class="ashan-print-count-pill" title="尚未执行正式打印">未打印</span>`;
+        }
+        const cls = count > 1 ? "is-reprint" : "is-printed";
+        const text = count > 1 ? `已打印 ${count} 次（含补打）` : `已打印 1 次`;
+        return `<span class="ashan-print-count-pill ${cls}" title="${frappe.utils.escape_html(text)}">${frappe.utils.escape_html(text)}</span>`;
+    };
+
+    function _buildReimbursementPrintCss() {
+        return `
+            @page { size: A4 landscape; margin: 6mm 8mm; }
+            * { box-sizing: border-box; }
+            body {
+                margin: 0;
+                padding: 0;
+                background: #ffffff;
+                color: #000000;
+                font-family: "SimSun", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+                font-size: 13px;
+                line-height: 1.25;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+            .ashan-reim-voucher-sheet {
+                position: relative;
+                width: 100%;
+                max-width: 1120px;
+                background: #ffffff;
+                color: #000000;
+                font-family: "SimSun", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+                font-variant-emoji: text;
+                font-size: 13px;
+                line-height: 1.25;
+            }
+            @media print {
+                .ashan-reim-voucher-sheet {
+                    border: none;
+                    padding: 0;
+                    margin: 0;
+                    max-width: none;
+                    width: 100%;
+                }
+            }
+            .ashan-voucher-watermark {
+                position: fixed;
+                top: 42%;
+                left: 50%;
+                transform: translate(-50%, -50%) rotate(-20deg);
+                font-size: 52px;
+                font-weight: 800;
+                letter-spacing: 8px;
+                color: rgba(0, 0, 0, 0.10);
+                border: 4px solid rgba(0, 0, 0, 0.12);
+                padding: 10px 26px;
+                pointer-events: none;
+                white-space: nowrap;
+                z-index: 2;
+            }
+            .ashan-voucher-watermark.is-cancelled {
+                color: rgba(0, 0, 0, 0.14);
+                border-color: rgba(0, 0, 0, 0.16);
+            }
+            .ashan-voucher-print-tag {
+                display: inline-block;
+                padding: 0 5px;
+                border: 1px solid #000000;
+                border-radius: 0;
+                font-size: 12px;
+                font-weight: 700;
+                color: #000000;
+                background: #ffffff;
+                white-space: nowrap;
+            }
+            .ashan-voucher-print-tag.is-reprint { border-color: #000000; color: #000000; }
+            .ashan-fit-cell { overflow: hidden; white-space: nowrap; }
+            .ashan-fit-txt { display: inline-block; white-space: inherit; vertical-align: middle; }
+            .ashan-fit-multiline { max-height: 30px; overflow: hidden; line-height: 1.18; word-break: break-word; }
+            .ashan-fit-multiline.is-tall { max-height: 50px; }
+            .ashan-voucher-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            .ashan-voucher-center { text-align: center; white-space: nowrap; }
+            .ashan-voucher-footer-meta {
+                display: grid;
+                grid-template-columns: 1fr auto 1fr;
+                align-items: center;
+                gap: 8px;
+                margin-top: 8px;
+                font-size: 12.5px;
+                color: #000000;
+            }
+            .ashan-voucher-footer-left { text-align: left; white-space: nowrap; }
+            .ashan-voucher-footer-center { text-align: center; white-space: nowrap; }
+            .ashan-voucher-footer-right { text-align: right; white-space: nowrap; }
+            .ashan-col-w2 { width: 2%; }
+            .ashan-col-w2p25 { width: 2.25%; }
+            .ashan-col-w2p75 { width: 2.75%; }
+            .ashan-col-w3 { width: 3%; }
+            .ashan-col-w3p5 { width: 3.5%; }
+            .ashan-col-w4 { width: 4%; }
+            .ashan-col-w4p25 { width: 4.25%; }
+            .ashan-col-w4p5 { width: 4.5%; }
+            .ashan-col-w5 { width: 5%; }
+            .ashan-col-w5p5 { width: 5.5%; }
+            .ashan-col-w5p75 { width: 5.75%; }
+            .ashan-col-w6 { width: 6%; }
+            .ashan-col-w6p75 { width: 6.75%; }
+            .ashan-col-w7 { width: 7%; }
+            .ashan-col-w7p5 { width: 7.5%; }
+            .ashan-col-w8 { width: 8%; }
+            .ashan-col-w8p5 { width: 8.5%; }
+            .ashan-col-w9 { width: 9%; }
+            .ashan-col-w10 { width: 10%; }
+            .ashan-col-w10p25 { width: 10.25%; }
+            .ashan-col-w10p5 { width: 10.5%; }
+            .ashan-col-w11 { width: 11%; }
+            .ashan-col-w11p5 { width: 11.5%; }
+            .ashan-col-w12 { width: 12%; }
+            .ashan-col-w14 { width: 14%; }
+            .ashan-col-w15 { width: 15%; }
+            .ashan-col-w16p5 { width: 16.5%; }
+            .ashan-col-w17 { width: 17%; }
+            .ashan-col-w18 { width: 18%; }
+            .ashan-col-w20 { width: 20%; }
+            .ashan-col-w20p5 { width: 20.5%; }
+            .ashan-col-w22 { width: 22%; }
+            .ashan-col-w24 { width: 24%; }
+            .ashan-excel-sheet-table, .ashan-excel-detail-table, .ashan-ringi-cashier-bar {
+                width: 100%; border-collapse: collapse; table-layout: fixed; border: 2px solid #000000; margin: 0;
+            }
+            .ashan-excel-detail-table { border-top: none; }
+            .ashan-excel-detail-table.is-standalone { border-top: 2px solid #000000; margin-bottom: 8px; }
+            .ashan-ringi-cashier-bar { border-top: none; page-break-inside: avoid; }
+            .ashan-excel-sheet-table th, .ashan-excel-sheet-table td,
+            .ashan-excel-detail-table th, .ashan-excel-detail-table td,
+            .ashan-ringi-cashier-bar th, .ashan-ringi-cashier-bar td {
+                border: 1px solid #000000; padding: 0 5px; vertical-align: middle; color: #000000;
+                font-family: inherit; font-size: 13px; box-sizing: border-box; overflow: hidden;
+            }
+            tr.ashan-xl-h26 { height: 26px; }
+            .ashan-xl-h26 th:not([rowspan]), .ashan-xl-h26 td:not([rowspan]) { height: 26px; }
+            tr.ashan-xl-h24 { height: 24px; }
+            .ashan-xl-h24 th:not([rowspan]), .ashan-xl-h24 td:not([rowspan]) { height: 24px; }
+            tr.ashan-xl-h30 { height: 30px; }
+            .ashan-xl-h30 th:not([rowspan]), .ashan-xl-h30 td:not([rowspan]) { height: 30px; }
+            tr.ashan-xl-h34 { height: 34px; }
+            .ashan-xl-h34 th:not([rowspan]), .ashan-xl-h34 td:not([rowspan]) { height: 34px; }
+            tr.ashan-xl-h28 { height: 28px; }
+            .ashan-xl-h28 th:not([rowspan]), .ashan-xl-h28 td:not([rowspan]) { height: 28px; }
+            .ashan-ringi-label { background: #f8fafc; font-weight: 700; font-size: 13px; text-align: center; white-space: nowrap; color: #000000; }
+            .ashan-ringi-val { font-size: 13px; font-weight: 400; color: #000000; }
+            .ashan-ringi-title-cell { padding: 3px 8px !important; text-align: left; }
+            .ashan-ringi-title-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.15; color: #000000; }
+            .ashan-ringi-company { font-size: 13px; font-weight: 700; color: #000000; line-height: 1.2; }
+            .ashan-ringi-main-title { font-size: 20px; font-weight: 700; letter-spacing: 2px; color: #000000; line-height: 1.3; margin-top: 2px; }
+            .ashan-ringi-vertical {
+                writing-mode: vertical-lr; text-orientation: upright; text-align: center; vertical-align: middle;
+                letter-spacing: 3px; font-weight: 700; font-size: 13px; background: #f8fafc; padding: 2px 0 !important; white-space: nowrap; color: #000000;
+            }
+            .ashan-ringi-sign-head { background: #f8fafc; font-weight: 700; font-size: 13px; text-align: center; white-space: nowrap; color: #000000; }
+            .ashan-ringi-sign-box { text-align: center; vertical-align: middle; color: #000000; }
+            .ashan-ringi-sign-date { text-align: center; vertical-align: middle; font-size: 12px; color: #000000; white-space: nowrap; }
+            .ashan-ringi-thick-bottom { border-bottom: 2px solid #000000 !important; }
+            .ashan-ringi-paycell { text-align: center; font-size: 13px; font-weight: 400; color: #000000; white-space: nowrap; padding: 0 2px !important; }
+            .ashan-ringi-paycell.is-checked { font-weight: 700; color: #000000; background: #f1f5f9; }
+            .ashan-ringi-amount-upper { font-size: 13.5px; font-weight: 700; color: #000000; }
+            .ashan-ringi-amount-num { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: #000000; }
+            .ashan-ringi-subject-val { font-size: 14px; font-weight: 700; padding: 0 8px !important; color: #000000; }
+            .ashan-ringi-detail-head th {
+                background: #f8fafc; font-weight: 700; font-size: 13px; text-align: center; height: 30px; color: #000000;
+                border-top: none !important; border-bottom: 1.5px solid #000000 !important; white-space: nowrap;
+            }
+            .ashan-ringi-main-title-center { font-size: 22px; font-weight: 700; letter-spacing: 14px; text-indent: 14px; color: #000000; text-align: center; line-height: 1.25; }
+            .ashan-ringi-payline { text-align: center; font-size: 13px; font-weight: 400; color: #000000; white-space: nowrap; letter-spacing: 0.5px; }
+            .ashan-ringi-payopt-gap { display: inline-block; width: 48px; }
+            .ashan-ringi-cashier-inline th { background: #f8fafc; font-weight: 700; text-align: center; height: 34px; }
+            .ashan-ringi-cashier-inline td { height: 34px; }
+            .ashan-excel-detail-table.is-standalone .ashan-ringi-detail-head th { border-top: 2px solid #000000 !important; }
+            .ashan-ringi-detail-row td { height: 28px; font-size: 13px; color: #000000; border-bottom: 1px dotted #64748b !important; }
+            .ashan-ringi-detail-row.is-last td { border-bottom: 1.5px solid #000000 !important; }
+            .ashan-voucher-total-row td {
+                height: 30px; background: #f8fafc; font-weight: 700; font-size: 13px; color: #000000; border-bottom: 2px solid #000000 !important;
+            }
+            .ashan-ringi-cashier-bar th { background: #f8fafc; font-weight: 700; text-align: center; height: 34px; border-top: none !important; color: #000000; }
+            .ashan-ringi-cashier-bar td { height: 34px; border-top: none !important; color: #000000; }
+            .ashan-ringi-cashier-sign { text-align: right; vertical-align: bottom !important; padding-bottom: 4px !important; color: #000000; }
+            .ashan-voucher-section-title { font-size: 13.5px; font-weight: 700; color: #000000; margin: 8px 0 4px; padding-left: 6px; border-left: 3px solid #000000; }
+            .ashan-voucher-settlement-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 13px; table-layout: fixed; border: 1.5px solid #000000; color: #000000; }
+            .ashan-voucher-settlement-table th, .ashan-voucher-settlement-table td { border: 1px solid #000000; padding: 4px 6px; height: 28px; vertical-align: middle; color: #000000; }
+            .ashan-voucher-settlement-table th { background: #f8fafc; font-weight: 700; text-align: center; }
+            .ashan-exec-hero { display: flex; justify-content: space-between; align-items: stretch; gap: 14px; border-bottom: 2px solid #000000; padding-bottom: 8px; margin-bottom: 8px; color: #000000; }
+            .ashan-exec-hero-left { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; }
+            .ashan-exec-company { font-size: 13.5px; font-weight: 700; color: #000000; }
+            .ashan-exec-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+            .ashan-exec-title { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 1px; color: #000000; }
+            .ashan-exec-meta-line { font-size: 13px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; color: #000000; }
+            .ashan-exec-amount-box { border: 2px solid #000000; background: #f8fafc; padding: 6px 14px; min-width: 280px; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 2px; color: #000000; }
+            .ashan-exec-amount-label { font-size: 12.5px; font-weight: 700; color: #000000; }
+            .ashan-exec-amount-num { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; color: #000000; }
+            .ashan-exec-amount-upper { font-size: 13.5px; font-weight: 700; color: #000000; }
+            .ashan-exec-summary-grid { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 6px 12px; border: 1.5px solid #000000; padding: 7px 10px; margin-bottom: 8px; color: #000000; }
+            .ashan-exec-kv { display: flex; flex-direction: column; gap: 2px; }
+            .ashan-exec-kv.is-full { grid-column: 1 / -1; }
+            .ashan-exec-k { font-size: 12.5px; font-weight: 700; color: #000000; }
+            .ashan-exec-v { font-size: 13.5px; font-weight: 700; color: #000000; }
+            .ashan-exec-sign-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; page-break-inside: avoid; color: #000000; }
+            .ashan-exec-sign-card { border: 1.5px solid #000000; padding: 5px 8px; min-height: 64px; display: flex; flex-direction: column; justify-content: space-between; }
+            .ashan-exec-sign-title { font-size: 12.5px; font-weight: 700; color: #000000; }
+            .ashan-exec-sign-val { font-size: 13px; border-bottom: 1px solid #000000; min-height: 20px; color: #000000; }
+            .ashan-exec-paymode-tbl { border: 1.5px solid #000000; border-collapse: collapse; height: 28px; }
+            .ashan-exec-paymode-tbl th, .ashan-exec-paymode-tbl td { border: 1px solid #000000; color: #000000; padding: 0 10px !important; font-size: 13px; height: 28px; white-space: nowrap; }
+        `;
+    }
+
+    /**
+     * Excel "缩小字体填充" (Shrink-to-Fit) 运行时自适应引擎：
+     * 严禁长文本折行撑高固定行高，确保单行单元格等比缩字/缩宽、多行限高格自动降字号贴合。
+     */
+    function _applyExcelShrinkToFit(rootEl) {
+        if (!rootEl || typeof rootEl.querySelectorAll !== "function") return;
+        const singleCells = rootEl.querySelectorAll(".ashan-fit-cell");
+        singleCells.forEach((cell) => {
+            const txt = cell.querySelector(".ashan-fit-txt");
+            if (!txt) return;
+            txt.style.fontSize = "";
+            txt.style.transform = "";
+            txt.style.transformOrigin = "";
+            const cs = window.getComputedStyle(cell);
+            const padL = parseFloat(cs.paddingLeft) || 0;
+            const padR = parseFloat(cs.paddingRight) || 0;
+            const availW = cell.clientWidth - padL - padR;
+            if (availW <= 4) return;
+            const basePx = parseFloat(window.getComputedStyle(txt).fontSize) || 13;
+            let textW = txt.scrollWidth;
+            if (textW > availW) {
+                const targetPx = Math.max(6.0, Math.floor((basePx * availW / textW) * 10) / 10);
+                txt.style.fontSize = `${targetPx}px`;
+                textW = txt.scrollWidth;
+                if (textW > availW) {
+                    const ratio = Math.max(0.5, availW / textW);
+                    txt.style.transformOrigin = "left center";
+                    txt.style.transform = `scaleX(${ratio.toFixed(4)})`;
+                }
+            }
+        });
+
+        const multiBoxes = rootEl.querySelectorAll(".ashan-fit-multiline");
+        multiBoxes.forEach((box) => {
+            box.style.fontSize = "";
+            const maxH = box.clientHeight || (box.classList.contains("is-tall") ? 50 : 30);
+            if (maxH <= 4) return;
+            let sz = parseFloat(window.getComputedStyle(box).fontSize) || 13;
+            while (box.scrollHeight > maxH + 1 && sz > 8.5) {
+                sz = Math.round((sz - 0.5) * 10) / 10;
+                box.style.fontSize = `${sz}px`;
+            }
+        });
+    }
+
+    function _extractVoucherContext(data, printMeta = {}) {
+        const esc = frappe.utils.escape_html;
+        const fmtNum = (val) => AshanUI.formatMoney(val, false);
+        const fitSpan = (htmlText, alignCls = "") => `<span class="ashan-fit-txt ${alignCls}">${htmlText}</span>`;
+        const docstatus = Number(data.docstatus || 0);
+        const totalAmt = flt(data.total_amount || 0, 2);
+        const paidAmt = flt(data.paid_amount || 0, 2);
+        const outAmt = flt(data.outstanding_amount || 0, 2);
+        const statusText = docstatus === 0
+            ? "草稿"
+            : (docstatus === 2 ? "已作废" : (outAmt <= 0.0001 ? "已结清" : "待结款"));
+
+        const rawBiz = String(data.custom_biz_mode || "").trim();
+        const titleStr = String(data.title || "").trim();
+        const isWire = rawBiz.includes("电汇") || (!rawBiz && titleStr.includes("电汇"));
+        const isCash = !isWire && (rawBiz === "现金" || rawBiz === "现金支付" || rawBiz === "现金直付");
+        const isReimburse = !isWire && !isCash;
+        const expModeText = data.expense_mode_label || (isWire ? "电汇" : (isCash ? "现金" : "报销"));
+
+        const companyShort = (data.company_abbr || "").trim()
+            || (AshanUI.formatCompanyShort ? AshanUI.formatCompanyShort(data.company).shortName : "")
+            || data.company
+            || "-";
+        const ownerDisplay = data.owner_fullname || data.owner || "-";
+        const payeeDisplay = isReimburse ? String(data.reimbursement_payee || "").trim() : "";
+        const row4Summary = isReimburse
+            ? `公司：${companyShort}　　姓名：${payeeDisplay || ownerDisplay}`
+            : `公司：${companyShort}　　经办：${ownerDisplay}`;
+
+        const dateParts = String(data.posting_date || "").split("-");
+        const y = dateParts[0] || "____";
+        const m = dateParts[1] || "__";
+        const d = dateParts[2] || "__";
+
+        const currentCount = Math.max(0, parseInt(printMeta.print_count ?? data.print_count ?? 0, 10) || 0);
+        const justPrinted = Boolean(printMeta.justPrinted);
+        let printCountFooterText = "";
+        if (docstatus === 0) {
+            printCountFooterText = "草稿预览（不计正式次数）";
+        } else if (docstatus === 2) {
+            printCountFooterText = "已作废底稿（不计正式次数）";
+        } else {
+            const displayCount = justPrinted ? Math.max(1, currentCount) : (currentCount + 1);
+            printCountFooterText = displayCount > 1 ? `第 ${displayCount} 次打印（补打）` : `第 1 次打印`;
+        }
+
+        const watermarkHtml = docstatus === 0
+            ? `<div class="ashan-voucher-watermark">草稿 · 仅供核对</div>`
+            : (docstatus === 2 ? `<div class="ashan-voucher-watermark is-cancelled">已作废</div>` : "");
+
+        const trace = data.flow_trace || {};
+        const upstreamList = Array.isArray(data.linked_upstream) ? data.linked_upstream : [];
+        const downstreamList = Array.isArray(data.linked_downstream) ? data.linked_downstream : [];
+        const allFlowNodes = []
+            .concat(upstreamList)
+            .concat(Array.isArray(trace.nodes) ? trace.nodes : [])
+            .concat(downstreamList);
+        const piNames = Array.from(new Set(
+            allFlowNodes
+                .filter((node) => node && node.doctype === "Purchase Invoice" && node.name)
+                .map((node) => node.name)
+                .concat((data.invoices || []).map((inv) => inv.source_pi).filter(Boolean))
+        ));
+        const peList = downstreamList.filter((node) => node && node.doctype === "Payment Entry");
+        const paySummaryAccounts = (trace.payment_summary && Array.isArray(trace.payment_summary.accounts_used))
+            ? trace.payment_summary.accounts_used
+            : [];
+        const peAccounts = Array.from(new Set(
+            paySummaryAccounts.concat(peList.map((pe) => pe.account_name).filter(Boolean))
+        ));
+        const paymentAccounts = peAccounts.length ? peAccounts.join("、") : "";
+
+        const payeeSet = [];
+        (data.invoices || []).forEach((inv) => {
+            const label = inv.supplier === "其他供应商" && inv.tax_seller_name
+                ? `${inv.supplier}（${inv.tax_seller_name}）`
+                : (inv.supplier || "");
+            if (label && !payeeSet.includes(label)) payeeSet.push(label);
+        });
+        const payeesSummary = payeeSet.length ? payeeSet.join("、") : "-";
+
+        const flatItems = [];
+        let sumNet = 0;
+        let sumTax = 0;
+        let sumGross = 0;
+        (data.invoices || []).forEach((inv) => {
+            const invNoDisplay = inv.invoice_no || "无发票";
+            const invTypeDisplay = inv.invoice_type || "-";
+            (inv.items || []).forEach((it) => {
+                const net = flt(it.amount || 0, 2);
+                const tax = flt(it.tax_amount || 0, 2);
+                const gross = flt(it.line_total || (net + tax), 2);
+                sumNet = flt(sumNet + net, 2);
+                sumTax = flt(sumTax + tax, 2);
+                sumGross = flt(sumGross + gross, 2);
+                flatItems.push({
+                    item_name: it.item_name || "-",
+                    spec: it.spec || "",
+                    qty: flt(it.qty || 0),
+                    rate: flt(it.rate || 0),
+                    uom: it.uom || "个",
+                    net,
+                    tax,
+                    gross,
+                    remarks: it.remarks || "",
+                    invoice_no: invNoDisplay,
+                    invoice_type: invTypeDisplay,
+                });
+            });
+        });
+
+        const minDetailRows26 = Math.max(flatItems.length, 8);
+        const buildExcelDetailRows26 = () => {
+            const rowsOut = [];
+            for (let i = 0; i < minDetailRows26; i += 1) {
+                const it = flatItems[i];
+                const isLast = i === minDetailRows26 - 1;
+                const rowCls = `ashan-ringi-detail-row ashan-xl-h26 ${isLast ? "is-last" : ""}`;
+                if (it) {
+                    const specDisplay = it.spec && it.spec !== "-" ? esc(it.spec) : "";
+                    const remDisplay = it.remarks && it.remarks !== "-" ? esc(it.remarks) : "";
+                    rowsOut.push(`
+                        <tr class="${rowCls}">
+                            <td class="ashan-fit-cell">${fitSpan(esc(it.item_name))}</td>
+                            <td colspan="2" class="ashan-fit-cell">${fitSpan(specDisplay)}</td>
+                            <td class="ashan-voucher-num ashan-fit-cell">${fitSpan(it.qty.toFixed(2))}</td>
+                            <td class="ashan-voucher-num ashan-fit-cell">${fitSpan(esc(fmtNum(it.rate)))}</td>
+                            <td class="ashan-voucher-center ashan-fit-cell">${fitSpan(esc(it.uom))}</td>
+                            <td colspan="2" class="ashan-voucher-num ashan-fit-cell">${fitSpan(esc(fmtNum(it.net)))}</td>
+                            <td colspan="2" class="ashan-voucher-num ashan-fit-cell">${fitSpan(esc(fmtNum(it.tax)))}</td>
+                            <td colspan="2" class="ashan-voucher-num ashan-fit-cell">${fitSpan(esc(fmtNum(it.gross)))}</td>
+                            <td colspan="7" class="ashan-fit-cell">${fitSpan(remDisplay)}</td>
+                            <td colspan="5" class="ashan-voucher-center ashan-fit-cell">${fitSpan(esc(it.invoice_no))}</td>
+                            <td class="ashan-voucher-center ashan-fit-cell">${fitSpan(esc(it.invoice_type))}</td>
+                        </tr>
+                    `);
+                } else {
+                    rowsOut.push(`
+                        <tr class="${rowCls}">
+                            <td></td><td colspan="2"></td><td></td><td></td><td></td>
+                            <td colspan="2"></td><td colspan="2"></td><td colspan="2"></td>
+                            <td colspan="7"></td><td colspan="5"></td><td></td>
+                        </tr>
+                    `);
+                }
+            }
+            return rowsOut.join("");
+        };
+
+        const printedAtDisplay = esc(
+            printMeta.printed_at
+            || (justPrinted ? frappe.datetime.now_datetime().slice(0, 16) : (data.last_printed_at || frappe.datetime.now_datetime().slice(0, 16)))
+        );
+
+        const footerHtml = `
+            <div class="ashan-voucher-footer-meta">
+                <span class="ashan-voucher-footer-left">单号：${esc(data.rr_name || "-")}</span>
+                <span class="ashan-voucher-footer-center">第 1 页 / 共 1 页</span>
+                <span class="ashan-voucher-footer-right">打印时间：${printedAtDisplay} ｜ ${esc(printCountFooterText)}</span>
+            </div>
+        `;
+
+        // 26-column (A..Z) unified single-table colgroup matching reverse-engineered user Excel grid (sum = 100.00%)
+        const unifiedColgroup26Html = `
+            <colgroup>
+                <col class="ashan-col-w3p5"><col class="ashan-col-w10p5"><col class="ashan-col-w5"><col class="ashan-col-w3"><col class="ashan-col-w5p5"><col class="ashan-col-w7p5">
+                <col class="ashan-col-w4">
+                <col class="ashan-col-w3p5"><col class="ashan-col-w3p5"><col class="ashan-col-w2p75"><col class="ashan-col-w2p75">
+                <col class="ashan-col-w4p25"><col class="ashan-col-w4p25">
+                <col class="ashan-col-w3p5"><col class="ashan-col-w2"><col class="ashan-col-w2"><col class="ashan-col-w2"><col class="ashan-col-w2p25"><col class="ashan-col-w2p25"><col class="ashan-col-w2">
+                <col class="ashan-col-w5"><col class="ashan-col-w2"><col class="ashan-col-w2"><col class="ashan-col-w2"><col class="ashan-col-w5p5">
+                <col class="ashan-col-w7p5">
+            </colgroup>
+        `;
+
+        const payIsReimburseForSheet = isReimburse;
+        const payIsCashForSheet = isCash;
+        const payIsWireForSheet = isWire;
+
+        return {
+            esc,
+            fmtNum,
+            fitSpan,
+            data,
+            docstatus,
+            totalAmt,
+            paidAmt,
+            outAmt,
+            upperAmount: AshanUI.amountToChineseUpper(totalAmt),
+            statusText,
+            isCash,
+            isReimburse,
+            isWire,
+            payIsReimburseForSheet,
+            payIsCashForSheet,
+            payIsWireForSheet,
+            expModeText,
+            companyShort,
+            ownerDisplay,
+            payeeDisplay,
+            row4Summary,
+            y,
+            m,
+            d,
+            watermarkHtml,
+            paymentAccounts,
+            payeesSummary,
+            invCount: (data.invoices || []).length,
+            itemCount: flatItems.length,
+            minDetailRows26,
+            sumNet,
+            sumTax,
+            sumGross,
+            buildExcelDetailRows26,
+            footerHtml,
+            unifiedColgroup26Html,
+        };
+    }
+
+    AshanUI.mountExcelPrintCss = function (cssText) {
+        if (!cssText) return;
+        let styleEl = document.getElementById("ashan-excel-print-dynamic-css");
+        if (!styleEl) {
+            styleEl = document.createElement("style");
+            styleEl.id = "ashan-excel-print-dynamic-css";
+            document.head.appendChild(styleEl);
+        }
+        if (styleEl.textContent !== cssText) {
+            styleEl.textContent = cssText;
+        }
+    };
+
+    AshanUI.applyExcelShrinkToFit = _applyExcelShrinkToFit;
+
+    AshanUI.printExcelPayload = function (excelPrint, docTitle = "打印凭证") {
+        if (!excelPrint || !excelPrint.html) return;
+        const iframe = document.createElement("iframe");
+        iframe.className = "ashan-print-staging-frame";
+        document.body.appendChild(iframe);
+        const doc = iframe.contentWindow.document;
+        doc.open();
+        doc.write(
+            `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${frappe.utils.escape_html(docTitle)}</title>`
+            + `<style>${_buildReimbursementPrintCss()}\n${excelPrint.css || ""}</style></head><body>${excelPrint.html}</body></html>`
+        );
+        doc.close();
+        _applyExcelShrinkToFit(doc.body);
+        setTimeout(() => {
+            try {
+                _applyExcelShrinkToFit(doc.body);
+                iframe.contentWindow.focus();
+                iframe.contentWindow.print();
+            } finally {
+                setTimeout(() => {
+                    if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+                }, 3000);
+            }
+        }, 250);
+    };
+
+    AshanUI.buildReimbursementVoucherHtml = function (data, printMeta = {}) {
+        if (data && data.excel_print && data.excel_print.html) {
+            AshanUI.mountExcelPrintCss(data.excel_print.css || "");
+            return data.excel_print.html;
+        }
+        const ctx = _extractVoucherContext(data, printMeta);
+        const esc = ctx.esc;
+
+        // Fallback: classic_ringi_full (全黑宋体 · 26列(A..Z)一体化格栅 · 上下左右居中 · 全格Shrink-to-Fit)
+        return `
+            <div class="ashan-reim-voucher-sheet is-ringi-full">
+                ${ctx.watermarkHtml}
+                <table class="ashan-excel-sheet-table">
+                    ${ctx.unifiedColgroup26Html}
+                    <tbody>
+                        <!-- Area 1: Rows 1-4 (A..F = 35% | G = 发议部门 | H..Z = 6 signers) -->
+                        <tr class="ashan-xl-h24">
+                            <td colspan="6" rowspan="2" class="ashan-ringi-main-title-center">整算单</td>
+                            <td rowspan="4" class="ashan-ringi-vertical ashan-ringi-thick-bottom">发议部门</td>
+                            <th colspan="4" class="ashan-ringi-sign-head">担当</th>
+                            <th colspan="2" class="ashan-ringi-sign-head">主任</th>
+                            <th colspan="4" class="ashan-ringi-sign-head">代理</th>
+                            <th colspan="4" class="ashan-ringi-sign-head">科 长</th>
+                            <th colspan="4" class="ashan-ringi-sign-head">副经理</th>
+                            <th class="ashan-ringi-sign-head">部署长</th>
+                        </tr>
+                        <tr class="ashan-xl-h34">
+                            <td colspan="4" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td colspan="2" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td colspan="4" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td colspan="4" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td colspan="4" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td rowspan="2" class="ashan-ringi-sign-box"></td>
+                        </tr>
+                        <tr class="ashan-xl-h24">
+                            <th colspan="2" class="ashan-ringi-label">发议日期</th>
+                            <td colspan="4" class="ashan-ringi-val ashan-fit-cell">${ctx.fitSpan(`${esc(ctx.y)} 年 ${esc(ctx.m)} 月 ${esc(ctx.d)} 日`)}</td>
+                        </tr>
+                        <tr class="ashan-xl-h24">
+                            <th colspan="2" class="ashan-ringi-label ashan-ringi-thick-bottom">报 销 人</th>
+                            <td colspan="4" class="ashan-ringi-val ashan-fit-cell ashan-ringi-thick-bottom">${ctx.fitSpan(esc(ctx.row4Summary))}</td>
+                            <td colspan="4" class="ashan-ringi-sign-date ashan-ringi-thick-bottom">月　日</td>
+                            <td colspan="2" class="ashan-ringi-sign-date ashan-ringi-thick-bottom">月　日</td>
+                            <td colspan="4" class="ashan-ringi-sign-date ashan-ringi-thick-bottom">月　日</td>
+                            <td colspan="4" class="ashan-ringi-sign-date ashan-ringi-thick-bottom">月　日</td>
+                            <td colspan="4" class="ashan-ringi-sign-date ashan-ringi-thick-bottom">月　日</td>
+                            <td class="ashan-ringi-sign-date ashan-ringi-thick-bottom">月　日</td>
+                        </tr>
+
+                        <!-- Area 2: Rows 5-9 (A = 摘要 | B..M = Summary | N = 决裁 | O..Z = 3 signers) -->
+                        <tr class="ashan-xl-h24">
+                            <td rowspan="5" class="ashan-ringi-vertical ashan-ringi-thick-bottom">摘要</td>
+                            <th rowspan="2" class="ashan-ringi-label">金 额</th>
+                            <th class="ashan-ringi-label">大 写</th>
+                            <td colspan="10" class="ashan-ringi-amount-upper ashan-fit-cell">${ctx.fitSpan(esc(ctx.upperAmount))}</td>
+                            <td rowspan="4" class="ashan-ringi-vertical">决裁</td>
+                            <th colspan="5" class="ashan-ringi-sign-head">经 理</th>
+                            <th colspan="5" class="ashan-ringi-sign-head">部 长</th>
+                            <th colspan="2" class="ashan-ringi-sign-head">总经理</th>
+                        </tr>
+                        <tr class="ashan-xl-h28">
+                            <th class="ashan-ringi-label">小 写</th>
+                            <td colspan="10" class="ashan-ringi-amount-num ashan-fit-cell">${ctx.fitSpan(esc(ctx.fmtNum(ctx.totalAmt)))}</td>
+                            <td colspan="5" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td colspan="5" rowspan="2" class="ashan-ringi-sign-box"></td>
+                            <td colspan="2" rowspan="2" class="ashan-ringi-sign-box"></td>
+                        </tr>
+                        <tr class="ashan-xl-h30">
+                            <th class="ashan-ringi-label">供应商</th>
+                            <td colspan="11" class="ashan-ringi-val ashan-fit-cell">${ctx.fitSpan(esc(ctx.payeesSummary))}</td>
+                        </tr>
+                        <tr class="ashan-xl-h26">
+                            <th class="ashan-ringi-label">支给区分</th>
+                            <td colspan="11" class="ashan-ringi-payline ashan-fit-cell">${ctx.fitSpan(`<span>${ctx.payIsReimburseForSheet ? "☑" : "□"} 报销</span><span class="ashan-ringi-payopt-gap"></span><span>${ctx.payIsCashForSheet ? "☑" : "□"} 现金</span><span class="ashan-ringi-payopt-gap"></span><span>${ctx.payIsWireForSheet ? "☑" : "□"} 电汇</span>`)}</td>
+                            <td colspan="5" class="ashan-ringi-sign-date">月　　日</td>
+                            <td colspan="5" class="ashan-ringi-sign-date">月　　日</td>
+                            <td colspan="2" class="ashan-ringi-sign-date">月　　日</td>
+                        </tr>
+                        <tr class="ashan-xl-h30">
+                            <th class="ashan-ringi-label ashan-ringi-thick-bottom">整算标题</th>
+                            <td colspan="24" class="ashan-ringi-subject-val ashan-fit-cell ashan-ringi-thick-bottom">${ctx.fitSpan(esc(data.title || "整算申请"))}</td>
+                        </tr>
+
+                        <!-- Area 3: Unified Detail Grid (A = 明细 | B..Z = 11 Data Columns) -->
+                        <tr class="ashan-ringi-detail-head ashan-xl-h30">
+                            <td rowspan="${1 + ctx.minDetailRows26 + 1}" class="ashan-ringi-vertical ashan-ringi-thick-bottom">明细</td>
+                            <th>物料名称</th>
+                            <th colspan="2">规格型号</th>
+                            <th>数量</th>
+                            <th>单价</th>
+                            <th>单位</th>
+                            <th colspan="2">金额</th>
+                            <th colspan="2">税额</th>
+                            <th colspan="2">合计金额</th>
+                            <th colspan="7">备注</th>
+                            <th colspan="5">发票号</th>
+                            <th>发票类型</th>
+                        </tr>
+                        ${ctx.buildExcelDetailRows26()}
+                        <tr class="ashan-voucher-total-row ashan-xl-h28">
+                            <td colspan="6" class="ashan-voucher-num ashan-fit-cell">${ctx.fitSpan(`合计（共 ${ctx.invCount} 张发票 / ${ctx.itemCount} 条明细）`)}</td>
+                            <td colspan="2" class="ashan-voucher-num ashan-fit-cell">${ctx.fitSpan(esc(ctx.fmtNum(ctx.sumNet)))}</td>
+                            <td colspan="2" class="ashan-voucher-num ashan-fit-cell">${ctx.fitSpan(esc(ctx.fmtNum(ctx.sumTax)))}</td>
+                            <td colspan="2" class="ashan-voucher-num ashan-fit-cell">${ctx.fitSpan(esc(ctx.fmtNum(ctx.sumGross || ctx.totalAmt)))}</td>
+                            <td colspan="13"></td>
+                        </tr>
+
+                        <!-- Area 4: Cashier Row aligned to same 26 columns -->
+                        <tr class="ashan-ringi-cashier-inline ashan-xl-h34">
+                            <th colspan="2">出纳确认</th>
+                            <th colspan="4">报销人</th>
+                            <td colspan="10" class="ashan-ringi-cashier-sign"></td>
+                            <th colspan="4">领款日期</th>
+                            <td colspan="6" class="ashan-voucher-center ashan-fit-cell">${ctx.fitSpan("　　年　　月　　日")}</td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                ${ctx.footerHtml}
+            </div>
+        `;
+    };
+
+    AshanUI.openReimbursementPrintPreview = async function (rrNameOrData, opts = {}) {
+        let data = (rrNameOrData && typeof rrNameOrData === "object") ? rrNameOrData : null;
+        const rrName = data ? data.rr_name : String(rrNameOrData || "").trim();
+        if (!rrName) {
+            frappe.msgprint(__("缺少整算单号，无法生成打印凭证。"));
+            return;
+        }
+
+        if (!data || !Array.isArray(data.invoices)) {
+            try {
+                frappe.dom.freeze(__("正在加载报销凭证数据..."));
+                const r = await frappe.call({
+                    method: "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_detail_for_edit",
+                    args: { rr_name: rrName },
+                });
+                data = r && r.message;
+            } catch (err) {
+                frappe.msgprint((err && err.message) || __("加载报销打印数据失败"));
+                return;
+            } finally {
+                frappe.dom.unfreeze();
+            }
+        }
+        if (!data) return;
+        if (data.can_print === false) {
+            frappe.msgprint(__("您没有打印该整算单的权限。"));
+            return;
+        }
+
+        $("#ashan-reim-print-preview-overlay").remove();
+        $(document).off("keydown.ashanPrintPreview");
+
+        let lastPrintMeta = {
+            print_count: Math.max(0, parseInt(data.print_count || 0, 10) || 0),
+            last_printed_by_fullname: data.last_printed_by_fullname,
+            last_printed_at: data.last_printed_at,
+            justPrinted: false,
+        };
+
+        const docstatus = Number(data.docstatus || 0);
+        const curCount = lastPrintMeta.print_count;
+        let noticeClass = "";
+        let noticeText = "";
+        if (docstatus === 0) {
+            noticeClass = "is-watermark";
+            noticeText = "当前为草稿状态，打印输出将自动加盖「草稿 · 仅供核对」水印，不计入正式打印次数。";
+        } else if (docstatus === 2) {
+            noticeClass = "is-watermark";
+            noticeText = "当前为已作废单据，打印输出将自动加盖「已作废」水印，不计入正式打印次数。";
+        } else if (curCount > 0) {
+            noticeClass = "is-reprint";
+            const lastWho = data.last_printed_by_fullname || data.last_printed_by || "-";
+            const lastWhen = data.last_printed_at || "-";
+            noticeText = `该单据已打印 ${curCount} 次（上次打印：${lastWho} / ${lastWhen}），本次确认打印将标注为「补打 · 第 ${curCount + 1} 次打印」。`;
+        } else {
+            noticeText = "该单据尚未打印，本次确认打印将记为「第 1 次打印」并同步记入系统审计日志。";
+        }
+
+        const esc = frappe.utils.escape_html;
+
+        const $overlay = $(`
+            <div class="ashan-print-preview-overlay" id="ashan-reim-print-preview-overlay" role="dialog" aria-modal="true" aria-labelledby="ashan-print-preview-title">
+                <div class="ashan-print-preview-modal">
+                    <div class="ashan-print-preview-header">
+                        <div class="ashan-print-preview-title-wrap">
+                            <h3 class="ashan-print-preview-title" id="ashan-print-preview-title">报销整算凭证打印预览 · ${esc(data.rr_name)}</h3>
+                            <span id="ashan-print-preview-count-badge">${AshanUI.formatPrintCountBadge(curCount, docstatus)}</span>
+                        </div>
+                        <div class="ashan-print-preview-header-right">
+                            ${data.can_edit_print_template ? '<button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-print-edit-template-btn">编辑打印模板</button>' : ""}
+                            <button type="button" class="ashan-ws-drawer-close-btn" id="ashan-print-preview-close-x" title="关闭预览 (Esc)">✕</button>
+                        </div>
+                    </div>
+                    <div class="ashan-print-preview-notice ${noticeClass}" id="ashan-print-preview-notice">${esc(noticeText)}</div>
+                    <div class="ashan-print-preview-scroll" id="ashan-print-preview-scroll">
+                        ${AshanUI.buildReimbursementVoucherHtml(data, lastPrintMeta)}
+                    </div>
+                    <div class="ashan-print-preview-footer">
+                        <span class="ashan-print-preview-footer-hint">纸张方向：A4 横版（Landscape · 老花大字号优化）</span>
+                        <div class="ashan-print-preview-footer-actions">
+                            <button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-print-preview-close-btn">关闭预览</button>
+                            <button type="button" class="ashan-btn ashan-btn-primary" id="ashan-print-preview-confirm-btn">确认打印</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `);
+
+        $("body").append($overlay);
+        _applyExcelShrinkToFit($overlay[0]);
+
+        const closePreview = () => {
+            $(document).off("keydown.ashanPrintPreview");
+            $overlay.remove();
+        };
+
+        $overlay.on("click", "#ashan-print-preview-close-x, #ashan-print-preview-close-btn", closePreview);
+        $overlay.on("click", "#ashan-print-edit-template-btn", function () {
+            closePreview();
+            frappe.set_route("print-template-studio", {
+                doctype: "Reimbursement Request",
+                doc: data.rr_name,
+            });
+        });
+        $(document).on("keydown.ashanPrintPreview", function (e) {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                closePreview();
+            }
+        });
+
+        $overlay.on("click", "#ashan-print-preview-confirm-btn", async function () {
+            const $btn = $(this);
+            if ($btn.prop("disabled")) return;
+            $btn.prop("disabled", true).text("正在登记打印...");
+            try {
+                const res = await frappe.call({
+                    method: "ashan_cn_procurement.services.reimbursement_picker_service.record_reimbursement_print",
+                    type: "POST",
+                    args: { rr_name: data.rr_name },
+                });
+                const printRes = (res && res.message) || {};
+                data.print_count = printRes.print_count ?? data.print_count;
+                data.last_printed_by = printRes.last_printed_by ?? data.last_printed_by;
+                data.last_printed_by_fullname = printRes.last_printed_by_fullname ?? data.last_printed_by_fullname;
+                data.last_printed_at = printRes.last_printed_at ?? data.last_printed_at;
+                if (printRes.excel_print && printRes.excel_print.html) {
+                    data.excel_print = printRes.excel_print;
+                }
+
+                lastPrintMeta = {
+                    print_count: data.print_count,
+                    last_printed_by_fullname: data.last_printed_by_fullname,
+                    last_printed_at: data.last_printed_at,
+                    printed_by_fullname: printRes.printed_by_fullname,
+                    printed_at: printRes.printed_at,
+                    justPrinted: true,
+                };
+
+                const sheetHtml = AshanUI.buildReimbursementVoucherHtml(data, lastPrintMeta);
+                const $scroll = $overlay.find("#ashan-print-preview-scroll");
+                $scroll.html(sheetHtml);
+                _applyExcelShrinkToFit($scroll[0]);
+                $overlay.find("#ashan-print-preview-count-badge").html(AshanUI.formatPrintCountBadge(data.print_count, docstatus));
+
+                if (docstatus === 1) {
+                    const updatedCnt = Number(data.print_count || 1);
+                    $overlay.find("#ashan-print-preview-notice")
+                        .removeClass("is-watermark")
+                        .toggleClass("is-reprint", updatedCnt > 1)
+                        .text(`已登记第 ${updatedCnt} 次打印（${printRes.printed_by_fullname || "-"} · ${printRes.printed_at || "-"}），正在调起系统打印...`);
+                }
+
+                if (typeof opts.onPrinted === "function") {
+                    try {
+                        opts.onPrinted(printRes, data);
+                    } catch (cbErr) {
+                        console.error("onPrinted callback error:", cbErr);
+                    }
+                }
+
+                if (data.excel_print && data.excel_print.html) {
+                    AshanUI.printExcelPayload(data.excel_print, `${data.rr_name} - 整算单`);
+                } else {
+                    const iframe = document.createElement("iframe");
+                    iframe.className = "ashan-print-staging-frame";
+                    document.body.appendChild(iframe);
+                    const doc = iframe.contentWindow.document;
+                    doc.open();
+                    doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(data.rr_name)} - 报销整算凭证</title><style>${_buildReimbursementPrintCss()}</style></head><body>${sheetHtml}</body></html>`);
+                    doc.close();
+                    _applyExcelShrinkToFit(doc.body);
+                    setTimeout(() => {
+                        try {
+                            _applyExcelShrinkToFit(doc.body);
+                            iframe.contentWindow.focus();
+                            iframe.contentWindow.print();
+                        } finally {
+                            setTimeout(() => {
+                                if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+                            }, 3000);
+                        }
+                    }, 250);
+                }
+            } catch (err) {
+                console.error("Failed to record reimbursement print:", err);
+                frappe.msgprint((err && err.message) || __("登记打印失败，请稍后重试"));
+            } finally {
+                $btn.prop("disabled", false).text("确认打印");
+            }
+        });
+    };
+
+    AshanUI.openPrintSchemaPreview = async function (opts = {}) {
+        const targetDoctype = String(opts.target_doctype || "").trim();
+        const docName = String(opts.doc_name || "").trim();
+        const company = String(opts.company || "").trim();
+        let activeTplName = String(opts.template_name || "").trim();
+        if (!targetDoctype) {
+            frappe.msgprint(__("缺少打印单据类型，无法预览。"));
+            return;
+        }
+
+        const fetchPreview = async (tplName) => {
+            frappe.dom.freeze(__("正在排版生成打印预览..."));
+            try {
+                const res = await frappe.call({
+                    method: "ashan_cn_procurement.services.print_template_service.get_print_preview_payload",
+                    type: "POST",
+                    args: {
+                        target_doctype: targetDoctype,
+                        doc_name: docName,
+                        template_name: tplName || "",
+                        company: company,
+                    },
+                });
+                return (res && res.message) || null;
+            } finally {
+                frappe.dom.unfreeze();
+            }
+        };
+
+        let payload = null;
+        try {
+            payload = await fetchPreview(activeTplName);
+        } catch (err) {
+            frappe.msgprint((err && err.message) || __("生成打印预览失败"));
+            return;
+        }
+        if (!payload || !payload.html) {
+            frappe.msgprint(__("未获取到可打印内容。"));
+            return;
+        }
+        activeTplName = payload.template_name || activeTplName;
+
+        $("#ashan-schema-print-preview-overlay").remove();
+        $(document).off("keydown.ashanSchemaPrintPreview");
+        AshanUI.mountExcelPrintCss(payload.css || "");
+
+        const esc = frappe.utils.escape_html;
+        const tpls = Array.isArray(payload.templates) ? payload.templates : [];
+        const tplOptionsHtml = tpls.map((t) => {
+            const selAttr = t.name === activeTplName ? "selected" : "";
+            return `<option value="${esc(t.name)}" ${selAttr}>${esc(t.template_title || t.name)}</option>`;
+        }).join("");
+        const tplSwitcherHtml = tpls.length > 0
+            ? `<select class="ashan-print-tpl-select" id="ashan-schema-tpl-select" aria-label="选择打印模板">${tplOptionsHtml}</select>`
+            : "";
+
+        const headerTitle = opts.title || `${payload.template_title || targetDoctype} · ${docName || "示例预览"}`;
+        const metaInfo = (p) => {
+            const m = p.template_meta || {};
+            const oriTxt = p.orientation === "portrait" ? "竖版" : "横版";
+            return `纸张：${p.paper_size || "A4"} ${oriTxt} · 共 ${m.pages || 1} 页 · ${m.actual_items || 0} 条明细`;
+        };
+
+        const $overlay = $(`
+            <div class="ashan-print-preview-overlay" id="ashan-schema-print-preview-overlay" role="dialog" aria-modal="true" aria-labelledby="ashan-schema-preview-title">
+                <div class="ashan-print-preview-modal">
+                    <div class="ashan-print-preview-header">
+                        <div class="ashan-print-preview-title-wrap">
+                            <h3 class="ashan-print-preview-title" id="ashan-schema-preview-title">${esc(headerTitle)}</h3>
+                        </div>
+                        <div class="ashan-print-preview-header-right">
+                            ${tplSwitcherHtml}
+                            ${payload.can_edit_print_template ? '<button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-schema-edit-tpl-btn">编辑打印模板</button>' : ""}
+                            <button type="button" class="ashan-ws-drawer-close-btn" id="ashan-schema-close-x" title="关闭预览 (Esc)">✕</button>
+                        </div>
+                    </div>
+                    <div class="ashan-print-preview-scroll" id="ashan-schema-preview-scroll">
+                        ${payload.html}
+                    </div>
+                    <div class="ashan-print-preview-footer">
+                        <span class="ashan-print-preview-footer-hint" id="ashan-schema-preview-meta">${esc(metaInfo(payload))}</span>
+                        <div class="ashan-print-preview-footer-actions">
+                            <button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-schema-close-btn">关闭预览</button>
+                            <button type="button" class="ashan-btn ashan-btn-primary" id="ashan-schema-print-btn">打印 / 导出 PDF</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `);
+
+        $("body").append($overlay);
+        _applyExcelShrinkToFit($overlay[0]);
+
+        const closePreview = () => {
+            $(document).off("keydown.ashanSchemaPrintPreview");
+            $overlay.remove();
+        };
+
+        $overlay.on("click", "#ashan-schema-close-x, #ashan-schema-close-btn", closePreview);
+        $(document).on("keydown.ashanSchemaPrintPreview", (e) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                closePreview();
+            }
+        });
+
+        $overlay.on("change", "#ashan-schema-tpl-select", async (e) => {
+            const nextTpl = String($(e.currentTarget).val() || "").trim();
+            if (!nextTpl) return;
+            try {
+                const nextPayload = await fetchPreview(nextTpl);
+                if (nextPayload && nextPayload.html) {
+                    payload = nextPayload;
+                    activeTplName = nextTpl;
+                    AshanUI.mountExcelPrintCss(payload.css || "");
+                    const $scroll = $overlay.find("#ashan-schema-preview-scroll").html(payload.html);
+                    _applyExcelShrinkToFit($scroll[0]);
+                    $overlay.find("#ashan-schema-preview-meta").text(metaInfo(payload));
+                }
+            } catch (err) {
+                frappe.msgprint((err && err.message) || __("切换打印模板失败"));
+            }
+        });
+
+        $overlay.on("click", "#ashan-schema-edit-tpl-btn", () => {
+            closePreview();
+            frappe.set_route("print-template-studio", {
+                doctype: targetDoctype,
+                template: activeTplName,
+                doc: docName,
+            });
+        });
+
+        $overlay.on("click", "#ashan-schema-print-btn", () => {
+            AshanUI.printExcelPayload(payload, `${headerTitle}`);
+        });
+    };
+
+    AshanUI.inspectInvoiceQuota = function (opts = {}) {
+        return frappe.call({
+            method: "ashan_cn_procurement.overrides.purchase_invoice_tax.check_bill_no_duplicate",
+            args: {
+                bill_no: opts.bill_no || "",
+                pi_name: opts.pi_name || "",
+                exclude_rr_name: opts.exclude_rr_name || "",
+            },
+            callback: (r) => {
+                const res = r && r.message ? r.message : {};
+                if (res.is_duplicate || (res.occupancies && res.occupancies.length)) {
+                    AshanUI.showInvoiceQuotaOccupancyModal(res, opts);
+                } else if (opts.error_message) {
+                    frappe.msgprint(opts.error_message);
+                }
+            },
+        });
+    };
+
+    AshanUI.tryShowQuotaErrorModal = function (errOrMsg, context = {}) {
+        let msg = "";
+        if (typeof errOrMsg === "string") {
+            msg = errOrMsg;
+        } else if (errOrMsg && errOrMsg.message) {
+            msg = String(errOrMsg.message);
+        } else if (errOrMsg && errOrMsg._server_messages) {
+            try {
+                const arr = JSON.parse(errOrMsg._server_messages);
+                msg = arr.map((x) => {
+                    try { return JSON.parse(x).message || x; } catch (e) { return x; }
+                }).join("\n");
+            } catch (e) {
+                msg = String(errOrMsg._server_messages || "");
+            }
+        }
+        const isQuotaErr = /额度不足|超额占用|已被整算单|禁止重复|无法重复录入/.test(msg);
+        if (!isQuotaErr) return false;
+
+        let piName = context.pi_name || "";
+        let billNo = context.bill_no || "";
+        if (!piName) {
+            const mPi = msg.match(/(FP-\d+)/);
+            if (mPi) piName = mPi[1];
+        }
+        if (!billNo) {
+            const mBill = msg.match(/税局发票【([^】]+)】|发票【([^】]+)】|发票号【([^】]+)】/);
+            if (mBill) billNo = mBill[1] || mBill[2] || mBill[3] || "";
+        }
+        if (piName || billNo) {
+            AshanUI.inspectInvoiceQuota({
+                pi_name: piName,
+                bill_no: billNo,
+                exclude_rr_name: context.exclude_rr_name || "",
+                error_message: msg.replace(/<[^>]+>/g, " ").trim(),
+                onOpenDoc: context.onOpenDoc,
+            });
+            return true;
+        }
+        return false;
+    };
+
+    AshanUI.openReimbursementPayeeManagerDialog = function (opts = {}) {
+        const esc = frappe.utils.escape_html;
+        let currentRows = Array.isArray(opts.initialPayees) ? opts.initialPayees.slice() : [];
+        let busy = false;
+
+        const d = new frappe.ui.Dialog({
+            title: __("报销人管理"),
+            size: "small",
+            static: true,
+            fields: [
+                {
+                    fieldtype: "HTML",
+                    fieldname: "payee_mgr_html",
+                    options: `
+                        <div class="ashan-payee-mgr-wrap">
+                            <div class="ashan-input-action-row">
+                                <input type="text" class="ashan-po-input" id="ashan-payee-new-input" placeholder="输入报销人姓名后回车或点击新增..." maxlength="80" />
+                                <button type="button" class="ashan-btn ashan-btn-primary" id="ashan-payee-add-btn">新增报销人</button>
+                            </div>
+                            <div class="ashan-payee-mgr-note">全局共用报销人名录（仅需姓名）；删除只移出可选项，不影响历史已保存整算单据显示。</div>
+                            <div class="ashan-payee-mgr-scroll">
+                                <table class="ashan-payee-mgr-table">
+                                    <thead>
+                                        <tr>
+                                            <th class="col-w-seq">#</th>
+                                            <th>报销人姓名</th>
+                                            <th class="col-w-action text-center">操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="ashan-payee-mgr-tbody"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    `,
+                },
+            ],
+            secondary_action_label: __("关闭"),
+            secondary_action: () => d.hide(),
+        });
+
+        const renderRows = (rows) => {
+            currentRows = Array.isArray(rows) ? rows : [];
+            const $tbody = d.$wrapper.find("#ashan-payee-mgr-tbody");
+            if (!currentRows.length) {
+                $tbody.html('<tr><td colspan="3" class="ashan-empty-cell text-center text-muted">暂无已保存的报销人，请在上方输入姓名新增。</td></tr>');
+                return;
+            }
+            const allowSelect = typeof opts.onSelect === "function";
+            const html = currentRows.map((row, idx) => {
+                const nm = String(row.payee_name || row.name || "").trim();
+                const escNm = esc(nm);
+                const useBtn = allowSelect
+                    ? `<button type="button" class="btn btn-xs btn-default ashan-payee-select-btn" data-name="${escNm}">选用</button>`
+                    : "";
+                return `
+                    <tr>
+                        <td class="text-center">${idx + 1}</td>
+                        <td><strong>${escNm}</strong></td>
+                        <td class="text-center">
+                            <span class="ashan-payee-mgr-actions">
+                                ${useBtn}
+                                <button type="button" class="btn btn-xs btn-default ashan-btn-row-del ashan-payee-del-btn" data-name="${escNm}">删除</button>
+                            </span>
+                        </td>
+                    </tr>
+                `;
+            }).join("");
+            $tbody.html(html);
+        };
+
+        const reloadPayees = async () => {
+            const res = await frappe.call({
+                method: "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_payees",
+                args: { txt: "", limit: 200 },
+            });
+            const list = Array.isArray(res.message) ? res.message : [];
+            renderRows(list);
+            if (typeof opts.onChanged === "function") {
+                opts.onChanged(list);
+            }
+            return list;
+        };
+
+        const addPayee = async () => {
+            if (busy) return;
+            const $inp = d.$wrapper.find("#ashan-payee-new-input");
+            const raw = String($inp.val() || "").trim();
+            if (!raw) {
+                $inp.focus();
+                frappe.show_alert({ message: __("请输入报销人姓名"), indicator: "orange" });
+                return;
+            }
+            busy = true;
+            const $btn = d.$wrapper.find("#ashan-payee-add-btn");
+            $btn.prop("disabled", true).text(__("保存中..."));
+            try {
+                const r = await frappe.call({
+                    method: "ashan_cn_procurement.services.reimbursement_picker_service.quick_create_reimbursement_payee",
+                    type: "POST",
+                    args: { payee_name: raw },
+                });
+                if (r.message && r.message.success) {
+                    const createdName = r.message.payee_name || raw;
+                    $inp.val("").focus();
+                    await reloadPayees();
+                    frappe.show_alert({ message: __("已新增报销人【{0}】", [createdName]), indicator: "green" });
+                    if (typeof opts.onSelect === "function") {
+                        opts.onSelect(createdName);
+                    }
+                }
+            } finally {
+                busy = false;
+                $btn.prop("disabled", false).text(__("新增报销人"));
+            }
+        };
+
+        d.$wrapper.addClass("ashan-modal-above-drawer");
+        d.$wrapper.on("hidden.bs.modal", () => {
+            try { d.$wrapper.remove(); } catch (e) {}
+        });
+        d.$wrapper.on("shown.bs.modal", () => {
+            const $inp = d.$wrapper.find("#ashan-payee-new-input");
+            if ($inp.length) $inp.focus();
+        });
+        d.show();
+        renderRows(currentRows);
+        reloadPayees().catch(() => {});
+
+        d.$wrapper.on("click", "#ashan-payee-add-btn", () => {
+            addPayee();
+        });
+        d.$wrapper.on("keydown", "#ashan-payee-new-input", (e) => {
+            if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                addPayee();
+            }
+        });
+        d.$wrapper.on("click", ".ashan-payee-select-btn", function () {
+            const nm = String($(this).attr("data-name") || "").trim();
+            if (nm && typeof opts.onSelect === "function") {
+                opts.onSelect(nm);
+            }
+            d.hide();
+        });
+        d.$wrapper.on("click", ".ashan-payee-del-btn", function () {
+            if (busy) return;
+            const nm = String($(this).attr("data-name") || "").trim();
+            if (!nm) return;
+            frappe.confirm(
+                __("确定从报销人名录删除【{0}】吗？<br><span class=\"text-muted text-xs\">说明：删除后仅移出可选项，历史已保存整算单据仍保留原姓名展示。</span>", [esc(nm)]),
+                async () => {
+                    busy = true;
+                    try {
+                        const r = await frappe.call({
+                            method: "ashan_cn_procurement.services.reimbursement_picker_service.delete_reimbursement_payee",
+                            type: "POST",
+                            args: { payee_name: nm },
+                        });
+                        if (r.message && r.message.success) {
+                            await reloadPayees();
+                            frappe.show_alert({ message: __("已删除报销人【{0}】", [nm]), indicator: "green" });
+                        }
+                    } finally {
+                        busy = false;
+                    }
+                }
+            );
+        });
+        return d;
+    };
+
+    AshanUI.openQuickAddReimbursementPayeeDialog = function (opts = {}) {
+        const initialName = String(opts.defaultName || "").trim();
+        let submitting = false;
+        const d = new frappe.ui.Dialog({
+            title: __("快捷新增报销人"),
+            size: "small",
+            static: true,
+            fields: [
+                {
+                    fieldtype: "Data",
+                    fieldname: "payee_name",
+                    label: __("报销人姓名"),
+                    reqd: 1,
+                    default: initialName,
+                },
+            ],
+            primary_action_label: __("保存并选中"),
+            primary_action: async (values) => {
+                if (submitting) return;
+                const raw = String((values && values.payee_name) || "").trim();
+                if (!raw) {
+                    frappe.show_alert({ message: __("请输入报销人姓名"), indicator: "orange" });
+                    return;
+                }
+                submitting = true;
+                const $btn = d.get_primary_btn();
+                if ($btn && $btn.length) $btn.prop("disabled", true);
+                try {
+                    const r = await frappe.call({
+                        method: "ashan_cn_procurement.services.reimbursement_picker_service.quick_create_reimbursement_payee",
+                        type: "POST",
+                        args: { payee_name: raw },
+                    });
+                    if (r && r.message && r.message.success) {
+                        const createdName = String(r.message.payee_name || raw).trim();
+                        let updatedList = null;
+                        try {
+                            const listRes = await frappe.call({
+                                method: "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_payees",
+                                args: { txt: "", limit: 200 },
+                            });
+                            if (Array.isArray(listRes && listRes.message)) {
+                                updatedList = listRes.message;
+                            }
+                        } catch (e) {}
+                        d.hide();
+                        frappe.show_alert({ message: __("已新增并选中报销人【{0}】", [createdName]), indicator: "green" });
+                        if (typeof opts.onCreated === "function") {
+                            opts.onCreated(createdName, updatedList);
+                        }
+                    }
+                } finally {
+                    submitting = false;
+                    if ($btn && $btn.length) $btn.prop("disabled", false);
+                }
+            },
+            secondary_action_label: __("取消"),
+            secondary_action: () => d.hide(),
+        });
+
+        d.$wrapper.addClass("ashan-modal-above-drawer");
+        d.$wrapper.on("hidden.bs.modal", () => {
+            try { d.$wrapper.remove(); } catch (e) {}
+        });
+        d.$wrapper.on("shown.bs.modal", () => {
+            const $inp = d.fields_dict && d.fields_dict.payee_name && d.fields_dict.payee_name.$input;
+            if ($inp && $inp.length) {
+                $inp.focus().select();
+                $inp.off("keydown.ashanPayeeQuick").on("keydown.ashanPayeeQuick", (e) => {
+                    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        const $pri = d.get_primary_btn();
+                        if ($pri && $pri.length) $pri.trigger("click");
+                    }
+                });
+            }
+        });
+        d.show();
+        return d;
+    };
+
+    AshanUI.mountReimbursementPayeeSelector = function (opts = {}) {
+        const $input = opts.$input ? $(opts.$input) : $();
+        if (!$input.length) return null;
+
+        const esc = frappe.utils.escape_html;
+        let $wrap = $input.closest(".ashan-suggest-wrapper");
+        if (!$wrap.length) {
+            $input.wrap('<div class="ashan-suggest-wrapper ashan-payee-suggest-wrap"></div>');
+            $wrap = $input.closest(".ashan-suggest-wrapper");
+        } else {
+            $wrap.addClass("ashan-payee-suggest-wrap");
+        }
+        $wrap.find(".ashan-payee-suggest-dropdown").remove();
+        const $dd = $('<div class="ashan-suggest-dropdown ashan-payee-suggest-dropdown"></div>');
+        $wrap.append($dd);
+
+        const ns = `.ashanPayeeSel_${Math.random().toString(36).slice(2, 9)}`;
+        let payees = Array.isArray(opts.initialPayees) ? opts.initialPayees.slice() : [];
+        let confirmedValue = String(opts.initialValue || "").trim();
+        let showAllMode = true;
+        let busyCreate = false;
+
+        const getSavedNames = () => {
+            const src = typeof opts.getPayees === "function" ? opts.getPayees() : payees;
+            const seen = new Set();
+            const out = [];
+            (Array.isArray(src) ? src : []).forEach((row) => {
+                const nm = String((row && (row.payee_name || row.name)) || "").trim();
+                if (nm && !seen.has(nm)) {
+                    seen.add(nm);
+                    out.push(nm);
+                }
+            });
+            return out;
+        };
+
+        const positionDropdown = () => {
+            if (!$input[0]) return;
+            const rect = $input[0].getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom - 12;
+            const estHeight = Math.min(268, $dd.outerHeight() || 220);
+            const openUp = spaceBelow < 180 && rect.top > estHeight + 16;
+            $dd.css({
+                top: openUp ? `${Math.max(8, rect.top - estHeight - 4)}px` : `${rect.bottom + 2}px`,
+                left: `${rect.left}px`,
+                width: `${Math.max(rect.width, 260)}px`,
+            });
+        };
+
+        const closeDropdown = () => {
+            $dd.removeClass("is-open");
+        };
+
+        const renderDropdown = (forceShowAll = false) => {
+            const savedNames = getSavedNames();
+            const rawTyped = String($input.val() || "").trim();
+            const kw = (forceShowAll || showAllMode || !rawTyped) ? "" : rawTyped.toLowerCase();
+            const matched = kw
+                ? savedNames.filter((nm) => nm.toLowerCase().includes(kw))
+                : savedNames;
+
+            let listHtml = "";
+            if (matched.length) {
+                listHtml = matched.map((nm) => {
+                    const isSel = nm === confirmedValue;
+                    const escNm = esc(nm);
+                    return `
+                        <div class="ashan-suggest-item ashan-payee-suggest-item ${isSel ? "is-selected is-focused" : ""}" data-name="${escNm}">
+                            <span class="ashan-payee-suggest-name">${escNm}</span>
+                            ${isSel ? '<span class="ashan-payee-suggest-tag">已选</span>' : ""}
+                        </div>
+                    `;
+                }).join("");
+            } else {
+                const emptyText = rawTyped ? "未在名录中找到匹配报销人" : "暂无已保存的报销人";
+                listHtml = `<div class="ashan-payee-suggest-empty">${emptyText}</div>`;
+            }
+
+            const canQuickCreateInline = Boolean(rawTyped && !savedNames.includes(rawTyped));
+            const createLabel = canQuickCreateInline
+                ? `+ 新增报销人「${esc(rawTyped)}」`
+                : "+ 快捷新增报销人";
+            const quickAttr = canQuickCreateInline ? esc(rawTyped) : "";
+
+            $dd.html(`
+                <div class="ashan-payee-suggest-list">${listHtml}</div>
+                <div class="ashan-suggest-create-btn ashan-payee-suggest-create-btn" data-quick-name="${quickAttr}">
+                    <span>${createLabel}</span>
+                </div>
+            `).addClass("is-open");
+            positionDropdown();
+        };
+
+        const notifyChange = (val, isUserAction) => {
+            if (typeof opts.onChange === "function") {
+                opts.onChange(val, Boolean(isUserAction));
+            }
+        };
+
+        const selectSavedName = (nm, isUserAction = true) => {
+            const clean = String(nm || "").trim();
+            confirmedValue = clean;
+            $input.val(clean);
+            showAllMode = true;
+            closeDropdown();
+            notifyChange(clean, isUserAction);
+        };
+
+        const syncUpdatedPayees = (updatedList) => {
+            if (!Array.isArray(updatedList)) return;
+            payees = updatedList.slice();
+            if (typeof opts.setPayees === "function") {
+                opts.setPayees(updatedList);
+            }
+        };
+
+        const quickCreateInline = async (rawName) => {
+            const clean = String(rawName || "").trim();
+            if (!clean || busyCreate) return;
+            busyCreate = true;
+            try {
+                const r = await frappe.call({
+                    method: "ashan_cn_procurement.services.reimbursement_picker_service.quick_create_reimbursement_payee",
+                    type: "POST",
+                    args: { payee_name: clean },
+                });
+                if (r && r.message && r.message.success) {
+                    const createdName = String(r.message.payee_name || clean).trim();
+                    let updatedList = null;
+                    try {
+                        const listRes = await frappe.call({
+                            method: "ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_payees",
+                            args: { txt: "", limit: 200 },
+                        });
+                        if (Array.isArray(listRes && listRes.message)) {
+                            updatedList = listRes.message;
+                        }
+                    } catch (e) {}
+                    if (updatedList) {
+                        syncUpdatedPayees(updatedList);
+                    } else {
+                        const nextList = getSavedNames().map((n) => ({ name: n, payee_name: n }));
+                        if (!nextList.some((x) => x.payee_name === createdName)) {
+                            nextList.unshift({ name: createdName, payee_name: createdName });
+                        }
+                        syncUpdatedPayees(nextList);
+                    }
+                    selectSavedName(createdName, true);
+                    frappe.show_alert({ message: __("已新增并选中报销人【{0}】", [createdName]), indicator: "green" });
+                }
+            } finally {
+                busyCreate = false;
+            }
+        };
+
+        if (confirmedValue) {
+            $input.val(confirmedValue);
+        }
+
+        $input.off(ns).on(`focus${ns} click${ns}`, () => {
+            if ($input.prop("disabled") || $input.prop("readonly")) return;
+            const curText = String($input.val() || "").trim();
+            showAllMode = !curText || curText === confirmedValue;
+            renderDropdown(showAllMode);
+        }).on(`input${ns}`, () => {
+            showAllMode = false;
+            const curText = String($input.val() || "").trim();
+            const savedNames = getSavedNames();
+            if (!curText) {
+                confirmedValue = "";
+                notifyChange("", true);
+            } else if (savedNames.includes(curText)) {
+                confirmedValue = curText;
+                notifyChange(curText, true);
+            } else {
+                confirmedValue = "";
+                notifyChange("", true);
+            }
+            renderDropdown(false);
+        }).on(`keydown${ns}`, (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (!$dd.hasClass("is-open")) {
+                if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    showAllMode = true;
+                    renderDropdown(true);
+                }
+                return;
+            }
+            const $items = $dd.find(".ashan-payee-suggest-item");
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeDropdown();
+                return;
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                if (!$items.length) return;
+                e.preventDefault();
+                const curIdx = $items.index($items.filter(".is-focused").first());
+                const nextIdx = e.key === "ArrowDown"
+                    ? (curIdx + 1) % $items.length
+                    : (curIdx <= 0 ? $items.length - 1 : curIdx - 1);
+                $items.removeClass("is-focused");
+                const $target = $items.eq(nextIdx).addClass("is-focused");
+                if ($target[0]) $target[0].scrollIntoView({ block: "nearest" });
+            } else if (e.key === "Enter") {
+                const $pick = $items.filter(".is-focused").first();
+                if ($pick.length) {
+                    e.preventDefault();
+                    selectSavedName($pick.attr("data-name"), true);
+                } else {
+                    const $createBtn = $dd.find(".ashan-payee-suggest-create-btn");
+                    const qn = String($createBtn.attr("data-quick-name") || "").trim();
+                    if (qn) {
+                        e.preventDefault();
+                        quickCreateInline(qn);
+                    }
+                }
+            }
+        });
+
+        $dd.off(ns)
+            .on(`mousedown${ns}`, (e) => {
+                // Keep input focus until click runs so outside/blur doesn't race
+                e.preventDefault();
+            })
+            .on(`click${ns}`, ".ashan-payee-suggest-item", function (e) {
+                e.stopPropagation();
+                selectSavedName($(this).attr("data-name"), true);
+            })
+            .on(`click${ns}`, ".ashan-payee-suggest-create-btn", function (e) {
+                e.stopPropagation();
+                const qn = String($(this).attr("data-quick-name") || "").trim();
+                closeDropdown();
+                if (qn) {
+                    quickCreateInline(qn);
+                } else {
+                    AshanUI.openQuickAddReimbursementPayeeDialog({
+                        defaultName: "",
+                        onCreated: (createdName, updatedList) => {
+                            if (Array.isArray(updatedList)) {
+                                syncUpdatedPayees(updatedList);
+                            } else {
+                                const nextList = getSavedNames().map((n) => ({ name: n, payee_name: n }));
+                                if (!nextList.some((x) => x.payee_name === createdName)) {
+                                    nextList.unshift({ name: createdName, payee_name: createdName });
+                                }
+                                syncUpdatedPayees(nextList);
+                            }
+                            selectSavedName(createdName, true);
+                        },
+                    });
+                }
+            });
+
+        $(document).off(ns).on(`mousedown${ns}`, (e) => {
+            if (!$(e.target).closest($wrap).length) {
+                closeDropdown();
+            }
+        });
+        $input.closest(".ashan-ws-drawer-body, .modal-body").off(ns).on(`scroll${ns}`, () => {
+            closeDropdown();
+        });
+
+        return {
+            getValue() {
+                const raw = String($input.val() || "").trim();
+                if (!raw) return "";
+                const savedNames = getSavedNames();
+                if (savedNames.includes(raw)) {
+                    confirmedValue = raw;
+                    return raw;
+                }
+                if (confirmedValue && raw === confirmedValue) {
+                    return confirmedValue;
+                }
+                return "";
+            },
+            getRawText() {
+                return String($input.val() || "").trim();
+            },
+            isSavedSelection() {
+                const raw = String($input.val() || "").trim();
+                return Boolean(raw && getSavedNames().includes(raw));
+            },
+            setValue(val) {
+                const clean = String(val || "").trim();
+                confirmedValue = clean;
+                $input.val(clean);
+                showAllMode = true;
+            },
+            setPayees(list) {
+                syncUpdatedPayees(Array.isArray(list) ? list : []);
+                if ($dd.hasClass("is-open")) {
+                    renderDropdown(showAllMode);
+                }
+            },
+            refresh() {
+                if ($dd.hasClass("is-open")) {
+                    renderDropdown(showAllMode);
+                }
+            },
+            close: closeDropdown,
+            destroy() {
+                $input.off(ns);
+                $dd.off(ns).remove();
+                $(document).off(ns);
+                $input.closest(".ashan-ws-drawer-body, .modal-body").off(ns);
+            },
+        };
+    };
+
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
     else start();
+})();
+
+// =============================================================================
+// AshanUI.TaxInvoicePicker — 税局发票三合一选择器组件
+// 用于采购发票新建 / 编辑 / 补录三个对话框，统一复用
+// =============================================================================
+(function () {
+    "use strict";
+
+    if (typeof window.AshanUI === "undefined") window.AshanUI = {};
+
+    const TAX_INV_CENTER_API = "ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center";
+    const TAX_INV_UPLOAD_URL = `/api/method/${TAX_INV_CENTER_API}.upload_tax_invoice_file`;
+
+    /**
+     * TaxInvoicePicker
+     *
+     * 用法：
+     *   const picker = new AshanUI.TaxInvoicePicker({ company: "...", supplier: "..." });
+     *   picker.preload();
+     *   const cleanup = picker.wireInput($input, { onSelect, onDetach });
+     *   picker.openPickerModal({ onSelect });
+     *   picker.handleUpload(file, { onSelect, $status });
+     *   picker.renderComparisonBar($barHost, taxDoc, { dialogTotal, dialogSupplier, onRecalc, onDetach });
+     *   await picker.verifyBeforeSubmit({ billNo, docname, linkedTi, dialogTotal, dialogSupplier });
+     */
+    class TaxInvoicePicker {
+        constructor(opts = {}) {
+            this.company = String(opts.company || "").trim();
+            this.supplier = String(opts.supplier || "").trim();
+            this._cache = [];
+            this._loaded = false;
+            this._loadingPromise = null;
+            this._noPerm = false;
+            this._dropdownMap = new Map();
+        }
+
+        setCompany(company) {
+            const next = String(company || "").trim();
+            if (next !== this.company) {
+                this.company = next;
+                this._loaded = false;
+                this._cache = [];
+            }
+        }
+
+        setSupplier(supplier) {
+            this.supplier = String(supplier || "").trim();
+        }
+
+        _fmtMoney(val) {
+            const num = flt(val || 0);
+            if (AshanUI.formatMoney) return AshanUI.formatMoney(num);
+            return "¥ " + num.toFixed(2);
+        }
+
+        _shortCompany(companyName) {
+            const raw = String(companyName || "").trim();
+            if (!raw) return "";
+            if (raw.includes("吉众")) return "吉众";
+            if (raw.includes("祺富")) return "祺富";
+            return raw.slice(0, 4);
+        }
+
+        _isInvoiceSelectable(inv) {
+            if (!inv) return false;
+            if (Number(inv.is_red_invoice || 0) === 1) return false;
+            const status = String(inv.business_status || "待录入");
+            if (status !== "待录入") return false;
+            if (this.company && inv.company && String(inv.company).trim() !== this.company) return false;
+            return true;
+        }
+
+        // ── 1. 预加载当前公司最近税局发票（过滤红字） ─────────────────────────
+        async preload(force = false) {
+            if (this._noPerm) return;
+            if (this._loaded && !force) return;
+            if (this._loadingPromise && !force) return this._loadingPromise;
+
+            this._loadingPromise = (async () => {
+                try {
+                    const filters = { workflow_only: 1 };
+                    if (this.company) filters.company = this.company;
+                    const res = await frappe.call({
+                        method: `${TAX_INV_CENTER_API}.get_tax_invoices`,
+                        args: { filters: JSON.stringify(filters), start: 0, page_length: 500 },
+                    });
+                    const rawList = (res && res.message && res.message.invoices) || [];
+                    this._cache = rawList.filter((inv) => Number(inv.is_red_invoice || 0) !== 1);
+                    this._loaded = true;
+                } catch (e) {
+                    const msg = String((e && e.message) || "");
+                    if (e && (e.status === 403 || msg.includes("Permission") || msg.includes("权限"))) {
+                        this._noPerm = true;
+                    } else {
+                        console.warn("[TaxInvoicePicker] preload failed:", e);
+                    }
+                    this._cache = [];
+                } finally {
+                    this._loadingPromise = null;
+                }
+            })();
+            return this._loadingPromise;
+        }
+
+        // ── 2. 匹配评分与搜索（先缓存，未命中再回退服务端） ──────────────────
+        async runSearch(rawQuery) {
+            const q = String(rawQuery || "").trim();
+            if (!q) return { rows: [], hint: "" };
+            if (!/^\d{5,}$/.test(q)) {
+                const hint = /^\d+$/.test(q)
+                    ? `请至少输入 5 位发票数字再筛选（支持尾号或中间号段，已输入 ${q.length} 位）。`
+                    : "仅支持输入至少 5 位发票号码数字进行联想匹配。";
+                return { rows: [], hint };
+            }
+            if (/^0{4,}/.test(q) && q.length < 14) {
+                return { rows: [], hint: "当前输入为连续零位占位号段，请输入有效尾号或中间号段（至少 5 位）。" };
+            }
+
+            if (!this._loaded && !this._noPerm) {
+                await this.preload();
+            }
+
+            const lowerQ = q.toLowerCase();
+            const scored = [];
+            let prefixOnlyCount = 0;
+
+            for (const inv of this._cache) {
+                const fullNo = String(inv.invoice_no || "");
+                const lowerNo = fullNo.toLowerCase();
+                let matchScore = 0;
+                let isPrefixOnly = false;
+                if (lowerNo === lowerQ) {
+                    matchScore = 100;
+                } else if (lowerNo.endsWith(lowerQ)) {
+                    matchScore = 90;
+                } else if (lowerNo.includes(lowerQ)) {
+                    const firstPos = lowerNo.indexOf(lowerQ);
+                    const laterPos = lowerNo.indexOf(lowerQ, 1);
+                    if (firstPos === 0 && laterPos === -1 && lowerQ.length < 14) {
+                        isPrefixOnly = true;
+                        prefixOnlyCount += 1;
+                    }
+                    matchScore = isPrefixOnly ? 55 : 75;
+                }
+                if (!matchScore) continue;
+
+                const availBonus = this._isInvoiceSelectable(inv) ? 1000 : 0;
+                scored.push({
+                    inv,
+                    rank: availBonus + matchScore * 10,
+                    dateKey: String(inv.issue_date || ""),
+                });
+            }
+
+            if (lowerQ.length < 14 && scored.length >= 4 && prefixOnlyCount === scored.length) {
+                return {
+                    rows: [],
+                    hint: "当前输入为多张发票共用的开头前缀，请输入中间号段或末尾数字。",
+                };
+            }
+
+            if (scored.length > 0) {
+                scored.sort((a, b) => {
+                    if (b.rank !== a.rank) return b.rank - a.rank;
+                    if (b.dateKey !== a.dateKey) return b.dateKey.localeCompare(a.dateKey);
+                    return String(b.inv.invoice_no || "").localeCompare(String(a.inv.invoice_no || ""));
+                });
+                return { rows: scored.slice(0, 12).map((x) => x.inv), hint: "" };
+            }
+
+            // Fallback: API query with invoice_no_contains
+            if (this._noPerm) return { rows: [], hint: "" };
+            try {
+                const filters = { invoice_no_contains: q };
+                if (this.company) filters.company = this.company;
+                const res = await frappe.call({
+                    method: `${TAX_INV_CENTER_API}.get_tax_invoices`,
+                    args: { filters: JSON.stringify(filters), start: 0, page_length: 12 },
+                });
+                const rows = ((res && res.message && res.message.invoices) || []).filter(
+                    (inv) => Number(inv.is_red_invoice || 0) !== 1
+                );
+                return { rows, hint: "" };
+            } catch (e) {
+                return { rows: [], hint: "" };
+            }
+        }
+
+        _getOrCreateDropdown($input) {
+            const key = $input[0];
+            if (this._dropdownMap.has(key)) {
+                return this._dropdownMap.get(key);
+            }
+            const ddId = "ashan-ti-suggest-" + ($input.attr("id") || Math.random().toString(36).slice(2, 8));
+            const $dd = $(`<div class="ashan-ti-suggest-dropdown" id="${ddId}"></div>`);
+            $(document.body).append($dd);
+            this._dropdownMap.set(key, $dd);
+            return $dd;
+        }
+
+        _positionDropdown($input, $dd) {
+            const el = $input[0];
+            if (!el || !document.body.contains(el)) return;
+            const rect = el.getBoundingClientRect();
+            const vw = window.innerWidth || document.documentElement.clientWidth;
+            const width = Math.min(Math.max(rect.width, 460), vw - 24);
+            const left = Math.max(12, Math.min(rect.left, vw - width - 12));
+            const maxTop = (window.innerHeight || document.documentElement.clientHeight) - 240;
+            const top = rect.bottom + 2 <= maxTop ? rect.bottom + 2 : Math.max(12, rect.top - 292);
+            $dd.css({
+                top: `${top}px`,
+                left: `${left}px`,
+                width: `${width}px`,
+            });
+        }
+
+        // ── 3. 渲染联想下拉 ────────────────────────────────────────────────────
+        renderSuggestDropdown($input, results, query, hintMsg = "") {
+            const $dd = this._getOrCreateDropdown($input);
+            const esc = frappe.utils.escape_html;
+            const q = String(query || "").trim();
+            const lowerQ = q.toLowerCase();
+
+            if (!results || !results.length) {
+                if (!hintMsg && !q) {
+                    $dd.empty().removeClass("is-open");
+                    return;
+                }
+                const msg = hintMsg || `未找到匹配 “${esc(q)}” 的税局发票，可继续手动录入或点击右侧筛选/上传。`;
+                $dd.html(`<div class="ashan-ti-suggest-hint">${msg}</div>`).addClass("is-open");
+                this._positionDropdown($input, $dd);
+                return;
+            }
+
+            let focusedAssigned = false;
+            const itemsHtml = results.slice(0, 12).map((inv) => {
+                const fullNo = String(inv.invoice_no || "");
+                const lowerFull = fullNo.toLowerCase();
+                let noHtml = esc(fullNo);
+                if (lowerQ && lowerFull.endsWith(lowerQ)) {
+                    const splitAt = fullNo.length - q.length;
+                    noHtml = `<span class="ashan-ti-no-prefix">${esc(fullNo.slice(0, splitAt))}</span><span class="ashan-ti-no-tail">${esc(fullNo.slice(splitAt))}</span>`;
+                } else if (lowerQ && lowerFull.includes(lowerQ)) {
+                    const matchAt = lowerFull.indexOf(lowerQ);
+                    const endAt = matchAt + q.length;
+                    noHtml = `<span class="ashan-ti-no-prefix">${esc(fullNo.slice(0, matchAt))}</span><span class="ashan-ti-no-tail">${esc(fullNo.slice(matchAt, endAt))}</span><span class="ashan-ti-no-prefix">${esc(fullNo.slice(endAt))}</span>`;
+                }
+
+                const isAvailable = this._isInvoiceSelectable(inv);
+                const statusText = String(inv.business_status || "待录入");
+                const linkedPi = String(inv.matched_purchase_invoice || "").trim();
+                let tagCls = "is-blocked";
+                let tagText = linkedPi ? `${statusText} · ${linkedPi}` : statusText;
+                let disabledReason = linkedPi
+                    ? `该发票已录入关联采购发票【${linkedPi}】，禁止重复关联`
+                    : `当前状态为【${statusText}】，不可选用`;
+                if (isAvailable) {
+                    tagCls = "is-available";
+                    tagText = "待录入 · 可选";
+                    disabledReason = "";
+                }
+
+                const isFocused = isAvailable && !focusedAssigned;
+                if (isFocused) focusedAssigned = true;
+
+                const typeShort = String(inv.invoice_type || "").includes("专") ? "专票" : "普票";
+                const totalAmt = this._fmtMoney(inv.payable_total != null ? inv.payable_total : inv.invoice_grand_total);
+                return `
+                    <div class="ashan-ti-suggest-item ${isAvailable ? "" : "is-disabled"} ${isFocused ? "is-focused" : ""}"
+                         data-inv-no="${esc(fullNo)}"
+                         data-selectable="${isAvailable ? "1" : "0"}"
+                         data-disabled-reason="${esc(disabledReason)}">
+                        <div class="ashan-ti-suggest-top">
+                            <span class="ashan-ti-si-no">${noHtml}</span>
+                            <span class="ashan-ti-si-right">
+                                <span class="ashan-ti-status-tag ${tagCls}">${esc(tagText)}</span>
+                                <span class="ashan-ti-si-total">${typeShort} · ${totalAmt}</span>
+                            </span>
+                        </div>
+                        <div class="ashan-ti-suggest-sub">
+                            <span class="ashan-ti-si-seller">${esc(inv.seller_name || "-")}</span>
+                            <span>${esc(inv.issue_date || "-")}</span>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+
+            $dd.html(itemsHtml).addClass("is-open");
+            this._positionDropdown($input, $dd);
+        }
+
+        closeSuggestDropdown($input) {
+            const $dd = this._dropdownMap.get($input[0]);
+            if ($dd) $dd.empty().removeClass("is-open");
+        }
+
+        destroyDropdown($input) {
+            const $dd = this._dropdownMap.get($input[0]);
+            if ($dd) {
+                $dd.remove();
+                this._dropdownMap.delete($input[0]);
+            }
+        }
+
+        // ── 4. 获取税局发票详情 ────────────────────────────────────────────────
+        async applyInvoice(invoiceNo) {
+            if (!invoiceNo) return null;
+            try {
+                const res = await frappe.call({
+                    method: `${TAX_INV_CENTER_API}.get_tax_invoice_detail`,
+                    args: { invoice_no: invoiceNo },
+                });
+                return (res && res.message) || null;
+            } catch (e) {
+                console.error("[TaxInvoicePicker] applyInvoice failed:", e);
+                frappe.msgprint((e && e.message) || __("读取税局发票详情失败"));
+                return null;
+            }
+        }
+
+        // ── 5. 映射发票类型 ────────────────────────────────────────────────────
+        mapInvoiceType(taxDocInvoiceType) {
+            const t = String(taxDocInvoiceType || "");
+            if (t.includes("专")) return "专用发票";
+            return "普通发票";
+        }
+
+        // ── 6. 计算税率 ────────────────────────────────────────────────────────
+        computeTaxRate(taxDoc) {
+            if (taxDoc && Array.isArray(taxDoc.items) && taxDoc.items.length > 0) {
+                const rates = taxDoc.items
+                    .map((it) => {
+                        const raw = String(it.tax_rate_text || it.tax_rate || "").trim();
+                        if (!raw || raw.includes("免") || raw === "*") return 0;
+                        const m = raw.match(/-?\d+(?:\.\d+)?/);
+                        return m ? flt(m[0]) : 0;
+                    })
+                    .filter((r) => r > 0);
+                const unique = [...new Set(rates)];
+                if (unique.length === 1) return unique[0];
+            }
+            const wo = flt(taxDoc && taxDoc.amount_without_tax);
+            const tax = flt(taxDoc && taxDoc.tax_amount);
+            if (wo > 0 && tax > 0) return Math.round((tax / wo) * 10000) / 100;
+            return 0;
+        }
+
+        // ── 7. 给输入框接入联想（通用） ────────────────────────────────────────
+        wireInput($input, optsOrCallback) {
+            const self = this;
+            const opts = typeof optsOrCallback === "function" ? { onSelect: optsOrCallback } : (optsOrCallback || {});
+            const onSelect = opts.onSelect;
+            const onManualChange = opts.onManualChange;
+            const isDisabled = opts.isDisabled;
+            const ns = ".tiPicker_" + ($input.attr("id") || Math.random().toString(36).slice(2, 8));
+            const $dd = this._getOrCreateDropdown($input);
+            let debounceTimer = null;
+
+            const pickInvoiceNo = async (invNo, selectable, disabledReason) => {
+                if (!selectable) {
+                    frappe.show_alert({ message: disabledReason || __("该税局发票当前不可选用"), indicator: "orange" }, 4);
+                    return;
+                }
+                self.closeSuggestDropdown($input);
+                $input.val(invNo);
+                if (typeof onSelect === "function") {
+                    const taxDoc = await self.applyInvoice(invNo);
+                    if (taxDoc) onSelect(taxDoc);
+                }
+            };
+
+            $input.off(ns).on("input" + ns, function () {
+                clearTimeout(debounceTimer);
+                if (typeof isDisabled === "function" && isDisabled()) {
+                    self.closeSuggestDropdown($input);
+                    return;
+                }
+                const q = String($(this).val() || "").trim();
+                if (typeof onManualChange === "function") {
+                    onManualChange(q);
+                }
+                if (!q) {
+                    self.closeSuggestDropdown($input);
+                    return;
+                }
+                if (!/^\d+$/.test(q) || q.length < 5) {
+                    if (/^\d{2,4}$/.test(q)) {
+                        self.renderSuggestDropdown($input, [], q, `请至少输入 5 位发票数字再筛选（已输入 ${q.length} 位）。`);
+                    } else {
+                        self.closeSuggestDropdown($input);
+                    }
+                    return;
+                }
+                debounceTimer = setTimeout(async () => {
+                    const res = await self.runSearch(q);
+                    if (String($input.val() || "").trim() !== q) return;
+                    self.renderSuggestDropdown($input, res.rows, q, res.hint);
+                }, 180);
+            });
+
+            $input.on("keydown" + ns, function (e) {
+                if (!$dd.hasClass("is-open")) return;
+                const $items = $dd.find(".ashan-ti-suggest-item");
+                if (!$items.length) return;
+                const curIdx = $items.index($items.filter(".is-focused"));
+                if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const nextIdx = curIdx < $items.length - 1 ? curIdx + 1 : 0;
+                    $items.removeClass("is-focused").eq(nextIdx).addClass("is-focused");
+                } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const prevIdx = curIdx > 0 ? curIdx - 1 : $items.length - 1;
+                    $items.removeClass("is-focused").eq(prevIdx).addClass("is-focused");
+                } else if (e.key === "Enter") {
+                    const $focused = $items.filter(".is-focused").first();
+                    if ($focused.length) {
+                        e.preventDefault();
+                        pickInvoiceNo(
+                            $focused.attr("data-inv-no"),
+                            $focused.attr("data-selectable") === "1",
+                            $focused.attr("data-disabled-reason")
+                        );
+                    }
+                } else if (e.key === "Escape") {
+                    self.closeSuggestDropdown($input);
+                }
+            });
+
+            $dd.off(ns).on("mousedown" + ns, ".ashan-ti-suggest-item", function (e) {
+                e.preventDefault();
+                pickInvoiceNo(
+                    $(this).attr("data-inv-no"),
+                    $(this).attr("data-selectable") === "1",
+                    $(this).attr("data-disabled-reason")
+                );
+            });
+
+            $(document).off("mousedown" + ns).on("mousedown" + ns, function (e) {
+                if (!$(e.target).closest($input).length && !$(e.target).closest($dd).length) {
+                    self.closeSuggestDropdown($input);
+                }
+            });
+            $input.closest(".ashan-ws-drawer-body, .modal-body").off(ns).on("scroll" + ns, () => {
+                self.closeSuggestDropdown($input);
+            });
+
+            return () => {
+                clearTimeout(debounceTimer);
+                $input.off(ns);
+                $dd.off(ns);
+                $(document).off("mousedown" + ns);
+                $input.closest(".ashan-ws-drawer-body, .modal-body").off(ns);
+                self.destroyDropdown($input);
+            };
+        }
+
+        // ── 8. 筛选/选择面板 ──────────────────────────────────────────────────
+        openPickerModal(opts = {}) {
+            const self = this;
+            const esc = frappe.utils.escape_html;
+            const onSelect = opts.onSelect;
+
+            if (!frappe.ui || !frappe.ui.Dialog) {
+                frappe.msgprint(__("弹窗组件暂不可用"));
+                return;
+            }
+
+            const statusOpts = ["待录入", "全部"].map((s, i) =>
+                `<button type="button" class="ashan-segment-btn ashan-ti-pm-status-btn${i === 0 ? " active" : ""}" data-status="${s}">${s}</button>`
+            ).join("");
+            const compOpts = this.company
+                ? `<div class="ashan-segmented-control">
+                        <button type="button" class="ashan-segment-btn ashan-ti-pm-comp-btn active" data-comp="current">${esc(this._shortCompany(this.company) || "当前公司")}</button>
+                        <button type="button" class="ashan-segment-btn ashan-ti-pm-comp-btn" data-comp="all">全部公司</button>
+                   </div>`
+                : "";
+
+            const d = new frappe.ui.Dialog({
+                title: __("筛选与选择税局发票"),
+                fields: [{ fieldtype: "HTML", fieldname: "body_html" }],
+                size: "large",
+            });
+
+            const bodyHtml = `
+                <div class="ashan-ti-pm-wrap">
+                    <div class="ashan-ti-pm-toolbar">
+                        <input type="text" class="ashan-ti-pm-search" id="ashan-ti-pm-search-input" placeholder="输入发票号码 / 销方名称即时搜索...">
+                        <div class="ashan-ti-pm-filters">
+                            ${compOpts}
+                            <div class="ashan-segmented-control">${statusOpts}</div>
+                        </div>
+                    </div>
+                    <div class="ashan-ti-pm-table-wrap">
+                        <table class="ashan-ti-pm-table">
+                            <thead>
+                                <tr>
+                                    <th>发票号码</th>
+                                    <th>销方名称</th>
+                                    <th>开票日期</th>
+                                    <th class="ashan-ti-pm-num">不含税金额</th>
+                                    <th class="ashan-ti-pm-num">税额</th>
+                                    <th class="ashan-ti-pm-num">价税合计</th>
+                                    <th>类型 / 状态</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ashan-ti-pm-tbody">
+                                <tr><td colspan="8" class="ashan-ti-pm-loading">加载中...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+
+            d.fields_dict.body_html.$wrapper.html(bodyHtml);
+            d.$wrapper.addClass("ashan-ti-picker-modal");
+            d.show();
+            setTimeout(() => {
+                $(".modal-backdrop:last").css("z-index", 1065);
+                d.$wrapper.find("#ashan-ti-pm-search-input").trigger("focus");
+            }, 30);
+
+            const $wrap = d.$wrapper;
+            let currentStatus = "待录入";
+            let currentCompMode = this.company ? "current" : "all";
+            let currentSearch = "";
+            let allRows = [];
+
+            const renderRows = () => {
+                const $tbody = $wrap.find("#ashan-ti-pm-tbody");
+                const q = currentSearch.trim().toLowerCase();
+                const filtered = allRows.filter((inv) => {
+                    if (Number(inv.is_red_invoice || 0) === 1) return false;
+                    const st = String(inv.business_status || "待录入");
+                    const statusMatch = currentStatus === "全部" || st === currentStatus;
+                    const searchMatch = !q ||
+                        String(inv.invoice_no || "").toLowerCase().includes(q) ||
+                        String(inv.seller_name || "").toLowerCase().includes(q);
+                    return statusMatch && searchMatch;
+                });
+
+                if (!filtered.length) {
+                    $tbody.html(`<tr><td colspan="8" class="ashan-ti-pm-empty">暂无匹配的税局发票（已自动过滤红字发票）</td></tr>`);
+                    return;
+                }
+
+                const rowsHtml = filtered.slice(0, 150).map((inv) => {
+                    const no = esc(inv.invoice_no || "");
+                    const seller = esc(inv.seller_name || "-");
+                    const dt = esc(inv.issue_date || "-");
+                    const wo = self._fmtMoney(inv.amount_without_tax);
+                    const tax = self._fmtMoney(inv.tax_amount);
+                    const total = self._fmtMoney(inv.payable_total != null ? inv.payable_total : inv.invoice_grand_total);
+                    const typeShort = String(inv.invoice_type || "").includes("专") ? "专票" : "普票";
+                    const st = String(inv.business_status || "待录入");
+                    const isAvail = st === "待录入";
+                    const linkedPi = String(inv.matched_purchase_invoice || "").trim();
+                    const statusTag = isAvail
+                        ? `<span class="ashan-ti-status-tag is-available">待录入</span>`
+                        : `<span class="ashan-ti-status-tag is-blocked">${esc(linkedPi ? `${st} · ${linkedPi}` : st)}</span>`;
+                    const pdfBtn = inv.invoice_pdf
+                        ? `<a class="ashan-btn-quick-create-link" href="${esc(inv.invoice_pdf)}" target="_blank" rel="noopener">原件</a>`
+                        : "";
+                    const selectBtn = isAvail
+                        ? `<button type="button" class="ashan-btn-quick-create-link ashan-ti-pm-select-btn" data-inv-no="${no}">选用</button>`
+                        : "";
+                    return `<tr>
+                        <td><code class="ashan-ti-pm-no">${no}</code></td>
+                        <td>${seller}</td>
+                        <td>${dt}</td>
+                        <td class="ashan-ti-pm-num">${wo}</td>
+                        <td class="ashan-ti-pm-num">${tax}</td>
+                        <td class="ashan-ti-pm-num"><strong>${total}</strong></td>
+                        <td>${typeShort} ${statusTag}</td>
+                        <td><span class="ashan-ti-pm-actions">${selectBtn}${pdfBtn}</span></td>
+                    </tr>`;
+                }).join("");
+                $tbody.html(rowsHtml);
+            };
+
+            const loadData = async () => {
+                const $tbody = $wrap.find("#ashan-ti-pm-tbody");
+                $tbody.html(`<tr><td colspan="8" class="ashan-ti-pm-loading">加载中...</td></tr>`);
+                const filters = { workflow_only: 1 };
+                if (currentCompMode === "current" && self.company) {
+                    filters.company = self.company;
+                }
+                if (currentStatus !== "全部") {
+                    filters.business_status = currentStatus;
+                }
+                if (currentSearch.trim()) {
+                    filters.search_text = currentSearch.trim();
+                }
+                try {
+                    const res = await frappe.call({
+                        method: `${TAX_INV_CENTER_API}.get_tax_invoices`,
+                        args: { filters: JSON.stringify(filters), start: 0, page_length: 200 },
+                    });
+                    allRows = (res && res.message && res.message.invoices) || [];
+                    renderRows();
+                } catch (e) {
+                    $tbody.html(`<tr><td colspan="8" class="ashan-ti-pm-empty">加载失败：${esc(e.message || String(e))}</td></tr>`);
+                }
+            };
+
+            loadData();
+
+            $wrap.on("click", ".ashan-ti-pm-status-btn", function () {
+                $wrap.find(".ashan-ti-pm-status-btn").removeClass("active");
+                $(this).addClass("active");
+                currentStatus = $(this).attr("data-status");
+                loadData();
+            });
+
+            $wrap.on("click", ".ashan-ti-pm-comp-btn", function () {
+                $wrap.find(".ashan-ti-pm-comp-btn").removeClass("active");
+                $(this).addClass("active");
+                currentCompMode = $(this).attr("data-comp");
+                loadData();
+            });
+
+            let searchTimer = null;
+            $wrap.on("input", "#ashan-ti-pm-search-input", function () {
+                clearTimeout(searchTimer);
+                currentSearch = $(this).val();
+                renderRows();
+                searchTimer = setTimeout(loadData, 260);
+            });
+
+            $wrap.on("click", ".ashan-ti-pm-select-btn", async function () {
+                const invNo = $(this).attr("data-inv-no");
+                d.hide();
+                if (typeof onSelect === "function") {
+                    const taxDoc = await self.applyInvoice(invNo);
+                    if (taxDoc) onSelect(taxDoc);
+                }
+            });
+        }
+
+        // ── 9. 上传发票文件 (PDF / ZIP，multipart FormData POST) ──────────────
+        async handleUpload(filesOrFile, optsOrCallback) {
+            const fileList = filesOrFile instanceof FileList || Array.isArray(filesOrFile)
+                ? Array.from(filesOrFile)
+                : (filesOrFile ? [filesOrFile] : []);
+            if (!fileList.length) return;
+
+            const opts = typeof optsOrCallback === "function" ? { onSelect: optsOrCallback } : (optsOrCallback || {});
+            const onSelect = opts.onSelect;
+            const $status = opts.$status || $(".ashan-ti-upload-status");
+
+            for (const file of fileList) {
+                const lname = String(file.name || "").toLowerCase();
+                if (!lname.endsWith(".pdf") && !lname.endsWith(".zip")) {
+                    frappe.msgprint(__("文件 [{0}] 格式不支持，仅支持 PDF 或 ZIP 发票文件。", [file.name]));
+                    return;
+                }
+            }
+
+            if ($status.length) $status.text(`正在上传解析 ${fileList.length} 个文件...`);
+            let selectedFirst = false;
+
+            try {
+                for (const file of fileList) {
+                    const formData = new FormData();
+                    formData.append("file", file, file.name);
+                    const res = await new Promise((resolve, reject) => {
+                        $.ajax({
+                            url: TAX_INV_UPLOAD_URL,
+                            type: "POST",
+                            data: formData,
+                            processData: false,
+                            contentType: false,
+                            headers: { "X-Frappe-CSRF-Token": frappe.csrf_token },
+                            success: resolve,
+                            error: (xhr) => {
+                                let msg = "上传失败";
+                                try {
+                                    const j = JSON.parse(xhr.responseText || "{}");
+                                    if (j._server_messages) {
+                                        const arr = JSON.parse(j._server_messages);
+                                        const inner = JSON.parse(arr[0] || "{}");
+                                        if (inner.message) msg = inner.message;
+                                    } else if (j.exception) {
+                                        msg = j.exception;
+                                    }
+                                } catch (e) { /* ignore */ }
+                                reject(new Error(msg));
+                            },
+                        });
+                    });
+
+                    const msgData = (res && res.message) || {};
+                    const names = Array.isArray(msgData.invoice_names) ? msgData.invoice_names : [];
+                    if (msgData.ok && names.length && !selectedFirst) {
+                        selectedFirst = true;
+                        await this.preload(true);
+                        const taxDoc = await this.applyInvoice(names[0]);
+                        if (taxDoc && typeof onSelect === "function") {
+                            onSelect(taxDoc);
+                        }
+                    } else if (msgData.ok && msgData.duplicate_count > 0 && !names.length) {
+                        await this.preload(true);
+                        frappe.show_alert({
+                            message: __("文件 [{0}] 中的发票已存在于税局发票库，请在输入框联想或点击筛选选用。", [file.name]),
+                            indicator: "blue",
+                        }, 5);
+                    } else if (!msgData.ok) {
+                        frappe.msgprint(msgData.current_message || msgData.error_log || __("发票 [{0}] 解析失败", [file.name]));
+                    }
+                }
+            } catch (e) {
+                frappe.msgprint(e.message || __("发票上传失败"));
+            } finally {
+                if ($status.length) $status.text("");
+            }
+        }
+
+        // ── 10. 渲染紧凑核对条（供新建 / 编辑 / 补录弹窗复用） ─────────────────
+        renderComparisonBar($host, taxDoc, opts = {}) {
+            if (!$host || !$host.length) return;
+            if (!taxDoc) {
+                $host.empty().addClass("ashan-ti-hidden");
+                return;
+            }
+            const esc = frappe.utils.escape_html;
+            const tiNo = String(taxDoc.invoice_no || "");
+            const seller = String(taxDoc.seller_name || "-").trim();
+            const tiWo = flt(taxDoc.amount_without_tax || 0, 2);
+            const tiTax = flt(taxDoc.tax_amount || 0, 2);
+            const tiTotal = flt(taxDoc.payable_total != null ? taxDoc.payable_total : taxDoc.invoice_grand_total, 2);
+
+            const hasDialogTotal = opts.dialogTotal !== undefined && opts.dialogTotal !== null;
+            const dialogTotal = hasDialogTotal ? flt(opts.dialogTotal, 2) : null;
+            const diff = hasDialogTotal ? Math.abs(dialogTotal - tiTotal) : 0;
+            const isAmtOk = !hasDialogTotal || diff <= 0.5;
+
+            const dialogSupplier = String(opts.dialogSupplier || "").trim();
+            const matchedSupp = String(taxDoc.matched_supplier_name || taxDoc.matched_supplier || "").trim();
+            let isSuppMismatch = false;
+            if (dialogSupplier && dialogSupplier !== "无票供应商") {
+                if (matchedSupp) {
+                    isSuppMismatch = matchedSupp !== dialogSupplier;
+                } else if (seller && seller !== "-") {
+                    isSuppMismatch = !seller.includes(dialogSupplier) && !dialogSupplier.includes(seller);
+                }
+            }
+
+            const isOk = isAmtOk && !isSuppMismatch;
+            const diffHtml = hasDialogTotal
+                ? (isAmtOk
+                    ? `<span class="ashan-ti-diff-ok">🟢 金额一致</span>`
+                    : `<span class="ashan-ti-diff-warn">🟡 合计差异 ${this._fmtMoney(diff)}</span>`)
+                : `<span class="ashan-ti-diff-ok">🟢 已关联税局发票</span>`;
+            const suppWarnHtml = isSuppMismatch
+                ? `<span class="ashan-ti-diff-warn">🟡 销方与当前供应商不同</span>`
+                : "";
+            const pdfBtnHtml = taxDoc.invoice_pdf
+                ? `<a class="ashan-btn-quick-create-link" href="${esc(taxDoc.invoice_pdf)}" target="_blank" rel="noopener">查看原件</a>`
+                : "";
+            const recalcBtnHtml = opts.showRecalc
+                ? `<button type="button" class="ashan-btn-quick-create-link" data-ti-action="recalc">按税票税率重算</button>`
+                : "";
+            const detachBtnHtml = opts.showDetach !== false
+                ? `<button type="button" class="ashan-btn-quick-create-link" data-ti-action="detach">清除关联</button>`
+                : "";
+
+            $host.html(`
+                <div class="ashan-ti-bar ${isOk ? "ashan-ti-bar-ok" : "ashan-ti-bar-warn"}">
+                    <div class="ashan-ti-bar-meta">
+                        <span>税票: <strong class="ashan-ti-mono">${esc(tiNo)}</strong></span>
+                        <span>销方: <strong>${esc(seller)}</strong></span>
+                        <span>不含税: <span class="ashan-ti-mono">${this._fmtMoney(tiWo)}</span></span>
+                        <span>税额: <span class="ashan-ti-mono">${this._fmtMoney(tiTax)}</span></span>
+                        <span>价税合计: <strong class="ashan-ti-mono">${this._fmtMoney(tiTotal)}</strong></span>
+                        ${diffHtml}
+                        ${suppWarnHtml}
+                    </div>
+                    <div class="ashan-ti-bar-actions">
+                        ${pdfBtnHtml}
+                        ${recalcBtnHtml}
+                        ${detachBtnHtml}
+                    </div>
+                </div>
+            `).removeClass("ashan-ti-hidden");
+
+            $host.off("click", "[data-ti-action]").on("click", "[data-ti-action]", function () {
+                const action = $(this).attr("data-ti-action");
+                if (action === "recalc" && typeof opts.onRecalc === "function") opts.onRecalc();
+                if (action === "detach" && typeof opts.onDetach === "function") opts.onDetach();
+            });
+        }
+
+        // ── 11. 检查重复发票号 ─────────────────────────────────────────────────
+        async checkDuplicate(billNo, docname = "") {
+            if (!billNo) return null;
+            try {
+                const res = await frappe.call({
+                    method: "ashan_cn_procurement.overrides.purchase_invoice_tax.check_bill_no_duplicate",
+                    args: { bill_no: billNo, docname: docname || "" },
+                });
+                return (res && res.message) || null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        // ── 12. 提交前统一校验（查重硬拦截 + 金额/销方差异二次确认） ─────────
+        async verifyBeforeSubmit(opts = {}) {
+            const billNo = String(opts.billNo || "").trim();
+            const docname = String(opts.docname || "").trim();
+            const linkedTi = opts.linkedTi || null;
+
+            if (billNo) {
+                const dupRes = await this.checkDuplicate(billNo, docname);
+                if (dupRes && dupRes.is_duplicate) {
+                    frappe.msgprint(
+                        dupRes.message ||
+                        __("发票号【{0}】已在单据【{1}】中录入，禁止重复！", [billNo, dupRes.duplicate_name || ""])
+                    );
+                    return false;
+                }
+            }
+
+            if (linkedTi) {
+                const tiTotal = flt(linkedTi.payable_total != null ? linkedTi.payable_total : linkedTi.invoice_grand_total, 2);
+                const hasDialogTotal = opts.dialogTotal !== undefined && opts.dialogTotal !== null;
+                const dialogTotal = hasDialogTotal ? flt(opts.dialogTotal, 2) : tiTotal;
+                const amtDiff = hasDialogTotal ? Math.abs(dialogTotal - tiTotal) : 0;
+
+                const dialogSupplier = String(opts.dialogSupplier || "").trim();
+                const matchedSupp = String(linkedTi.matched_supplier_name || linkedTi.matched_supplier || "").trim();
+                const seller = String(linkedTi.seller_name || "").trim();
+                let suppMismatch = false;
+                if (dialogSupplier && dialogSupplier !== "无票供应商") {
+                    if (matchedSupp) {
+                        suppMismatch = matchedSupp !== dialogSupplier;
+                    } else if (seller) {
+                        suppMismatch = !seller.includes(dialogSupplier) && !dialogSupplier.includes(seller);
+                    }
+                }
+
+                if (amtDiff > 0.5 || suppMismatch) {
+                    const reasons = [];
+                    if (amtDiff > 0.5) {
+                        reasons.push(`单据明细合计（${this._fmtMoney(dialogTotal)}）与税局发票价税合计（${this._fmtMoney(tiTotal)}）存在 ${this._fmtMoney(amtDiff)} 差异`);
+                    }
+                    if (suppMismatch) {
+                        reasons.push(`税票销方（${seller || "-"}）与当前供应商（${dialogSupplier}）不一致`);
+                    }
+                    const proceed = await new Promise((resolve) => {
+                        frappe.confirm(
+                            __("核对发现以下差异：{0}。是否仍按当前内容继续提交？", [reasons.join("；")]),
+                            () => resolve(true),
+                            () => resolve(false)
+                        );
+                    });
+                    if (!proceed) return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    AshanUI.TaxInvoicePicker = TaxInvoicePicker;
 })();
 

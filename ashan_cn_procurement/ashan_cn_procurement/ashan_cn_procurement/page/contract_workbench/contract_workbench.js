@@ -150,8 +150,9 @@ class ProcurementContractWorkbench {
                 </div>
 
                 <!-- Contracts Table View with Clean Single-line Table Header & Colgroup -->
-                <div class="picker-table-wrapper contract-table-wrap">
-                    <table class="picker-data-table contract-main-table" id="contract-data-table">
+                <div class="ashan-table-card picker-table-wrapper">
+                    <div class="ashan-table-wrapper contract-table-wrap" id="contract-main-table-scroll">
+                        <table class="picker-data-table contract-main-table" id="contract-data-table">
                         <colgroup>
                             <col class="col-w-seq">
                             <col class="col-w-company-badge">
@@ -192,7 +193,8 @@ class ProcurementContractWorkbench {
                             <tr><td colspan="15" class="contract-loading-cell">正在加载合同数据...</td></tr>
                         </tbody>
                         <tfoot id="contract-table-foot"></tfoot>
-                    </table>
+                        </table>
+                    </div>
                 </div>
             </div>
         `;
@@ -436,6 +438,20 @@ class ProcurementContractWorkbench {
         });
 
         $("#contract-table-body").html(bodyHtml);
+        const contractTable = document.getElementById("contract-data-table");
+        const contractScroll = document.getElementById("contract-main-table-scroll");
+        if (window.AshanUI?.keyedTable) {
+            if (contractTable) {
+                AshanUI.keyedTable.resetSort(contractTable);
+                AshanUI.keyedTable.syncStickyOffsets(contractTable);
+                if (contractScroll && contractTable.tHead) {
+                    AshanUI.keyedTable.bindWheelScroll(contractScroll, contractTable.tHead);
+                }
+            }
+            if (contractScroll) {
+                AshanUI.keyedTable.scheduleViewportHeight(contractScroll, 24, 340, true);
+            }
+        }
         if (window.AshanUI && typeof AshanUI.bindHoverTooltip === "function" && !this.page.main[0]._ashanHoverTooltipBound) {
             this.page.main[0]._ashanHoverTooltipBound = true;
             AshanUI.bindHoverTooltip(this.page.main);
@@ -462,7 +478,7 @@ class ProcurementContractWorkbench {
         const selectedTitle = isEdit ? (existingContract.contract_title || "") : (savedDraft.title || "");
         const selectedType = isEdit ? (existingContract.contract_type || "专项采购合同") : "专项采购合同";
         const selectedTotalAmt = isEdit ? (existingContract.total_contract_amount || "") : (savedDraft.total_amount || "");
-        const selectedEffDate = isEdit ? (existingContract.effective_date || frappe.datetime.get_today()) : frappe.datetime.get_today();
+        const selectedEffDate = isEdit ? (existingContract.effective_date || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : frappe.datetime.get_today())) : (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
         const selectedExpDate = isEdit ? (existingContract.expiry_date || "") : (savedDraft.expiry_date || get_default_contract_expiry());
         const selectedRemarks = isEdit ? (existingContract.remarks || "") : "";
 
@@ -805,7 +821,7 @@ class ProcurementContractWorkbench {
         // Ratio preset shortcuts
         d.$wrapper.on("click", ".ashan-btn-preset", function () {
             const preset = $(this).data("preset");
-            const effDate = d.$wrapper.find("#modal-contract-eff-date").val() || frappe.datetime.get_today();
+            const effDate = d.$wrapper.find("#modal-contract-eff-date").val() || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
             const expDate = d.$wrapper.find("#modal-contract-exp-date").val() || get_default_contract_expiry();
             if (preset === "30-60-10") {
                 terms = [
@@ -891,7 +907,7 @@ class ProcurementContractWorkbench {
                     fieldname: "posting_date",
                     label: __("整算日期"),
                     fieldtype: "Date",
-                    default: frappe.datetime.get_today(),
+                    default: window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()),
                     reqd: 1,
                 },
                 {
@@ -919,7 +935,15 @@ class ProcurementContractWorkbench {
                     label: __("直接过账提交并生效整算单 (推荐)"),
                     fieldtype: "Check",
                     default: 1,
-                }
+                },
+                ...(frappe.boot && frappe.boot.ashan_can_manage_bill_folding ? [
+                    {
+                        fieldname: "collapse_in_bill",
+                        label: __("账单折叠（在祺富与吉众账单中不展开明细，仅展示整算标题）"),
+                        fieldtype: "Check",
+                        default: 0,
+                    },
+                ] : []),
             ],
             primary_action_label: __("确认派生整算单"),
             secondary_action_label: __("取消"),
@@ -936,6 +960,9 @@ class ProcurementContractWorkbench {
                         return;
                     }
 
+                    const collapseInBill = (frappe.boot && frappe.boot.ashan_can_manage_bill_folding && values.collapse_in_bill) ? 1 : 0;
+                    const foldRemark = "";
+
                     frappe.dom.freeze(__("正在根据合同分期派生整算单..."));
                     const r = await frappe.call({
                         method: "ashan_cn_procurement.services.contract_service.create_settlement_from_milestone",
@@ -948,7 +975,9 @@ class ProcurementContractWorkbench {
                             custom_amount: customAmt,
                             custom_ratio: customRatio,
                             remarks: values.remarks,
-                            auto_submit: values.auto_submit
+                            auto_submit: values.auto_submit,
+                            collapse_in_bill: collapseInBill,
+                            fold_remark: foldRemark,
                         }
                     });
                     frappe.dom.unfreeze();

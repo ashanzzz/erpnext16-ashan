@@ -254,7 +254,7 @@
     white-space: nowrap;
     position: sticky;
     top: 0;
-    z-index: 10;
+    z-index: 20;
 }
 
 .si-data-table td {
@@ -425,7 +425,7 @@
 }
 .si-data-table th.si-v-seq,
 .si-data-table th.si-col-sticky-1 {
-    z-index: 15;
+    z-index: 25;
     background: #f8fafc;
 }
 
@@ -440,7 +440,7 @@
 }
 .si-data-table th.si-v-code,
 .si-data-table th.si-col-sticky-2 {
-    z-index: 15;
+    z-index: 25;
     background: #f8fafc;
 }
 
@@ -449,14 +449,14 @@
     position: sticky;
     left: 0;
     background: #ffffff;
-    z-index: 6;
+    z-index: 5;
     width: 38px;
     min-width: 38px;
     max-width: 38px;
     text-align: center;
 }
 .si-data-table th.si-i-check {
-    z-index: 16;
+    z-index: 25;
     background: #f8fafc;
 }
 
@@ -464,14 +464,14 @@
     position: sticky;
     left: 38px;
     background: #ffffff;
-    z-index: 6;
+    z-index: 5;
     width: 44px;
     min-width: 44px;
     max-width: 44px;
     text-align: center;
 }
 .si-data-table th.si-i-seq {
-    z-index: 16;
+    z-index: 25;
     background: #f8fafc;
 }
 
@@ -479,12 +479,12 @@
     position: sticky;
     left: 82px;
     background: #ffffff;
-    z-index: 6;
+    z-index: 5;
     min-width: 130px;
     box-shadow: 3px 0 6px rgba(0,0,0,0.03);
 }
 .si-data-table th.si-i-code {
-    z-index: 16;
+    z-index: 25;
     background: #f8fafc;
 }
 

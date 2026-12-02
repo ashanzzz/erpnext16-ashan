@@ -24,9 +24,16 @@ def after_migrate():
 	cleanup_deprecated_sidebar_items()
 	sync_all_workspace_sidebars()
 	setup_stock_restricted_custom_fields()
+	setup_no_invoice_supplier_and_fields()
 	backfill_all_document_details()
 	backfill_material_request_pending_cache()
 	setup_mode_of_payment_defaults()
+	setup_default_print_templates()
+	try:
+		from ashan_cn_procurement.services.doc_mapping_service import after_migrate_backfill
+		after_migrate_backfill()
+	except Exception:
+		frappe.logger("doc_mapping").warning("doc map backfill failed", exc_info=True)
 
 def optimize_all_list_view_columns():
 	"""
@@ -101,9 +108,9 @@ def retire_purchase_invoice_items_summary_column():
 def setup_procurement_custom_biz_mode():
 	"""
 	确保采购全流程 5 大单据上的 custom_biz_mode (业务模式) 选项包含最新规范：
-	常规采购\n采购申请\n现金报销\n报销申请\n自办电汇\n电汇申请\n月结补录
+	常规采购\n采购申请\n报销\n现金\n现金报销\n报销申请\n自办电汇\n电汇申请\n月结补录
 	"""
-	options_str = "常规采购\n采购申请\n现金报销\n报销申请\n自办电汇\n电汇申请\n月结补录"
+	options_str = "常规采购\n采购申请\n报销\n现金\n现金报销\n报销申请\n自办电汇\n电汇申请\n月结补录"
 	doctypes = [
 		"Material Request",
 		"Purchase Order",
@@ -872,6 +879,7 @@ def setup_doctype_and_page_permissions():
 		"payroll-settlement-workbench": page_role_pair("payroll"),
 		"qifu-hr-salary-workbench": page_role_pair("payroll"),
 		"jizhong-hr-salary-workbench": page_role_pair("payroll"),
+		"print-template-studio": {"System Manager", "Accounts Manager"},
 	}
 	for page_name, roles in page_roles.items():
 		if not frappe.db.exists("Page", page_name):
@@ -882,20 +890,76 @@ def setup_doctype_and_page_permissions():
 
 	frappe.db.commit()
 
+def setup_no_invoice_supplier_and_fields():
+	"""
+	确保标准「无票供应商」「其他供应商」主数据与 Purchase Receipt 的「无票供应商」勾选字段存在
+	"""
+	try:
+		default_group = (
+			"All Supplier Groups"
+			if frappe.db.exists("Supplier Group", "All Supplier Groups")
+			else (frappe.db.get_value("Supplier Group", {}, "name") or "All Supplier Groups")
+		)
+		for canon_supp in ("无票供应商", "其他供应商"):
+			if not frappe.db.exists("Supplier", canon_supp) and not frappe.db.get_value(
+				"Supplier", {"supplier_name": canon_supp}, "name"
+			):
+				supp = frappe.new_doc("Supplier")
+				supp.supplier_name = canon_supp
+				supp.supplier_group = default_group
+				supp.supplier_type = "Company"
+				supp.insert()
+
+		from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+		create_custom_fields(
+			{
+				"Purchase Receipt": [
+					{
+						"fieldname": "custom_no_invoice_supplier",
+						"label": "无票供应商",
+						"fieldtype": "Check",
+						"insert_after": "supplier_name",
+						"default": "0",
+						"allow_on_submit": 1,
+						"no_copy": 1,
+						"in_list_view": 0,
+						"in_standard_filter": 1,
+						"description": "勾选后自动生成入库日期相同、供应商为「无票供应商」的无票采购发票",
+					}
+				]
+			},
+			ignore_validate=True,
+		)
+	except Exception as e:
+		frappe.logger("setup").warning(f"Setup no invoice supplier and fields failed: {e}")
+
+
 def setup_mode_of_payment_defaults():
 	"""
-	确保常用结算方式（电汇、银行转账）存在并绑定公司默认银行账户
+	确保常用结算方式（银行、现金-孟祥山、现金-其他、无票支出、电汇、银行转账）存在并绑定公司对应科目
 	"""
 	try:
 		companies = frappe.get_all("Company", fields=["name", "default_bank_account", "default_cash_account"])
-		for mop_name in ["电汇", "银行转账"]:
+		account_specs = [
+			("银行", "Bank", "银行"),
+			("电汇", "Bank", "银行"),
+			("银行转账", "Bank", "银行"),
+			("现金-孟祥山", "Cash", "现金-孟祥山"),
+			("现金-其他", "Cash", "现金-其他"),
+			("无票支出", "Cash", "无票支出"),
+		]
+		for mop_name, mop_type, target_acc_name in account_specs:
 			if not frappe.db.exists("Mode of Payment", mop_name):
 				mop = frappe.new_doc("Mode of Payment")
 				mop.mode_of_payment = mop_name
-				mop.type = "Bank"
+				mop.type = mop_type
 				mop.enabled = 1
 				for comp in companies:
-					acc = comp.default_bank_account or comp.default_cash_account
+					acc = frappe.db.get_value(
+						"Account",
+						{"company": comp.name, "account_name": target_acc_name, "is_group": 0, "disabled": 0},
+						"name",
+					) or (comp.default_bank_account if mop_type == "Bank" else comp.default_cash_account)
 					if acc:
 						mop.append("accounts", {"company": comp.name, "default_account": acc})
 				mop.flags.ignore_permissions = True
@@ -906,7 +970,11 @@ def setup_mode_of_payment_defaults():
 				changed = False
 				for comp in companies:
 					if comp.name not in existing_comps:
-						acc = comp.default_bank_account or comp.default_cash_account
+						acc = frappe.db.get_value(
+							"Account",
+							{"company": comp.name, "account_name": target_acc_name, "is_group": 0, "disabled": 0},
+							"name",
+						) or (comp.default_bank_account if mop_type == "Bank" else comp.default_cash_account)
 						if acc:
 							mop.append("accounts", {"company": comp.name, "default_account": acc})
 							changed = True
@@ -916,3 +984,15 @@ def setup_mode_of_payment_defaults():
 		frappe.db.commit()
 	except Exception as e:
 		frappe.logger("setup").warning(f"Setup mode of payment defaults failed: {e}")
+
+
+def setup_default_print_templates():
+	"""
+	迁移后确保出厂默认 17 列等宽整算单 JSON 打印模板在库中就绪
+	"""
+	try:
+		from ashan_cn_procurement.services.print_template_service import ensure_factory_print_templates
+
+		ensure_factory_print_templates()
+	except Exception as e:
+		frappe.logger("setup").warning(f"Setup default print templates failed: {e}")

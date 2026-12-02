@@ -201,7 +201,7 @@
 .toll-excel-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .toll-excel-table th {
     background: #f8fafc; color: #475569; font-weight: 600; padding: 8px 10px;
-    border: 1px solid #e2e8f0; position: sticky; top: 0; z-index: 10;
+    border: 1px solid #e2e8f0; position: sticky; top: 0; z-index: 20;
     box-shadow: 0 1px 0 #cbd5e1; white-space: nowrap; text-align: center;
 }
 .toll-excel-table td {
@@ -213,7 +213,7 @@
 .toll-excel-table tr.row-opening td { border-bottom: 2px solid #86efac; color: #166534; }
 .toll-excel-table tr.row-summary {
     background: #f8fafc; font-weight: 700;
-    position: sticky; bottom: 0; z-index: 10;
+    position: sticky; bottom: 0; z-index: 12;
     border-top: 2px solid #94a3b8;
 }
 .toll-excel-table tr.row-summary td { padding: 8px 10px; }

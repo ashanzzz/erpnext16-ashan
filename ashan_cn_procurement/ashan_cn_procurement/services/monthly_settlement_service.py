@@ -24,6 +24,7 @@ from ashan_cn_procurement.services.permission_query_service import (
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
+from ashan_cn_procurement.overrides.purchase_invoice_tax import ensure_no_invoice_supplier
 
 
 def _resolve_companies(company: str | None = None) -> list[str]:
@@ -408,8 +409,9 @@ def get_monthly_settlement_doc_summary_rows(
 def _ensure_supplier(supplier_name: str) -> str:
     """Ensure supplier exists in ERPNext Supplier DocType, create if missing."""
     supplier_name = (supplier_name or "").strip()
-    if not supplier_name:
-        return "其它供应商"
+    if not supplier_name or supplier_name in ("其他供应商", "其它供应商"):
+        from ashan_cn_procurement.overrides.purchase_invoice_tax import ensure_other_supplier
+        return ensure_other_supplier()
     if not frappe.db.exists("Supplier", supplier_name):
         assert_doctype_permission("Supplier", "create")
         supp_doc = frappe.new_doc("Supplier")
@@ -428,12 +430,18 @@ def create_monthly_settlement_receipt_bundle(
     warehouse: str | None = None,
     items: list[dict] | str | None = None,
     auto_issue_stock: int | bool = 0,
+    no_invoice_supplier: int | bool = 0,
 ) -> dict:
     """Receipt-driven fast creation of PO + PR (submitted) with custom_biz_mode='月结补录'."""
     assert_standard_lifecycle_permissions("Purchase Order", create=True, submit=True)
     assert_standard_lifecycle_permissions("Purchase Receipt", create=True, submit=True)
     assert_doctype_permission("Item", "read")
     assert_company_access(company)
+
+    mark_no_invoice = bool(cint(no_invoice_supplier))
+    if mark_no_invoice:
+        assert_standard_lifecycle_permissions("Purchase Invoice", create=True, submit=True)
+        ensure_no_invoice_supplier()
 
     auto_issue_stock = bool(int(auto_issue_stock))
     if auto_issue_stock:
@@ -445,7 +453,10 @@ def create_monthly_settlement_receipt_bundle(
         frappe.throw(_("请录入至少一行有效的入库物料明细。"))
 
     posting_date_str = get_effective_work_date(posting_date)
-    supplier_val = _ensure_supplier(supplier)
+    if mark_no_invoice and not (supplier or "").strip():
+        supplier_val = ensure_no_invoice_supplier()
+    else:
+        supplier_val = _ensure_supplier(supplier)
 
     # Resolve Default Warehouse
     if not warehouse:
@@ -546,8 +557,12 @@ def create_monthly_settlement_receipt_bundle(
     pr = frappe.new_doc("Purchase Receipt")
     pr.company = company
     pr.supplier = supplier_val
+    if posting_date:
+        pr.set_posting_time = 1
     pr.posting_date = posting_date_str
     pr.custom_biz_mode = "月结补录"
+    if mark_no_invoice and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
+        pr.custom_no_invoice_supplier = 1
 
     for idx, it in enumerate(validated_items):
         po_item_row = po.items[idx]
@@ -604,12 +619,27 @@ def create_monthly_settlement_receipt_bundle(
     except Exception:
         pass
 
+    generated_pi_names = []
+    if mark_no_invoice:
+        generated_pi_names = frappe.db.sql_list(
+            """
+            SELECT DISTINCT pii.parent
+            FROM `tabPurchase Invoice Item` pii
+            INNER JOIN `tabPurchase Invoice` pi ON pi.name = pii.parent
+            WHERE pii.purchase_receipt = %s AND pi.docstatus = 1
+            ORDER BY pi.name DESC
+            """,
+            (pr.name,),
+        )
+
     return {
         "success": True,
         "po_name": po.name,
         "pr_name": pr.name,
+        "pi_name": generated_pi_names[0] if generated_pi_names else None,
+        "generated_invoices": generated_pi_names,
         "se_name": se_name,
         "company": company,
-        "supplier": supplier,
+        "supplier": supplier_val,
         "grand_total": flt(pr.grand_total, 2),
     }
