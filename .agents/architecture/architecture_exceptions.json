@@ -286,6 +286,33 @@
         "large-change",
         "cross-domain"
       ]
+    },
+    {
+      "id": "ARCH-2026-1203",
+      "enabled": true,
+      "expires": "2026-12-31",
+      "reason": "Remove residual inline styles from public JS, extend the UI style guard to public/js, and align stale test contracts with the canonical employment taxonomy and registry-governed API surface.",
+      "allowed_domains": [
+        "procurement",
+        "other_business",
+        "business_center",
+        "platform"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/ashan_cn_procurement.css",
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/procurement_workbench.css",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/procurement_workbench.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/purchase_invoice_tax_calculator.js",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/test_employee_lifecycle_policy.py",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/test_qifu_employee_type_policy.py",
+        "scripts/test_payroll_engine_accuracy.py",
+        "scripts/verify_ui_style_governance.py",
+        "tests/test_static_contract.py"
+      ],
+      "capabilities": [
+        "cross-domain"
+      ]
     }
   ]
 }
