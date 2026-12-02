@@ -230,18 +230,45 @@
       "id": "ARCH-2026-1202",
       "enabled": true,
       "expires": "2027-06-30",
-      "reason": "合并 2026-11 生产基线到 main：含税单据税率以税局底账为准、发票覆盖登记、整算单付款口径与作废不传染等生产已验证修复需要结构性改写 purchase_invoice_tax.py 与 reimbursement/service.py。本次为等价合并，不新增业务能力。",
+      "reason": "合并 2026-11 生产基线与 feat/sync-20261201 到 main：注册生产已验证 doc_events/line_remark/line_tax/mr_coverage 钩子、v2_1..v2_3 迁移补丁及 purchase_invoice_tax.py / reimbursement/service.py 重构。",
       "allowed_domains": [
         "unclassified",
         "reimbursement",
-        "procurement"
+        "procurement",
+        "platform"
       ],
       "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/patches.txt",
         "ashan_cn_procurement/ashan_cn_procurement/overrides/purchase_invoice_tax.py",
         "ashan_cn_procurement/ashan_cn_procurement/reimbursement/service.py"
       ],
       "capabilities": [
+        "hooks",
+        "migration",
         "large-rewrite"
+      ]
+    },
+    {
+      "id": "ARCH-2026-1201",
+      "enabled": true,
+      "expires": "2026-12-31",
+      "reason": "Allow hooks.py version bump and large-rewrite updates in purchase_invoice_tax.py and reimbursement/service.py for TaxInvoicePicker and reimbursement enhancements.",
+      "allowed_domains": [
+        "procurement",
+        "reimbursement",
+        "platform"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/overrides/purchase_invoice_tax.py",
+        "ashan_cn_procurement/ashan_cn_procurement/reimbursement/service.py"
+      ],
+      "capabilities": [
+        "hooks",
+        "large-rewrite",
+        "large-change",
+        "cross-domain"
       ]
     }
   ]
