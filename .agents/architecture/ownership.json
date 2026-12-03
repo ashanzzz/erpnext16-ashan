@@ -173,6 +173,7 @@
         "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_cn_sidebar_v2.js",
         "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_work_context.js",
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/workspace_sidebar/**",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_4/**",
         "ashan_cn_procurement/ashan_cn_procurement/navigation_config.py",
         "ashan_cn_procurement/ashan_cn_procurement/boot.py"
       ]
