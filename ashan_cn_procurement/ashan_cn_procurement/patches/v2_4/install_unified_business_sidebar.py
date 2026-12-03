@@ -920,5 +920,4 @@ def execute():
         doc.append("items", row)
 
     doc.flags.ignore_links = True
-    doc.save(ignore_permissions=True)
-    frappe.db.commit()
+    doc.save()
