@@ -1,7 +1,6 @@
 from unittest import TestCase
 
-from ashan_cn_procurement import hooks
-from ashan_cn_procurement.boot import PROCUREMENT_PAGE_ROLES
+from ashan_cn_procurement import boot, hooks
 
 
 class TestLoginLandingRoute(TestCase):
@@ -24,11 +23,33 @@ class TestLoginLandingRoute(TestCase):
 			"desk/Workspaces/Home",
 		)
 
-	def test_procurement_workbenches_have_role_focused_navigation(self):
-		"""Keep requester, purchaser, receiver and manager entries separated."""
-		self.assertIn("Purchase User", PROCUREMENT_PAGE_ROLES["material-request-workbench"])
-		self.assertIn("Purchase User", PROCUREMENT_PAGE_ROLES["procurement-execution-workbench"])
-		self.assertEqual(
-			PROCUREMENT_PAGE_ROLES["material-receipt-workbench"],
-			{"Stock Manager", "Stock User"},
+	def test_workbench_visibility_follows_doctype_read_permission(self):
+		"""Workbench visibility is derived from DocType read permission.
+
+		The retired role matrix (``PROCUREMENT_PAGE_ROLES``) drifted from the
+		permissions ERPNext actually enforces and silently hid workbenches from
+		users who could read the underlying documents. ``PAGE_READ_DOCTYPES`` is
+		the single source of truth; keep it populated for the procurement entry
+		points so nobody re-introduces a second role table.
+		"""
+		for page in (
+			"material-request-workbench",
+			"procurement-execution-workbench",
+			"material-receipt-workbench",
+		):
+			with self.subTest(page=page):
+				self.assertIn(page, boot.PAGE_READ_DOCTYPES)
+				self.assertTrue(boot.PAGE_READ_DOCTYPES[page])
+
+		self.assertIn(
+			"Purchase Order",
+			boot.PAGE_READ_DOCTYPES["material-receipt-workbench"],
+		)
+		self.assertIn(
+			"Purchase Receipt",
+			boot.PAGE_READ_DOCTYPES["material-receipt-workbench"],
+		)
+		self.assertFalse(
+			hasattr(boot, "PROCUREMENT_PAGE_ROLES"),
+			"the retired role matrix must not be reintroduced",
 		)
