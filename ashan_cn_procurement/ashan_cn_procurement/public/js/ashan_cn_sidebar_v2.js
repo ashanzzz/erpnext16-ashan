@@ -3,6 +3,10 @@
     "use strict";
 
     const SIDEBAR_NAME = "My Business";
+    // Frappe 16.62 replaced the client-side resolver with a server-driven "shell" model and
+    // folded the legacy "My Business" sidebar into a single Sidebar document named after the
+    // module. Point the unified business menu at that record.
+    const UNIFIED_SHELL = "Ashan CN Procurement";
     const BUSINESS_MODULES = new Set([
         "setup", "buying", "stock", "accounts", "selling", "hr",
         "ashan_cn_procurement", "ashan cn procurement",
@@ -376,9 +380,40 @@
         if (bestRow) bestRow.classList.add("active-sidebar");
     }
 
+    // Frappe 16.62: routes resolve to a `Sidebar` document ("shell"). Redirect business
+    // shells to the unified one so the custom menu stays on screen, as it did before.
+    function unifiedShellFor(name) {
+        const key = String(name || "").trim();
+        if (!key) return null;
+        const lower = key.toLowerCase();
+        if (!BUSINESS_MODULES.has(lower) && !BUSINESS_SIDEBAR_TITLES.has(lower)) return null;
+        const shells = window.frappe?.boot?.module_sidebars;
+        return shells && shells[UNIFIED_SHELL] ? UNIFIED_SHELL : null;
+    }
+
+    function patchShellResolver(Sidebar) {
+        if (Sidebar._ashanShellPatched) return;
+        const origRoute = Sidebar.prototype.shell_for_current_route;
+        if (typeof origRoute === "function") {
+            Sidebar.prototype.shell_for_current_route = function (route) {
+                const target = origRoute.apply(this, arguments);
+                return unifiedShellFor(target) || target;
+            };
+        }
+        const origSetup = Sidebar.prototype.setup;
+        if (typeof origSetup === "function") {
+            Sidebar.prototype.setup = function (current_module) {
+                const unified = unifiedShellFor(current_module);
+                return origSetup.call(this, unified || current_module);
+            };
+        }
+        Sidebar._ashanShellPatched = true;
+    }
+
     function patchResolver() {
         if (!window.frappe?.ui?.Sidebar) return false;
         const Sidebar = frappe.ui.Sidebar;
+        patchShellResolver(Sidebar);
         if (!Sidebar._ashanResolverPatched) {
             const original = Sidebar.prototype.resolve_sidebar;
             Sidebar.prototype.resolve_sidebar = function (doctype, module) {
