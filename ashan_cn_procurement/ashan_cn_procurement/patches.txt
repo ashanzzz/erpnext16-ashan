@@ -13,3 +13,4 @@ ashan_cn_procurement.patches.v2_0.add_accounting_voucher_no
 ashan_cn_procurement.patches.v2_1.backfill_doc_map_from_custom_field
 ashan_cn_procurement.patches.v2_2.mr_item_invoice_coverage_fields
 ashan_cn_procurement.patches.v2_3.mark_line_remark_required
+ashan_cn_procurement.patches.v2_4.install_unified_business_sidebar
