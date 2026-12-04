@@ -94,8 +94,8 @@
       "label": "物业费计收模式",
       "fieldname": "property_fee_mode",
       "fieldtype": "Select",
-      "options": "房租含物业\n单独计收物业费",
-      "default": "房租含物业",
+      "options": "免物业费\n单独计物业费",
+      "default": "免物业费",
       "reqd": 1,
       "in_list_view": 1
     },

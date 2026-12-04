@@ -48,7 +48,7 @@ frappe.ui.form.on("Property Charge Rate", {
     property_fee_annual_amount(frm) { if (frm.doc.property_fee_pricing_mode === "按年总金额 (元/年)") frm.trigger("recalc_all"); },
 
     toggle_fields(frm) {
-        const isSeparate = (frm.doc.property_fee_mode === "单独计收物业费");
+        const isSeparate = (frm.doc.property_fee_mode === "单独计物业费");
         frm.toggle_display(["property_fee_pricing_mode", "property_fee_daily_rate", "property_fee_monthly_rate", "property_fee_annual_rate", "property_fee_annual_amount", "property_fee_tax_rate"], isSeparate);
     },
 
@@ -102,7 +102,7 @@ frappe.ui.form.on("Property Charge Rate", {
 
             // 物业费
             let p_amt_yr = 0;
-            if (frm.doc.property_fee_mode === "单独计收物业费") {
+            if (frm.doc.property_fee_mode === "单独计物业费") {
                 const p_mode = frm.doc.property_fee_pricing_mode || "按月单价 (元/㎡·月)";
                 let p_day = flt(frm.doc.property_fee_daily_rate);
                 let p_mon = flt(frm.doc.property_fee_monthly_rate);

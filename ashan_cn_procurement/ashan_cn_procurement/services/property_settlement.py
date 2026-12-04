@@ -971,7 +971,7 @@ def get_month_settlement_data(year, month):
 	lease_charges = []
 	for l in leases:
 		rent_mode = l.get("rent_pricing_mode") or "按年总金额 (元/年)"
-		prop_mode = l.get("property_fee_mode") or "房租含物业"
+		prop_mode = l.get("property_fee_mode") or "免物业费"
 		r_ann_amt = flt(l.get("rent_annual_amount"))
 		r_daily = flt(l.get("rent_daily_rate"))
 		r_mon_amt = flt(l.get("rent_monthly_amount"))
@@ -992,7 +992,7 @@ def get_month_settlement_data(year, month):
 		p_ann_amt = 0.0
 		p_daily = 0.0
 		p_mon_amt = 0.0
-		if prop_mode == "单独计收物业费":
+		if prop_mode == "单独计物业费":
 			p_ann_amt = flt(l.get("property_fee_annual_amount"))
 			p_daily = flt(l.get("property_fee_daily_rate"))
 			p_mon_amt = flt(l.get("property_fee_monthly_amount"))
@@ -1588,7 +1588,7 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 			r_daily = float(l.get("rent_daily_rate") or 0)
 		rent_this_period = float(l.get("rent_amount_tax_incl") or 0)
 
-		prop_mode_label = "单独计收" if l.get("property_fee_mode") == "单独计收物业费" else "含在房租中"
+		prop_mode_label = "单独计收" if l.get("property_fee_mode") == "单独计物业费" else "含在房租中"
 
 		ws.cell(curr_row, 1, str(l.get("property_name") or ""))
 		ws.cell(curr_row, 2, ann_rent)
@@ -1656,7 +1656,7 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 	curr_row += 1
 
 	prop_start = curr_row
-	prop_leases = [l for l in leases if l.get("property_fee_mode") == "单独计收物业费"]
+	prop_leases = [l for l in leases if l.get("property_fee_mode") == "单独计物业费"]
 
 	for l in prop_leases:
 		ws.row_dimensions[curr_row].height = 27.0

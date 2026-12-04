@@ -129,7 +129,7 @@ class TestPropertySettlement(unittest.TestCase):
 					"property_name": "大车间+3楼办公",
 					"company": self.comp_jz,
 					"area": 3338.0,
-					"property_fee_mode": "房租含物业",
+					"property_fee_mode": "免物业费",
 					"rent_annual_amount": 240000.0,
 					"rent_daily_rate": 0.196985,
 					"tax_rate": 9.0,
@@ -173,7 +173,7 @@ class TestPropertySettlement(unittest.TestCase):
 			l.property_name = "测试场地1000平"
 			l.company = self.comp_jz
 			l.area = 1000.0
-			l.property_fee_mode = "单独计收物业费"
+			l.property_fee_mode = "单独计物业费"
 			l.insert(ignore_permissions=True)
 		else:
 			l = frappe.get_doc("Property Lease", {"property_name": "测试场地1000平"})
@@ -184,7 +184,7 @@ class TestPropertySettlement(unittest.TestCase):
 		rate.effective_from = "2026-01-01"
 		rate.rent_pricing_mode = "按日单价 (元/㎡·天)"
 		rate.rent_daily_rate = 0.20
-		rate.property_fee_mode = "单独计收物业费"
+		rate.property_fee_mode = "单独计物业费"
 		rate.property_fee_pricing_mode = "按月单价 (元/㎡·月)"
 		rate.property_fee_monthly_rate = 1.0
 		rate.calculate_all_rates()
@@ -215,7 +215,7 @@ class TestPropertySettlement(unittest.TestCase):
 					"property_name": "测试厂房A",
 					"company": self.comp_qf,
 					"area": 1000.0,
-					"property_fee_mode": "单独计收物业费",
+					"property_fee_mode": "单独计物业费",
 					"rent_pricing_mode": "按年总金额 (元/年)",
 					"rent_annual_amount": 73000.0,
 					"property_fee_annual_amount": 12000.0,
@@ -320,7 +320,7 @@ class TestPropertySettlement(unittest.TestCase):
 			l.property_name = "自动补齐测试厂房"
 			l.company = self.comp_jz
 			l.area = 2000.0
-			l.property_fee_mode = "房租含物业"
+			l.property_fee_mode = "免物业费"
 			l.insert(ignore_permissions=True)
 		else:
 			l = frappe.get_doc("Property Lease", {"property_name": "自动补齐测试厂房"})
