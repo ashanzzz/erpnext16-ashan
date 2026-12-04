@@ -35,6 +35,19 @@ class TestPropertySettlement(unittest.TestCase):
 		cls.comp_jz = "天津吉众科技有限公司"
 		cls.comp_qf = "天津祺富机械加工有限公司"
 
+		# 绑定夹具：(4, 电, 吉众)
+		cls.meter4_jz = "4-电-天津吉众科技有限公司"
+		if not frappe.db.exists("Utility Meter", cls.meter4_jz):
+			frappe.set_user("Administrator")
+			m = frappe.new_doc("Utility Meter")
+			m.meter_no = "4"
+			m.meter_name = "4号仓库电表"
+			m.utility_type = "电"
+			m.company = cls.comp_jz
+			m.multiplier = 40
+			m.enabled = 1
+			m.insert()
+
 	def test_01_meter_multiplier_and_usage(self):
 		"""测试 Case 1: 正常电表倍率与用量核算 (2711 -> 2780, 倍率 120 -> 核定 8280 kWh)"""
 		mock_data = {
@@ -356,4 +369,112 @@ class TestPropertySettlement(unittest.TestCase):
 		self.assertEqual(l0["rent_annual_amount"], 120000.0)
 		self.assertEqual(l0["rent_amount_tax_incl"], expected_amt)
 		self.assertEqual(l0["amount_tax_incl"], expected_amt)
+
+	def test_11_waiver_bound_to_meter(self):
+		"""减免绑定 (4, 电, 吉众)：回写 meter_no，按负向抵扣"""
+		data = {
+			"settlement_month": "2026-10-01",
+			"electricity_price": 1.1338474,
+			"electricity_tax_rate": 13.0,
+			"water_price": 10.299161,
+			"water_tax_rate": 9.0,
+			"meter_readings": [],
+			"lease_charges": [],
+			"adjustments": [
+				{
+					"adjustment_type": "按用量",
+					"utility_type": "电费",
+					"adjustment_scope": "减免",
+					"company": self.comp_jz,
+					"utility_meter": self.meter4_jz,
+					"usage_adjustment": 100,
+					"reason": "每月免除100度电（4号表）",
+				}
+			],
+		}
+		res = calculate_settlement_matrix(data)
+		adj = res["adjustments"][0]
+		self.assertEqual(adj["meter_no"], "4")
+		self.assertAlmostEqual(adj["usage_adjustment"], -100.0, places=2)
+		self.assertAlmostEqual(adj["amount_adjustment"], -113.38, places=2)
+		jz = [s for s in res["company_summaries"] if s["company"] == self.comp_jz][0]
+		self.assertAlmostEqual(jz["waiver_amount"], -113.38, places=2)
+
+	def test_12_meter_company_binding_enforced(self):
+		"""绑定即归属：表具公司 != 调整公司必须报错"""
+		data = {
+			"settlement_month": "2026-10-01",
+			"electricity_price": 1.1338474,
+			"electricity_tax_rate": 13.0,
+			"water_price": 10.299161,
+			"water_tax_rate": 9.0,
+			"meter_readings": [],
+			"lease_charges": [],
+			"adjustments": [
+				{
+					"adjustment_type": "按用量",
+					"utility_type": "电费",
+					"adjustment_scope": "减免",
+					"company": self.comp_qf,
+					"utility_meter": self.meter4_jz,
+					"usage_adjustment": 100,
+					"reason": "错误绑定",
+				}
+			],
+		}
+		with self.assertRaises(frappe.ValidationError):
+			calculate_settlement_matrix(data)
+
+	def test_13_waiver_by_amount_with_meter(self):
+		"""按金额减免 + 绑表：等效用量按当期单价反算"""
+		data = {
+			"settlement_month": "2026-10-01",
+			"electricity_price": 1.0,
+			"electricity_tax_rate": 13.0,
+			"water_price": 10.0,
+			"water_tax_rate": 9.0,
+			"meter_readings": [],
+			"lease_charges": [],
+			"adjustments": [
+				{
+					"adjustment_type": "按金额",
+					"utility_type": "电费",
+					"adjustment_scope": "减免",
+					"company": self.comp_jz,
+					"utility_meter": self.meter4_jz,
+					"amount_adjustment": 500,
+					"reason": "按金额减免",
+				}
+			],
+		}
+		res = calculate_settlement_matrix(data)
+		adj = res["adjustments"][0]
+		self.assertAlmostEqual(adj["amount_adjustment"], -500.0, places=2)
+		self.assertAlmostEqual(adj["equivalent_usage"], -500.0, places=2)
+
+	def test_14_waiver_for_company_without_meters(self):
+		"""给没有表、没有租赁的公司记减免，也要生成汇总行"""
+		data = {
+			"settlement_month": "2026-10-01",
+			"electricity_price": 1.0,
+			"electricity_tax_rate": 13.0,
+			"water_price": 10.0,
+			"water_tax_rate": 9.0,
+			"meter_readings": [],
+			"lease_charges": [],
+			"adjustments": [
+				{
+					"adjustment_type": "按金额",
+					"utility_type": "电费",
+					"adjustment_scope": "减免",
+					"company": self.comp_qf,
+					"amount_adjustment": 300,
+					"reason": "整笔减免",
+				}
+			],
+		}
+		res = calculate_settlement_matrix(data)
+		qf = [s for s in res["company_summaries"] if s["company"] == self.comp_qf][0]
+		self.assertAlmostEqual(qf["waiver_amount"], -300.0, places=2)
+		self.assertAlmostEqual(qf["electricity_amount"], -300.0, places=2)
 

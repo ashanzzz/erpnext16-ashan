@@ -338,6 +338,30 @@ def _latest_saved_meter_rate(meter_name, current_month_start):
 	return rows[0] if rows else None
 
 
+def _company_snapshot_rate(company, utility_type, exclude_meter, target_date):
+	"""A newly added meter borrows the latest applied rate of the same company + type."""
+	if not company:
+		return None
+	rows = frappe.db.sql(
+		"""
+		SELECT r.unit_price, r.tax_rate, s.property_management_company
+		FROM `tabProperty Meter Reading` r
+		JOIN `tabProperty Monthly Settlement` s ON r.parent = s.name
+		WHERE r.company = %s
+		  AND r.utility_type = %s
+		  AND r.utility_meter != %s
+		  AND s.settlement_month < %s
+		  AND s.status != '已作废'
+		  AND r.unit_price > 0
+		ORDER BY s.settlement_month DESC
+		LIMIT 1
+		""",
+		(company, utility_type, exclude_meter, target_date),
+		as_dict=True,
+	)
+	return rows[0] if rows else None
+
+
 def resolve_meter_utility_rate(meter, target_date):
 	"""Resolve a meter rate from effective configuration, then historical snapshots.
 
@@ -387,6 +411,18 @@ def resolve_meter_utility_rate(meter, target_date):
 			"source": "previous_settlement_snapshot",
 		}
 
+	# 新加的表没有自己的历史：借用同公司同类型最近一次已应用的费率
+	company_rate = _company_snapshot_rate(
+		meter.get("company"), utility_type, meter_name, target_date
+	)
+	if company_rate and flt(company_rate.get("unit_price")) > 0:
+		return {
+			"unit_price": flt(company_rate.get("unit_price")),
+			"tax_rate": flt(company_rate.get("tax_rate")),
+			"property_management_company": company_rate.get("property_management_company") or "",
+			"source": "company_snapshot",
+		}
+
 	frappe.throw(
 		f"表具 {meter_name or '（未命名）'} 未配置 {target_date} 生效的水电费率。"
 		"请由物业管理员在物业费用费率中维护关联场地的含税单价和税率后重试。"
@@ -434,6 +470,22 @@ def _require_positive_rate(value, label):
 	if rate <= 0:
 		frappe.throw(f"{label}未配置有效费率，无法计算物业月结。")
 	return rate
+
+
+def _meter_no(meter):
+	"""取表具编号（1/2/4/5…），空值返回空串。"""
+	name = (meter or "").strip()
+	if not name:
+		return ""
+	return (frappe.db.get_value("Utility Meter", name, "meter_no") or "").strip()
+
+
+def _adjustment_label(adj, meter_no=None):
+	"""调整行标题：绑表为「4号表减免」，否则为「电费减免」。"""
+	base = "电费" if (adj.get("utility_type") in ("电费", "电")) else "水费"
+	kind = "减免" if (adj.get("adjustment_scope") or "") == "减免" else "调整"
+	prefix = f"{meter_no}号表" if meter_no else base
+	return f"{prefix}{kind}"
 
 
 def calculate_settlement_matrix(data):
@@ -533,6 +585,32 @@ def calculate_settlement_matrix(data):
 			u_adj = -abs(u_adj)
 			amt_adj = -abs(amt_adj)
 			eq_u = -abs(eq_u)
+
+		# 归属由（表号 + 类型 + 公司）绑定决定：绑表即锁公司
+		meter_name = (adj.get("utility_meter") or "").strip()
+		scope = adj.get("adjustment_scope") or ""
+		if meter_name:
+			if scope == "公司间转移":
+				frappe.throw("公司间转移按公司记账，不能指定表具。请改用「单公司」或「减免」。")
+			meter_type, meter_company, meter_enabled = frappe.db.get_value(
+				"Utility Meter", meter_name, ["utility_type", "company", "enabled"]
+			) or (None, None, None)
+			if not meter_type:
+				frappe.throw(f"表具 {meter_name} 不存在。")
+			if not meter_enabled:
+				frappe.throw(f"表具 {meter_name} 已停用，不能用于调整。")
+			if (meter_type == "电") != (u_type in ("电费", "电")):
+				frappe.throw(
+					f"表具 {meter_name} 是{'电表' if meter_type == '电' else '水表'}，"
+					f"与调整费用类型 {u_type} 不一致。"
+				)
+			if meter_company != (adj.get("company") or ""):
+				frappe.throw(
+					f"表具绑定为（{_meter_no(meter_name)}号表 · {meter_company}），"
+					f"与调整归属公司 {adj.get('company') or '（未填）'} 不一致。"
+				)
+		adj["utility_meter"] = meter_name
+		adj["meter_no"] = _meter_no(meter_name)
 
 		amt_excl = round(amt_adj / (1.0 + (tax_r / 100.0)), 2) if tax_r > 0 else amt_adj
 		tax_amt = round(amt_adj - amt_excl, 2)
@@ -926,6 +1004,27 @@ def calculate_settlement_matrix(data):
 	return data
 
 
+def _adjustment_options():
+	"""调整弹窗选项：可选公司 + 全部启用表具 + 计量单位（不受本月抄表限制）。"""
+	allowed = get_allowed_companies()
+	if allowed is None:
+		companies = frappe.get_all("Company", filters={"is_group": 0}, pluck="name", order_by="name")
+	else:
+		companies = sorted(allowed)
+
+	meters = frappe.get_all(
+		"Utility Meter",
+		filters=_apply_property_company_scope({"enabled": 1}),
+		fields=["name", "meter_no", "meter_name", "utility_type", "company", "multiplier", "unit"],
+		order_by="company ASC, utility_type ASC, meter_no ASC",
+	)
+	return {
+		"companies": companies,
+		"meters": meters,
+		"units": {"电": "度(kWh)", "水": "吨(m³)"},
+	}
+
+
 def get_month_settlement_data(year, month):
 	"""
 	获取或构建指定月份的物业月结数据（优先读取数据库，无则自动带出基准并构建草稿视图）
@@ -942,6 +1041,7 @@ def get_month_settlement_data(year, month):
 		d = doc.as_dict()
 		d = calculate_settlement_matrix(d)
 		assert_property_settlement_access(d, "read")
+		d["adjustment_options"] = _adjustment_options()
 		return d
 
 	# 1. 水电表列表及上期表数
@@ -1098,6 +1198,7 @@ def get_month_settlement_data(year, month):
 
 	data = calculate_settlement_matrix(data)
 	assert_property_settlement_access(data, "read")
+	data["adjustment_options"] = _adjustment_options()
 	return data
 
 
@@ -1880,9 +1981,8 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 		comp_adjs = []
 		for a in (data.get("adjustments") or []):
 			if a.get("adjustment_scope") in ("单公司", "减免") and a.get("company") == comp:
-				_is_waiver = a.get("adjustment_scope") == "减免"
 				comp_adjs.append({
-					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
+					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
@@ -1891,7 +1991,7 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 			elif a.get("adjustment_scope") == "公司间转移":
 				if a.get("from_company") == comp:
 					comp_adjs.append({
-						"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+						"title": _adjustment_label(a),
 						"utility_type": a.get("utility_type"),
 						"usage": -flt(a.get("equivalent_usage")),
 						"amount": -flt(a.get("amount_adjustment")),
@@ -1899,7 +1999,7 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 					})
 				elif a.get("to_company") == comp:
 					comp_adjs.append({
-						"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+						"title": _adjustment_label(a),
 						"utility_type": a.get("utility_type"),
 						"usage": flt(a.get("equivalent_usage")),
 						"amount": flt(a.get("amount_adjustment")),
@@ -1911,9 +2011,8 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 		total_adjs = []
 		for a in (data.get("adjustments") or []):
 			if a.get("adjustment_scope") in ("单公司", "减免"):
-				_is_waiver = a.get("adjustment_scope") == "减免"
 				total_adjs.append({
-					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
+					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
@@ -2024,9 +2123,8 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 			if a.get("utility_type") not in ["电费", "电", "水费", "水"]:
 				continue
 			if a.get("adjustment_scope") in ("单公司", "减免") and a.get("company") == comp:
-				_is_waiver = a.get("adjustment_scope") == "减免"
 				comp_adjs.append({
-					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
+					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
@@ -2035,7 +2133,7 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 			elif a.get("adjustment_scope") == "公司间转移":
 				if a.get("from_company") == comp:
 					comp_adjs.append({
-						"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+						"title": _adjustment_label(a),
 						"utility_type": a.get("utility_type"),
 						"usage": -flt(a.get("equivalent_usage")),
 						"amount": -flt(a.get("amount_adjustment")),
@@ -2043,7 +2141,7 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 					})
 				elif a.get("to_company") == comp:
 					comp_adjs.append({
-						"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+						"title": _adjustment_label(a),
 						"utility_type": a.get("utility_type"),
 						"usage": flt(a.get("equivalent_usage")),
 						"amount": flt(a.get("amount_adjustment")),
@@ -2057,9 +2155,8 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 			if a.get("utility_type") not in ["电费", "电", "水费", "水"]:
 				continue
 			if a.get("adjustment_scope") in ("单公司", "减免"):
-				_is_waiver = a.get("adjustment_scope") == "减免"
 				total_adjs.append({
-					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
+					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
