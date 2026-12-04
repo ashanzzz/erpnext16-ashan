@@ -519,6 +519,7 @@ def calculate_settlement_matrix(data):
 			curr_price = 1.0
 			tax_r = 0.0
 
+		u_adj = 0.0
 		if adj_type == "按用量":
 			u_adj = flt(adj.get("usage_adjustment"))
 			amt_adj = round(u_adj * curr_price, 2)
@@ -527,10 +528,16 @@ def calculate_settlement_matrix(data):
 			amt_adj = flt(adj.get("amount_adjustment"))
 			eq_u = round(amt_adj / curr_price, 2) if curr_price > 0 else 0.0
 
+		# 减免一律按负向抵扣处理：录入正数，系统自动扣减
+		if (adj.get("adjustment_scope") or "") == "减免":
+			u_adj = -abs(u_adj)
+			amt_adj = -abs(amt_adj)
+			eq_u = -abs(eq_u)
+
 		amt_excl = round(amt_adj / (1.0 + (tax_r / 100.0)), 2) if tax_r > 0 else amt_adj
 		tax_amt = round(amt_adj - amt_excl, 2)
 
-		adj["usage_adjustment"] = flt(adj.get("usage_adjustment"))
+		adj["usage_adjustment"] = u_adj if adj_type == "按用量" else flt(adj.get("usage_adjustment"))
 		adj["amount_adjustment"] = amt_adj
 		adj["equivalent_usage"] = eq_u
 		adj["unit_price_snapshot"] = curr_price
@@ -748,6 +755,8 @@ def calculate_settlement_matrix(data):
 			"water_tax_amount": 0.0,
 			"water_amount_tax_excl": 0.0,
 			"adjustment_amount": 0.0,
+			"waiver_amount": 0.0,
+			"waiver_usage": 0.0,
 			"total_amount": 0.0,
 			"total_tax_amount": 0.0,
 			"total_amount_tax_excl": 0.0
@@ -821,6 +830,21 @@ def calculate_settlement_matrix(data):
 					comp_summary_map[comp]["water_amount"] += amt
 					comp_summary_map[comp]["water_tax_amount"] += tax_amt
 					comp_summary_map[comp]["water_amount_tax_excl"] += amt_excl
+		elif scope == "减免":
+			comp = a.get("company")
+			if comp in comp_summary_map:
+				comp_summary_map[comp]["waiver_amount"] += amt
+				comp_summary_map[comp]["waiver_usage"] += eq_u
+				if u_type == "电费":
+					comp_summary_map[comp]["electricity_usage"] += eq_u
+					comp_summary_map[comp]["electricity_amount"] += amt
+					comp_summary_map[comp]["electricity_tax_amount"] += tax_amt
+					comp_summary_map[comp]["electricity_amount_tax_excl"] += amt_excl
+				elif u_type == "水费":
+					comp_summary_map[comp]["water_usage"] += eq_u
+					comp_summary_map[comp]["water_amount"] += amt
+					comp_summary_map[comp]["water_tax_amount"] += tax_amt
+					comp_summary_map[comp]["water_amount_tax_excl"] += amt_excl
 		elif scope == "公司间转移":
 			from_c = a.get("from_company")
 			to_c = a.get("to_company")
@@ -874,6 +898,8 @@ def calculate_settlement_matrix(data):
 		s["water_amount_tax_excl"] = round(s["water_amount_tax_excl"], 2)
 
 		s["adjustment_amount"] = round(s["adjustment_amount"], 2)
+		s["waiver_amount"] = round(s["waiver_amount"], 2)
+		s["waiver_usage"] = round(s["waiver_usage"], 2)
 
 		tot = round(s["rent_amount"] + s["property_fee_amount"] + s["electricity_amount"] + s["water_amount"], 2)
 		tot_tax = round(s["rent_tax_amount"] + s["property_fee_tax_amount"] + s["electricity_tax_amount"] + s["water_tax_amount"], 2)
@@ -1378,7 +1404,7 @@ def render_water_elec_sheet(ws, sheet_name, company_name, settlement_month, prop
 		# 调整行 (电费调整 / 水费调整)
 		for a in sec_adjs:
 			ws.row_dimensions[curr_row].height = 27.0
-			adj_label = "电费调整" if "电" in util_type_list else "水费调整"
+			adj_label = a.get("title") or (("电费" if "电" in util_type_list else "水费") + "调整")
 			adj_u = float(a.get("usage") or 0.0)
 			adj_amt = float(a.get("amount") or 0.0)
 
@@ -1853,9 +1879,10 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 		})
 		comp_adjs = []
 		for a in (data.get("adjustments") or []):
-			if a.get("adjustment_scope") == "单公司" and a.get("company") == comp:
+			if a.get("adjustment_scope") in ("单公司", "减免") and a.get("company") == comp:
+				_is_waiver = a.get("adjustment_scope") == "减免"
 				comp_adjs.append({
-					"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
@@ -1883,9 +1910,10 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 	def build_total_adjs():
 		total_adjs = []
 		for a in (data.get("adjustments") or []):
-			if a.get("adjustment_scope") == "单公司":
+			if a.get("adjustment_scope") in ("单公司", "减免"):
+				_is_waiver = a.get("adjustment_scope") == "减免"
 				total_adjs.append({
-					"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
@@ -1995,9 +2023,10 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 		for a in (data.get("adjustments") or []):
 			if a.get("utility_type") not in ["电费", "电", "水费", "水"]:
 				continue
-			if a.get("adjustment_scope") == "单公司" and a.get("company") == comp:
+			if a.get("adjustment_scope") in ("单公司", "减免") and a.get("company") == comp:
+				_is_waiver = a.get("adjustment_scope") == "减免"
 				comp_adjs.append({
-					"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
@@ -2027,9 +2056,10 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 		for a in (data.get("adjustments") or []):
 			if a.get("utility_type") not in ["电费", "电", "水费", "水"]:
 				continue
-			if a.get("adjustment_scope") == "单公司":
+			if a.get("adjustment_scope") in ("单公司", "减免"):
+				_is_waiver = a.get("adjustment_scope") == "减免"
 				total_adjs.append({
-					"title": "电费调整" if a.get("utility_type") in ["电费", "电"] else "水费调整",
+					"title": ("电费" if a.get("utility_type") in ["电费", "电"] else "水费") + ("减免" if _is_waiver else "调整"),
 					"utility_type": a.get("utility_type"),
 					"usage": flt(a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),

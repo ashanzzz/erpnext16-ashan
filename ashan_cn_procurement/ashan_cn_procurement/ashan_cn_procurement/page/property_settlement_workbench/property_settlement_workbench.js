@@ -527,10 +527,11 @@ class PropertySettlementWorkbench {
 
                 const targetList = isElecAdj ? compElecAdjs : compWaterAdjs;
 
-                if (a.adjustment_scope === '单公司' && a.company === s.company) {
+                if ((a.adjustment_scope === '单公司' || a.adjustment_scope === '减免') && a.company === s.company) {
+                    const _isWaiver = a.adjustment_scope === '减免';
                     targetList.push({
-                        title: isElecAdj ? '电费调整' : '水费调整',
-                        desc: a.reason || '单公司调整',
+                        title: (isElecAdj ? '电费' : '水费') + (_isWaiver ? '减免' : '调整'),
+                        desc: a.reason || (_isWaiver ? '减免抵扣' : '单公司调整'),
                         usage: flt(a.usage_adjustment),
                         amount: flt(a.amount_adjustment),
                         tax: flt(a.tax_amount || 0)
@@ -1065,7 +1066,7 @@ class PropertySettlementWorkbench {
                     adjustment_type: currentAdjType,
                     utility_type: currentUtilType,
                     adjustment_scope: currentScope,
-                    company: currentScope === '单公司' ? currentSingleComp : '',
+                    company: currentScope === '公司间转移' ? '' : currentSingleComp,
                     from_company: currentScope === '公司间转移' ? currentFromComp : '',
                     to_company: currentScope === '公司间转移' ? currentToComp : '',
                     usage_adjustment: currentAdjType === '按用量' ? parseFloat(vals.usage_adjustment || 0) : 0,
@@ -1119,6 +1120,7 @@ class PropertySettlementWorkbench {
                 <div class="prop-modal-tab-group" id="grp-adj-scope">
                     <div class="prop-tab-item active" data-val="公司间转移">🔄 公司间转移 (调配分摊)</div>
                     <div class="prop-tab-item" data-val="单公司">🏢 单公司独立调整</div>
+                    <div class="prop-tab-item" data-val="减免">🎁 减免 (房东免除用量/金额)</div>
                 </div>
 
                 <!-- 公司间转移模式下的转出与转入公司 -->
@@ -1717,7 +1719,7 @@ function calculate_local_matrix(data) {
         const excl = parseFloat(a.amount_tax_excl) || 0;
         const u_type = a.utility_type;
 
-        if (a.adjustment_scope === '单公司' && compMap[a.company]) {
+        if ((a.adjustment_scope === '单公司' || a.adjustment_scope === '减免') && compMap[a.company]) {
             compMap[a.company].adjustment_amount += amt;
             if (u_type === '电费' || u_type === '电') {
                 compMap[a.company].electricity_usage += eq_u;
