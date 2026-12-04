@@ -28,7 +28,7 @@
       "label": "调整范围",
       "fieldname": "adjustment_scope",
       "fieldtype": "Select",
-      "options": "单公司\n公司间转移",
+      "options": "单公司\n公司间转移\n减免",
       "default": "公司间转移",
       "reqd": 1,
       "in_list_view": 1

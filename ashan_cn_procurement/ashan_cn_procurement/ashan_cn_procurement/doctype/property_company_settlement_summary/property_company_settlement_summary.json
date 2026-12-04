@@ -64,6 +64,13 @@
       "in_list_view": 1
     },
     {
+      "label": "减免金额",
+      "fieldname": "waiver_amount",
+      "fieldtype": "Currency",
+      "default": "0.0",
+      "in_list_view": 1
+    },
+    {
       "label": "本月应付总额",
       "fieldname": "total_amount",
       "fieldtype": "Currency",
