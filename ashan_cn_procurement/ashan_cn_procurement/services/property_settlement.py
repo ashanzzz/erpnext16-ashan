@@ -551,6 +551,8 @@ def calculate_settlement_matrix(data):
 			"deposit_amount",
 			"property_certificate_no",
 			"location_address",
+			"start_date",
+			"end_date",
 			"rent_pricing_mode",
 			"is_tax_inclusive",
 			"rent_tax_rate",
@@ -571,14 +573,26 @@ def calculate_settlement_matrix(data):
 		],
 		order_by="company ASC, property_name ASC"
 	)
-	lease_map = {l.name: l for l in all_enabled_leases}
+	# 只在合同期内的租赁计入当期；跨月首尾按实际重叠天数折算
+	_last_day = calendar.monthrange(s_year, s_month)[1]
+	month_start = getdate(f"{s_year}-{s_month:02d}-01")
+	month_end = getdate(f"{s_year}-{s_month:02d}-{_last_day}")
+	active_leases = []
+	for _l in all_enabled_leases:
+		_l_start = getdate(_l.get("start_date")) if _l.get("start_date") else month_start
+		_l_end = getdate(_l.get("end_date")) if _l.get("end_date") else month_end
+		if _l_start > month_end or _l_end < month_start:
+			continue
+		_l["overlap_days"] = (min(_l_end, month_end) - max(_l_start, month_start)).days + 1
+		active_leases.append(_l)
+	lease_map = {l.name: l for l in active_leases}
 	existing_lease_charges = data.get("lease_charges") or []
 	existing_map = {l.get("property_lease"): l for l in existing_lease_charges if l.get("property_lease")}
 
 	lease_charges = []
 	for l_name, lease_doc in lease_map.items():
 		l_chg = existing_map.get(l_name, {})
-		l_days = cint(l_chg.get("billing_days") or days_in_month)
+		l_days = cint(l_chg.get("billing_days") or lease_doc.get("overlap_days") or days_in_month)
 		area = flt(lease_doc.area)
 		deposit = flt(lease_doc.deposit_amount)
 		rent_mode = lease_doc.rent_pricing_mode or "按年总金额 (元/年)"
@@ -1144,7 +1158,7 @@ def finalize_monthly_settlement(data):
 		"success": True,
 		"name": doc.name,
 		"data": calculate_settlement_matrix(doc.as_dict()),
-		"message": f"{doc.settlement_month[:7]} 物业月结已成功核定并锁定。"
+		"message": f"{str(doc.settlement_month)[:7]} 物业月结已成功核定并锁定。"
 	}
 
 
@@ -1937,7 +1951,7 @@ def export_settlement_excel(settlement_month, company=None, property_management_
 	wb.save(bio)
 	bio.seek(0)
 
-	month_str = settlement_month[:7]
+	month_str = str(settlement_month)[:7]
 	if mode == "company" and company:
 		fname = f"{company}_{month_str}_物业明细（单价含税）.xlsx"
 	elif mode == "total":
@@ -2048,7 +2062,7 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 	wb.save(bio)
 	bio.seek(0)
 
-	month_str = settlement_month[:7]
+	month_str = str(settlement_month)[:7]
 	if mode == "company" and company:
 		fname = f"{company}_{month_str}_水电费明细（单价含税）.xlsx"
 	elif mode == "total":
@@ -2108,7 +2122,7 @@ def export_lease_settlement_excel(settlement_month, company=None, property_manag
 	wb.save(bio)
 	bio.seek(0)
 
-	month_str = settlement_month[:7]
+	month_str = str(settlement_month)[:7]
 	if mode == "company" and company:
 		fname = f"{company}_{month_str}_房租物业费明细（单价含税）.xlsx"
 	elif mode == "total":
