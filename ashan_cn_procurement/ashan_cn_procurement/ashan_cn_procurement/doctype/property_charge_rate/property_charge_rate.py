@@ -52,9 +52,9 @@ class PropertyChargeRate(Document):
 				self.rent_monthly_rate = round(self.rent_annual_rate / 12.0, 6)
 				self.rent_daily_rate = round(y_amt / area / 365.0, 6)
 
-		# 2. 物业费互算 (若单独计收物业费)
-		prop_mode = self.property_fee_mode or "房租含物业"
-		if prop_mode == "单独计收物业费" and area > 0:
+		# 2. 物业费互算 (若单独计物业费)
+		prop_mode = self.property_fee_mode or "免物业费"
+		if prop_mode == "单独计物业费" and area > 0:
 			p_pricing = self.property_fee_pricing_mode or "按月单价 (元/㎡·月)"
 			if p_pricing == "按日单价 (元/㎡·天)":
 				p_d_rate = flt(self.property_fee_daily_rate)

@@ -471,7 +471,7 @@ def migrate_property_lease_and_rates():
 					doc.rent_tax_rate = r.get("rent_tax_rate") or 5.0
 					doc.is_tax_inclusive = 1
 
-					doc.property_fee_mode = r.get("property_fee_mode") or "房租含物业"
+					doc.property_fee_mode = r.get("property_fee_mode") or "免物业费"
 					doc.property_fee_pricing_mode = r.get("property_fee_pricing_mode") or "按月单价 (元/㎡·月)"
 					doc.property_fee_monthly_rate = r.get("property_fee_monthly_rate") or 0.0
 					doc.property_fee_annual_amount = r.get("property_fee_annual_amount") or 0.0
@@ -512,7 +512,7 @@ def migrate_property_lease_and_rates():
 				doc.is_tax_inclusive = 1
 				doc.rent_tax_rate = 5.0
 				doc.rent_annual_amount = 238800.0
-				doc.property_fee_mode = "房租含物业"
+				doc.property_fee_mode = "免物业费"
 				doc.remark = "发票号码: 26122000001028974306，不动产经营租赁服务专票"
 				doc.insert(ignore_permissions=True)
 		except Exception as e:
