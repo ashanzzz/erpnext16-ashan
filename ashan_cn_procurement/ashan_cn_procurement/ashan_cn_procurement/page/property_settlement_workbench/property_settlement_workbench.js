@@ -529,8 +529,9 @@ class PropertySettlementWorkbench {
 
                 if ((a.adjustment_scope === '单公司' || a.adjustment_scope === '减免') && a.company === s.company) {
                     const _isWaiver = a.adjustment_scope === '减免';
+                    const _prefix = a.meter_no ? `${frappe.utils.escape_html(a.meter_no)}号表` : (isElecAdj ? '电费' : '水费');
                     targetList.push({
-                        title: (isElecAdj ? '电费' : '水费') + (_isWaiver ? '减免' : '调整'),
+                        title: _prefix + (_isWaiver ? '减免' : '调整'),
                         desc: a.reason || (_isWaiver ? '减免抵扣' : '单公司调整'),
                         usage: flt(a.usage_adjustment),
                         amount: flt(a.amount_adjustment),
@@ -867,7 +868,7 @@ class PropertySettlementWorkbench {
                 <tr>
                     <td><span class="prop-tag tag-type">${adj.adjustment_type}</span></td>
                     <td><b>${adj.utility_type}</b></td>
-                    <td>${adj.adjustment_scope}</td>
+                    <td>${adj.adjustment_scope}${adj.meter_no ? ` · ${frappe.utils.escape_html(adj.meter_no)}号表` : ''}</td>
                     <td><span class="company-out">${fromDisplay}</span></td>
                     <td><span class="company-in">${toDisplay}</span></td>
                     <td style="text-align: right;"><b>${valDisplay}</b></td>
@@ -1015,7 +1016,15 @@ class PropertySettlementWorkbench {
 
     open_add_adjustment_dialog() {
         const self = this;
-        const companies = (self.data?.company_summaries || []).map(s => s.company);
+        const opt = self.data?.adjustment_options || {};
+        const allMeters = opt.meters || [];
+        const companies = (opt.companies && opt.companies.length)
+            ? opt.companies
+            : (self.data?.company_summaries || []).map(s => s.company);
+        const unitOf = (u) => (opt.units && opt.units[u]) || (u === '水' ? '吨(m³)' : '度(kWh)');
+        const metersFor = (company, utilType) => allMeters.filter(m =>
+            m.company === company && m.utility_type === (utilType === '水费' ? '水' : '电')
+        );
         const fromDefault = companies[0] || '';
         const toDefault = companies[1] || companies[0] || '';
 
@@ -1025,6 +1034,7 @@ class PropertySettlementWorkbench {
         let currentFromComp = fromDefault;
         let currentToComp = toDefault;
         let currentSingleComp = companies[0] || '';
+        let currentMeter = '';
 
         const dlg = new frappe.ui.Dialog({
             title: '添加水电费用调整 (分段选项卡 · 1次点击即生效)',
@@ -1069,6 +1079,7 @@ class PropertySettlementWorkbench {
                     company: currentScope === '公司间转移' ? '' : currentSingleComp,
                     from_company: currentScope === '公司间转移' ? currentFromComp : '',
                     to_company: currentScope === '公司间转移' ? currentToComp : '',
+                    utility_meter: currentScope === '公司间转移' ? '' : currentMeter,
                     usage_adjustment: currentAdjType === '按用量' ? parseFloat(vals.usage_adjustment || 0) : 0,
                     amount_adjustment: currentAdjType === '按金额' ? parseFloat(vals.amount_adjustment || 0) : 0,
                     reason: vals.reason || '调配分摊'
@@ -1142,6 +1153,8 @@ class PropertySettlementWorkbench {
                     <div class="prop-modal-chip-group" id="grp-single-comp">
                         ${singleChipsHtml}
                     </div>
+                    <div class="prop-modal-section-label">📟 调整表具（可选，归属随表具绑定）</div>
+                    <div class="prop-modal-chip-group" id="grp-meter"></div>
                 </div>
             </div>
         `;
@@ -1150,6 +1163,23 @@ class PropertySettlementWorkbench {
 
         // 绑定选项卡 1 次点击事件
         const $w = dlg.fields_dict.tabs_html.$wrapper;
+
+        // 0. 表具芯片（按当前公司与费用类型动态生成，空 = 不分表）
+        function renderMeterChips() {
+            const list = metersFor(currentSingleComp, currentUtilType);
+            if (currentMeter && !list.some(m => m.name === currentMeter)) currentMeter = '';
+            const html = `<div class="prop-chip-item ${currentMeter ? '' : 'active'}" data-meter="">不分表</div>` +
+                list.map(m => `<div class="prop-chip-item ${currentMeter === m.name ? 'active' : ''}" data-meter="${frappe.utils.escape_html(m.name)}">${frappe.utils.escape_html(m.meter_no)}号表</div>`).join('');
+            $w.find('#grp-meter').html(html);
+        }
+
+        $w.on('click', '#grp-meter .prop-chip-item', function() {
+            $w.find('#grp-meter .prop-chip-item').removeClass('active');
+            $(this).addClass('active');
+            currentMeter = $(this).attr('data-meter') || '';
+        });
+
+        renderMeterChips();
 
         // 1. 调整方式切换
         $w.find('#grp-adj-type .prop-tab-item').on('click', function() {
@@ -1175,6 +1205,8 @@ class PropertySettlementWorkbench {
             const label = currentUtilType === '水费' ? '调整用水量 (m³)' : '调整用电量 (度/kWh)';
             dlg.set_df_property('usage_adjustment', 'label', label);
             if (dlg.fields_dict['usage_adjustment']) dlg.fields_dict['usage_adjustment'].refresh();
+            $w.find('#grp-adj-type .prop-tab-item[data-val="按用量"]').text(`按用量 (${unitOf(currentUtilType === '水费' ? '水' : '电')})`);
+            renderMeterChips();
         });
 
         // 3. 调整范围切换
@@ -1186,9 +1218,11 @@ class PropertySettlementWorkbench {
             if (currentScope === '公司间转移') {
                 $w.find('#box-transfer-comps').show();
                 $w.find('#box-single-comp').hide();
+                currentMeter = '';
             } else {
                 $w.find('#box-transfer-comps').hide();
                 $w.find('#box-single-comp').show();
+                renderMeterChips();
             }
         });
 
@@ -1209,6 +1243,7 @@ class PropertySettlementWorkbench {
             $w.find('#grp-single-comp .prop-chip-item').removeClass('active');
             $(this).addClass('active');
             currentSingleComp = $(this).attr('data-comp');
+            renderMeterChips();
         });
 
         dlg.show();
