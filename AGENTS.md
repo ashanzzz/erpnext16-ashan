@@ -568,3 +568,11 @@ python scripts/ai_architecture_query.py <本次需求关键词>
    - **图标来源（Zero Raw Text / Zero Emoji）**：严禁在页面中直接手写裸文本 `?`、Emoji `❓` 或引入外链图标字体；统一由 `AshanUI.HELP_ICON_SVG` 提供轻量化内联矢量 SVG 问号图标（`viewBox="0 0 16 16"`、`stroke="currentColor"`、`aria-hidden="true"`），确保在 Windows / macOS 各字体与缩放倍率下像素级锐利且满足第 3 代 Intel 核显零虚耗渲染底线；
    - **标准生成工厂**：统一调用 `AshanUI.buildHelpBadge(tooltipText, label, opts)` 生成规范化的 `<span class="ashan-help-badge" tabindex="0" role="button" data-tooltip="..." data-tooltip-label="..." data-tooltip-force="1">...</span>`；选项胶囊条统一调用 `AshanUI.buildOptionPill(opts)`，字段标签旁内联勾选动作统一采用 `.ashan-label-action-row` + `.ashan-inline-check-action`；
    - **悬浮/点击与 `<label>` 防误触托管**：由 `AshanUI.bindHoverTooltip($container)` 统一托管 `.ashan-help-badge` 的悬浮预览（`mouseenter` / `focusin`）、点击/键盘（`Enter` / `Space`）即时预览，以及 `e.preventDefault(); e.stopPropagation();` 防误触拦截（避免点击 `<label>` 内的 `?` 徽标时误切换复选框状态），业务页面严禁再重复手写 `.ashan-help-badge` 点击拦截器。
+
+### 17. ashan_cn_procurement 语义化版本化管理与三端对齐铁律
+1. **唯一版本号真值来源（Single Source of Version Truth）**：
+   - `ashan_cn_procurement/ashan_cn_procurement/__init__.py` 中的 `__version__` 为全模块唯一版本号真值来源（对齐 GitHub Release `v2.0.x` 序列）；
+   - `ashan_cn_procurement/pyproject.toml` 使用 `dynamic = ["version"]` 从 `__init__.py` 动态读取，日常升版只需修改 `__init__.py` 与 `CHANGELOG.md`，严禁再把旧版 `0.12.1` 写死或退化回静态版本号。
+2. **发布与同步版本闭环**：
+   - 每次重大功能/修复发布合入 `main` 时，必须同步递增 `__version__`、更新 `CHANGELOG.md` 对应版本条目，并在合入后创建 `v<version>` Git Tag；
+   - 日常核验与上线前后，必须运行 `python scripts/verify_version_sync.py`（需要比对远端时加 `--check-remote`），确认本地工作区、GitHub `ashanzzz/erpnext16-ashan` 与 Unraid 在线容器 `erpnext16` 的 App 版本与提交修订号清晰可追溯。

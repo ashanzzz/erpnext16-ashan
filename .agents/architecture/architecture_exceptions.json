@@ -313,6 +313,25 @@
       "capabilities": [
         "cross-domain"
       ]
+    },
+    {
+      "id": "ARCH-2026-1204",
+      "enabled": true,
+      "expires": "2027-12-31",
+      "reason": "Switch ashan_cn_procurement/pyproject.toml to dynamic version sourced from ashan_cn_procurement/__init__.py (__version__ = 2.0.1) and add version synchronization verification script.",
+      "allowed_domains": [
+        "platform",
+        "architecture",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/pyproject.toml",
+        "ashan_cn_procurement/ashan_cn_procurement/__init__.py",
+        "scripts/verify_version_sync.py"
+      ],
+      "capabilities": [
+        "dependency"
+      ]
     }
   ]
 }
