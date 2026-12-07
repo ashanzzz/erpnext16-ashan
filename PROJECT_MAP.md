@@ -23,7 +23,8 @@
 - **Git Remote**: `https://github.com/ashanzzz/erpnext16-ashan.git`
 - **默认分支**: `main`
 - **旧仓库**: `ashanzzz/erpnext-private-customizations`（已归档，只读保留历史，禁止继续推送）
-- **当前工作区**: `d:\SynologyDrive团队\antigravity\erpnext16`（即该仓库本地工作区）
+- **当前工作区**: `d:\nextcloud\共享文件\antigravity\erpnext16`（Nextcloud 同步工作区，需始终保留在本地并开启 `ignoreHiddenFiles=false`；`.env` 保留本地由 `.gitignore` 保护不入库）
+- **版本真值与核验脚本**: `ashan_cn_procurement/ashan_cn_procurement/__init__.py`（`__version__`，与 `v2.0.x` Tag 对齐）及 `scripts/verify_version_sync.py`
 
 ### Docker 构建镜像仓库 (Docker Build Remote Repository)
 - **仓库名称**: `ashanzzz/docker`

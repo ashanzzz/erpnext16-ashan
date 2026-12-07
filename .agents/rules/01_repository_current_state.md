@@ -72,3 +72,8 @@
 油卡后端已调用统一 oil/company authorization，这是正确方向。但历史上还有 `is_oil_card_manager()`、`is_system_admin()`、部分 `ignore_permissions=True` 和 raw SQL。
 
 这些只能作为待治理旧代码。新功能不得直接复制。
+
+## 版本化管理契约（ashan_cn_procurement）
+- 唯一版本定义：`ashan_cn_procurement/ashan_cn_procurement/__init__.py` 中的 `__version__`（对齐 `v2.0.x` 发布序列）。
+- `ashan_cn_procurement/pyproject.toml` 采用 `dynamic = ["version"]` 自动读取 `__version__`，后续发版只需递增 `__init__.py` 与 `CHANGELOG.md`，无需触碰受保护根文件 `pyproject.toml`。
+- 版本核验脚本：`scripts/verify_version_sync.py`（本地校验版本格式、`pyproject.toml` 动态配置、`CHANGELOG.md` 条目；传入 `--check-remote` 可比对本地、GitHub `main`/Tag 与 Unraid 在线容器版本及 commit SHA）。

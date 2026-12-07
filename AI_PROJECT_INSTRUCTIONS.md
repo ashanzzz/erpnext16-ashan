@@ -46,6 +46,14 @@
 - **测试颗粒度**：开发微调阶段强制使用**靶向单点测试**，针对受影响页面做精准 Playwright 校验（<5s），严禁在局部微调时反复空跑全量大套件；
 - **全量迁移收口**：仅在新增/修改 DocType 结构字段（.json）或数据库 patches 时，才执行 `python scripts/sync_and_migrate.py`。
 
+## 版本化管理（ashan_cn_procurement）
+- 唯一版本号真值来源为 `ashan_cn_procurement/ashan_cn_procurement/__init__.py` 的 `__version__`（`pyproject.toml` 通过 `dynamic = ["version"]` 自动读取，日常升版禁止直接修改受保护的 `pyproject.toml`）。
+- 版本号采用语义化版本 `2.0.x` / `2.x.y`，与 GitHub Release Tag（`v2.0.x`）及 `CHANGELOG.md` 保持一致。
+- 发布新版本或完成重要业务交付准备合入 `main` 时，必须：
+  1. 递增 `ashan_cn_procurement/ashan_cn_procurement/__init__.py` 的 `__version__`；
+  2. 在 `CHANGELOG.md` 记录变更摘要；
+  3. 合入 `main` 后打对应 Git Tag（`v<version>`），并在部署 Unraid 时运行 `python scripts/verify_version_sync.py --check-remote` 核验本地、GitHub 与 Unraid 线上容器版本一致。
+
 ## 完成前
 运行：
 ```bash
