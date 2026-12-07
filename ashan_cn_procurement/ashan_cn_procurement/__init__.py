@@ -1,1 +1,3 @@
-__version__ = "0.12.1"
+"""ERPNext 16 Ashan CN Procurement App."""
+
+__version__ = "2.0.1"

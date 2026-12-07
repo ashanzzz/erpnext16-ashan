@@ -2,6 +2,20 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.1] - 2026-12-07
+
+### Changed
+- 将 `ashan_cn_procurement` 版本号真值统一收口至 `ashan_cn_procurement/__init__.py`（`2.0.1`），`pyproject.toml` 改为 `dynamic = ["version"]` 自动读取，消除发版时反复触碰受保护根文件的治理冲突。
+- 在 `AGENTS.md`、`AI_PROJECT_INSTRUCTIONS.md`、`PROJECT_MAP.md` 与 `.agents/rules/01_repository_current_state.md` 固化版本化管理规范。
+
+### Added
+- 新增版本一致性核验脚本 `scripts/verify_version_sync.py`，支持本地元数据校验以及 `--check-remote` 三端（本地 / GitHub / Unraid 在线容器）版本与修订号对比。
+
+## [2.0.0] - 2026-11-24
+
+### Added
+- 交付 Enterprise Core 采购协同履约工作台、祺富前置子报表状态机、标准计薪模式体系，以及物业水电租赁跨公司结算与减免调整口径（PR #49-#57）。
+
 ## [v2026.10.14-jizhong-excel-export-reproduction] - 2026-10-14
 
 ### Changed
