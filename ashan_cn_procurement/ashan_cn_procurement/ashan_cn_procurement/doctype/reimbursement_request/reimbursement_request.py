@@ -15,6 +15,7 @@ from ashan_cn_procurement.reimbursement.service import (
 
 
 from ashan_cn_procurement.services.authorization_service import can_manage_bill_folding
+from ashan_cn_procurement.services.line_remark_guard import enforce_reimbursement_source_pi_remarks
 
 
 class ReimbursementRequest(Document):
@@ -25,6 +26,7 @@ class ReimbursementRequest(Document):
             if not self.get("invoice_items"):
                 frappe.throw(frappe._("提交报销单时必须包含至少一条有效的报销明细！"))
             self._validate_bill_folding()
+        enforce_reimbursement_source_pi_remarks(self)
         validate_reimbursement_request_quotas(self)
         if not self.is_new():
             release_removed_reservations(self)

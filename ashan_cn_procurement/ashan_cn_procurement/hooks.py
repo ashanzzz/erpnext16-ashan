@@ -169,6 +169,7 @@ doc_events = {
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
     },
     "Stock Entry": {
+        "validate": "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
     },
     "Journal Entry": {

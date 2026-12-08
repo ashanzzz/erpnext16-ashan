@@ -59,6 +59,57 @@ def _meta_has(doctype: str, fieldname: str) -> bool:
         return False
 
 
+def _append_wire_stock_entry_items(se: Any, stock_items: list[Any], fallback_wh: str | None) -> None:
+    """Append Material Issue Stock Entry rows while preserving MR provenance and line remarks."""
+    has_se_remark = _meta_has("Stock Entry Detail", "custom_line_remark")
+    for sit in stock_items:
+        is_dict = isinstance(sit, dict)
+        if is_dict and not sit.get("is_stock_item", True):
+            continue
+        item_code = sit.get("item_code") if is_dict else sit.item_code
+        item_name = (sit.get("item_name") if is_dict else sit.item_name) or item_code
+        qty = sit.get("qty") if is_dict else sit.qty
+        uom = (sit.get("uom") or sit.get("stock_uom")) if is_dict else (sit.uom or sit.stock_uom)
+        stock_uom = (sit.get("stock_uom") or uom) if is_dict else (sit.stock_uom or uom)
+        wh = (sit.get("warehouse") if is_dict else sit.warehouse) or fallback_wh
+        spec_desc = (
+            (sit.get("spec") or sit.get("description") or sit.get("remarks") or item_name)
+            if is_dict
+            else (sit.description or item_name)
+        )
+        line_remark = (
+            (sit.get("custom_line_remark") or sit.get("remarks") or spec_desc)
+            if is_dict
+            else (getattr(sit, "custom_line_remark", None) or spec_desc)
+        )
+        mr_name = (sit.get("material_request") if is_dict else getattr(sit, "material_request", None)) or None
+        mri_name = (sit.get("material_request_item") if is_dict else getattr(sit, "material_request_item", None)) or None
+        po_detail = (
+            (sit.get("po_detail") or sit.get("purchase_order_item"))
+            if is_dict
+            else (getattr(sit, "po_detail", None) or getattr(sit, "purchase_order_item", None))
+        ) or None
+
+        se_row = {
+            "item_code": item_code,
+            "item_name": item_name,
+            "qty": qty,
+            "uom": uom,
+            "stock_uom": stock_uom,
+            "s_warehouse": wh,
+            "description": spec_desc,
+        }
+        if mr_name:
+            se_row["material_request"] = mr_name
+        if mri_name:
+            se_row["material_request_item"] = mri_name
+        if po_detail:
+            se_row["po_detail"] = po_detail
+        if has_se_remark and line_remark:
+            se_row["custom_line_remark"] = line_remark
+        se.append("items", se_row)
+
+
 # =========================================================================
 # 0. Lifecycle Computation Engine
 # =========================================================================
@@ -917,18 +968,7 @@ def create_self_service_wire_transfer_bundle(
         if _meta_has("Stock Entry", "custom_biz_mode"):
             se.custom_biz_mode = "自办电汇"
 
-        for it in validated_items:
-            if not it["is_stock_item"]:
-                continue
-            se.append("items", {
-                "item_code": it["item_code"],
-                "item_name": it["item_name"],
-                "qty": it["qty"],
-                "uom": it["uom"],
-                "stock_uom": it["stock_uom"],
-                "s_warehouse": it["warehouse"],
-                "description": it["remarks"] or it["spec"] or it["item_name"],
-            })
+        _append_wire_stock_entry_items(se, validated_items, warehouse)
 
         if se.items:
             se.flags.ignore_permissions = True
@@ -1052,6 +1092,7 @@ def receive_wire_transfer_stock(
             pr.custom_biz_mode = "自办电汇"
 
         for sit in stock_items:
+            line_remark = (getattr(sit, "custom_line_remark", None) or getattr(sit, "description", None) or sit.item_name or "").strip()
             pr_row = {
                 "item_code": sit.item_code,
                 "item_name": sit.item_name,
@@ -1063,6 +1104,26 @@ def receive_wire_transfer_stock(
                 "amount": sit.amount,
                 "warehouse": sit.warehouse or target_wh,
             }
+            if getattr(sit, "material_request", None):
+                pr_row["material_request"] = sit.material_request
+            if getattr(sit, "material_request_item", None):
+                pr_row["material_request_item"] = sit.material_request_item
+            if getattr(sit, "purchase_order", None):
+                pr_row["purchase_order"] = sit.purchase_order
+            if getattr(sit, "po_detail", None):
+                pr_row["purchase_order_item"] = sit.po_detail
+            if _meta_has("Purchase Receipt Item", "custom_spec_model") and getattr(sit, "custom_spec_model", None):
+                pr_row["custom_spec_model"] = sit.custom_spec_model
+            if _meta_has("Purchase Receipt Item", "custom_line_remark") and line_remark:
+                pr_row["custom_line_remark"] = line_remark
+            if _meta_has("Purchase Receipt Item", "custom_tax_rate"):
+                pr_row["custom_tax_rate"] = flt(getattr(sit, "custom_tax_rate", 0))
+            if _meta_has("Purchase Receipt Item", "custom_tax_amount"):
+                pr_row["custom_tax_amount"] = flt(getattr(sit, "custom_tax_amount", 0))
+            if _meta_has("Purchase Receipt Item", "custom_gross_amount") and hasattr(sit, "custom_gross_amount"):
+                pr_row["custom_gross_amount"] = flt(getattr(sit, "custom_gross_amount", 0))
+            if _meta_has("Purchase Receipt Item", "custom_total_amount") and hasattr(sit, "custom_total_amount"):
+                pr_row["custom_total_amount"] = flt(getattr(sit, "custom_total_amount", 0))
             pr.append("items", pr_row)
 
         pr.flags.ignore_permissions = True
@@ -1088,16 +1149,7 @@ def receive_wire_transfer_stock(
             if _meta_has("Stock Entry", "custom_biz_mode"):
                 se.custom_biz_mode = "自办电汇"
 
-            for sit in stock_items:
-                se.append("items", {
-                    "item_code": sit.item_code,
-                    "item_name": sit.item_name,
-                    "qty": sit.qty,
-                    "uom": sit.uom or sit.stock_uom,
-                    "stock_uom": sit.stock_uom or sit.uom,
-                    "s_warehouse": sit.warehouse or target_wh,
-                    "description": sit.description or sit.item_name,
-                })
+            _append_wire_stock_entry_items(se, stock_items, target_wh)
 
             if se.items:
                 se.flags.ignore_permissions = True
@@ -1252,16 +1304,7 @@ def issue_all_wire_transfer_stock(pi_names: list | str) -> dict:
                 if _meta_has("Stock Entry", "custom_biz_mode"):
                     se.custom_biz_mode = "自办电汇"
 
-                for sit in stock_items:
-                    se.append("items", {
-                        "item_code": sit.item_code,
-                        "item_name": sit.item_name,
-                        "qty": sit.qty,
-                        "uom": sit.uom or sit.stock_uom,
-                        "stock_uom": sit.stock_uom or sit.uom,
-                        "s_warehouse": sit.warehouse or se.from_warehouse,
-                        "description": sit.description or sit.item_name,
-                    })
+                _append_wire_stock_entry_items(se, stock_items, se.from_warehouse)
 
                 if se.items:
                     se.flags.ignore_permissions = True
@@ -1385,16 +1428,7 @@ def create_wire_transfer_stock_entry(pi_name: str, warehouse: str | None = None)
     if _meta_has("Stock Entry", "custom_biz_mode"):
         se.custom_biz_mode = "自办电汇"
 
-    for sit in stock_items:
-        se.append("items", {
-            "item_code": sit.item_code,
-            "item_name": sit.item_name,
-            "qty": sit.qty,
-            "uom": sit.uom or sit.stock_uom,
-            "stock_uom": sit.stock_uom or sit.uom,
-            "s_warehouse": sit.warehouse or target_wh,
-            "description": sit.description or sit.item_name,
-        })
+    _append_wire_stock_entry_items(se, stock_items, target_wh)
 
     se.flags.ignore_permissions = True
     se.insert()
