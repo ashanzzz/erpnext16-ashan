@@ -13,7 +13,7 @@ Detail View (明细视图) and Doc View (单号视图):
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable
 from typing import Any
 
@@ -84,6 +84,77 @@ SETTLEMENT_METHOD_TO_BIZ_MODE = {
     "现金支付": "现金",
     "电汇支付": "电汇申请",
 }
+
+
+def _build_existing_row_lookup(existing_rows: Iterable[Any]) -> tuple[dict[str, Any], dict[str, deque]]:
+    """Build row-name and per-item-code queue lookups to avoid duplicate item_code collisions."""
+    by_name: dict[str, Any] = {}
+    by_code: dict[str, deque] = defaultdict(deque)
+    for row in existing_rows or []:
+        row_name = getattr(row, "name", None)
+        if row_name:
+            by_name[row_name] = row
+        code = (getattr(row, "item_code", None) or "").strip()
+        if code:
+            by_code[code].append(row)
+    return by_name, by_code
+
+
+def _pop_existing_row(it: dict, by_name: dict[str, Any], by_code: dict[str, deque]) -> Any:
+    """Match an incoming item payload against existing child rows by row name first, then FIFO item_code."""
+    row_name = (it.get("name") or it.get("row_name") or "").strip()
+    if row_name and row_name in by_name:
+        matched = by_name[row_name]
+        code = (getattr(matched, "item_code", None) or "").strip()
+        if code and code in by_code and matched in by_code[code]:
+            by_code[code].remove(matched)
+        return matched
+    item_code = (it.get("item_code") or "").strip()
+    if item_code and by_code.get(item_code):
+        return by_code[item_code].popleft()
+    return None
+
+
+def _resolve_mr_provenance_for_pr_item(old_it: Any) -> tuple[str | None, str | None]:
+    """Resolve (material_request, material_request_item) from an existing PR item or its linked PO item."""
+    if not old_it:
+        return None, None
+    mr = getattr(old_it, "material_request", None) or None
+    mri = getattr(old_it, "material_request_item", None) or None
+    po_item = getattr(old_it, "purchase_order_item", None) or None
+    if (not mr or not mri) and po_item and frappe.db.exists("Purchase Order Item", po_item):
+        po_mr, po_mri = frappe.db.get_value(
+            "Purchase Order Item", po_item, ["material_request", "material_request_item"]
+        ) or (None, None)
+        mr = mr or po_mr or None
+        mri = mri or po_mri or None
+    return mr, mri
+
+
+def _resolve_mr_provenance_for_pi_item(old_it: Any) -> tuple[str | None, str | None]:
+    """Resolve (material_request, material_request_item) from an existing PI item or its PR/PO item."""
+    if not old_it:
+        return None, None
+    mr = getattr(old_it, "material_request", None) or None
+    mri = getattr(old_it, "material_request_item", None) or None
+    pr_detail = getattr(old_it, "pr_detail", None) or None
+    po_detail = getattr(old_it, "po_detail", None) or None
+    if (not mr or not mri) and pr_detail and frappe.db.exists("Purchase Receipt Item", pr_detail):
+        pr_mr, pr_mri, pr_poi = frappe.db.get_value(
+            "Purchase Receipt Item",
+            pr_detail,
+            ["material_request", "material_request_item", "purchase_order_item"],
+        ) or (None, None, None)
+        mr = mr or pr_mr or None
+        mri = mri or pr_mri or None
+        po_detail = po_detail or pr_poi or None
+    if (not mr or not mri) and po_detail and frappe.db.exists("Purchase Order Item", po_detail):
+        po_mr, po_mri = frappe.db.get_value(
+            "Purchase Order Item", po_detail, ["material_request", "material_request_item"]
+        ) or (None, None)
+        mr = mr or po_mr or None
+        mri = mri or po_mri or None
+    return mr, mri
 
 
 def _get_default_company_warehouse(company: str) -> str:
@@ -677,7 +748,7 @@ def quick_create_material_request(
         row_dict = {
             "item_code": item_code,
             "item_name": item_name,
-            "description": item_remarks or item_doc.description or item_name,
+            "description": item_spec or item_doc.description or item_name,
             "item_group": item_doc.item_group,
             "uom": uom,
             "stock_uom": item_doc.stock_uom or uom,
@@ -823,7 +894,7 @@ def update_quick_material_request(
         row_dict = {
             "item_code": item_code,
             "item_name": item_name,
-            "description": item_remarks or item_doc.description or item_name,
+            "description": item_spec or item_doc.description or item_name,
             "item_group": item_doc.item_group,
             "uom": uom,
             "stock_uom": item_doc.stock_uom or uom,
@@ -1767,7 +1838,7 @@ def make_purchase_orders_from_mr_items(
             row_dict = {
                 "item_code": db_row.item_code,
                 "item_name": db_row.item_name,
-                "description": item_remarks or db_row.description or db_row.item_name,
+                "description": item_spec or db_row.description or db_row.item_name,
                 "item_group": db_row.item_group,
                 "uom": db_row.uom or db_row.stock_uom,
                 "stock_uom": db_row.stock_uom,
@@ -1885,7 +1956,7 @@ def update_quick_purchase_order(
     )
 
     if items:
-        old_items_map = {it.item_code: it for it in (po.get("items") or [])}
+        old_by_name, old_by_code = _build_existing_row_lookup(po.get("items") or [])
         po.set("items", [])
         total_amount = 0.0
 
@@ -1920,7 +1991,7 @@ def update_quick_purchase_order(
             total_price = flt(it.get("total_amount") or (amount + tax_amount), 2)
             total_amount += total_price
 
-            old_it = old_items_map.get(item_code)
+            old_it = _pop_existing_row(it, old_by_name, old_by_code)
 
             item_spec = (it.get("spec") or it.get("custom_spec_model") or "").strip()
             item_remarks = (it.get("remarks") or it.get("custom_line_remark") or it.get("description") or "").strip()
@@ -1928,7 +1999,7 @@ def update_quick_purchase_order(
             row_dict = {
                 "item_code": item_code,
                 "item_name": item_name,
-                "description": item_remarks or getattr(item_doc, "description", None) or item_name,
+                "description": item_spec or getattr(old_it, "description", None) or getattr(item_doc, "description", None) or item_name,
                 "qty": qty,
                 "rate": rate,
                 "amount": amount,
@@ -2051,7 +2122,7 @@ def update_quick_purchase_receipt(
         pr.custom_no_invoice_supplier = cint(no_invoice_supplier)
 
     if items:
-        old_items_map = {it.item_code: it for it in (pr.get("items") or [])}
+        old_by_name, old_by_code = _build_existing_row_lookup(pr.get("items") or [])
         pr.set("items", [])
         total_amount = 0.0
 
@@ -2060,7 +2131,7 @@ def update_quick_purchase_receipt(
             if not item_code:
                 continue
 
-            old_it = old_items_map.get(item_code)
+            old_it = _pop_existing_row(it, old_by_name, old_by_code)
             qty = flt(it.get("qty") or 0.0, 2)
             if qty <= 0:
                 continue
@@ -2070,11 +2141,13 @@ def update_quick_purchase_receipt(
             total_amount += amount
             warehouse = (it.get("warehouse") or getattr(old_it, "warehouse", None) or "").strip()
             remarks = (it.get("remarks") or it.get("custom_line_remark") or it.get("description") or "").strip()
+            item_spec = (it.get("spec") or it.get("custom_spec_model") or getattr(old_it, "custom_spec_model", "") or "").strip()
+            mr_name, mri_name = _resolve_mr_provenance_for_pr_item(old_it)
 
             row_dict = {
                 "item_code": item_code,
                 "item_name": it.get("item_name") or getattr(old_it, "item_name", item_code),
-                "description": remarks or getattr(old_it, "description", None) or item_code,
+                "description": item_spec or getattr(old_it, "description", None) or item_code,
                 "qty": qty,
                 "rate": rate,
                 "amount": amount,
@@ -2083,6 +2156,8 @@ def update_quick_purchase_receipt(
                 "warehouse": warehouse,
                 "purchase_order": getattr(old_it, "purchase_order", None),
                 "purchase_order_item": getattr(old_it, "purchase_order_item", None),
+                "material_request": mr_name,
+                "material_request_item": mri_name,
             }
 
             if _meta_has("Purchase Receipt Item", "custom_spec_model"):
@@ -2589,6 +2664,8 @@ def make_purchase_receipts_from_po_items(
             COALESCE(poi.rate, 0) AS rate,
             COALESCE(poi.warehouse, '') AS warehouse,
             COALESCE(poi.is_free_item, 0) AS is_free_item,
+            COALESCE(poi.material_request, '') AS material_request,
+            COALESCE(poi.material_request_item, '') AS material_request_item,
             po.company,
             po.supplier
         FROM `tabPurchase Order Item` poi
@@ -2675,7 +2752,7 @@ def make_purchase_receipts_from_po_items(
             pr_item_dict = {
                 "item_code": db_row.item_code,
                 "item_name": db_row.item_name,
-                "description": db_row.custom_line_remark or db_row.description or db_row.item_name,
+                "description": item_data.get("spec") or db_row.description or db_row.item_name,
                 "item_group": db_row.item_group,
                 "uom": db_row.uom or db_row.stock_uom,
                 "stock_uom": db_row.stock_uom,
@@ -2686,6 +2763,8 @@ def make_purchase_receipts_from_po_items(
                 "warehouse": wh,
                 "purchase_order": db_row.po_name,
                 "purchase_order_item": db_row.name,
+                "material_request": db_row.material_request or None,
+                "material_request_item": db_row.material_request_item or None,
                 "is_free_item": is_free,
             }
             if is_free:
@@ -3147,11 +3226,14 @@ def make_purchase_invoices_from_pr_items(
             COALESCE(pri.warehouse, '') AS warehouse,
             COALESCE(pri.purchase_order, '') AS purchase_order,
             COALESCE(pri.purchase_order_item, '') AS purchase_order_item,
+            COALESCE(NULLIF(pri.material_request, ''), NULLIF(poi.material_request, ''), '') AS material_request,
+            COALESCE(NULLIF(pri.material_request_item, ''), NULLIF(poi.material_request_item, ''), '') AS material_request_item,
             pr.company,
             pr.supplier,
             pr.posting_date AS pr_posting_date
         FROM `tabPurchase Receipt Item` pri
         INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
+        LEFT JOIN `tabPurchase Order Item` poi ON poi.name = pri.purchase_order_item
         LEFT JOIN `tabItem` item ON item.name = pri.item_code
         WHERE pri.name IN %s
     """, (pri_names,), as_dict=True)
@@ -3270,7 +3352,7 @@ def make_purchase_invoices_from_pr_items(
             row_dict = {
                 "item_code": db_row.item_code,
                 "item_name": db_row.item_name,
-                "description": user_remarks or db_row.custom_line_remark or db_row.description or db_row.item_name,
+                "description": user_spec or db_row.description or db_row.item_name,
                 "item_group": db_row.item_group,
                 "uom": db_row.uom or db_row.stock_uom,
                 "stock_uom": db_row.stock_uom,
@@ -3283,6 +3365,8 @@ def make_purchase_invoices_from_pr_items(
                 "pr_detail": db_row.name,
                 "purchase_order": db_row.purchase_order,
                 "po_detail": db_row.purchase_order_item,
+                "material_request": db_row.material_request or None,
+                "material_request_item": db_row.material_request_item or None,
             }
 
             if _meta_has("Purchase Invoice Item", "custom_spec_model"):
@@ -3395,7 +3479,7 @@ def update_quick_purchase_invoice(
         items = frappe.parse_json(items) or []
 
     if items:
-        old_items_map = {it.item_code: it for it in (pi.get("items") or [])}
+        old_by_name, old_by_code = _build_existing_row_lookup(pi.get("items") or [])
         pi.set("items", [])
         total_amount = 0.0
 
@@ -3404,7 +3488,7 @@ def update_quick_purchase_invoice(
             if not item_code:
                 continue
 
-            old_it = old_items_map.get(item_code)
+            old_it = _pop_existing_row(it, old_by_name, old_by_code)
             qty = flt(it.get("qty") or 0.0, 2)
             if qty <= 0:
                 continue
@@ -3413,11 +3497,13 @@ def update_quick_purchase_invoice(
             amount = flt(it.get("amount") or (qty * rate), 2)
             total_amount += amount
             item_remarks = (it.get("remarks") or it.get("custom_line_remark") or it.get("description") or "").strip()
+            item_spec = (it.get("spec") or it.get("custom_spec_model") or getattr(old_it, "custom_spec_model", "") or "").strip()
+            mr_name, mri_name = _resolve_mr_provenance_for_pi_item(old_it)
 
             row_dict = {
                 "item_code": item_code,
                 "item_name": it.get("item_name") or getattr(old_it, "item_name", item_code),
-                "description": item_remarks or getattr(old_it, "description", None) or item_code,
+                "description": item_spec or getattr(old_it, "description", None) or item_code,
                 "item_group": getattr(old_it, "item_group", None),
                 "uom": it.get("uom") or getattr(old_it, "uom", "Nos") or "Nos",
                 "stock_uom": getattr(old_it, "stock_uom", "Nos") or "Nos",
@@ -3430,6 +3516,8 @@ def update_quick_purchase_invoice(
                 "pr_detail": getattr(old_it, "pr_detail", None),
                 "purchase_order": getattr(old_it, "purchase_order", None),
                 "po_detail": getattr(old_it, "po_detail", None),
+                "material_request": mr_name,
+                "material_request_item": mri_name,
             }
 
             if _meta_has("Purchase Invoice Item", "custom_spec_model"):
@@ -6463,12 +6551,21 @@ def get_document_details(doctype: str, name: str) -> dict:
 
         items.append({
             "idx": idx,
+            "name": it.get("name") or "",
             "item_code": line_item_code,
             "item_name": it.get("item_name") or src_item.get("item_name") or line_item_code or "",
             "spec": custom_spec,
             "custom_spec_model": custom_spec,
             "custom_guige_xinghao": custom_spec,
+            "custom_line_remark": remarks,
+            "remarks": remarks,
             "description": remarks,
+            "material_request": it.get("material_request") or "",
+            "material_request_item": it.get("material_request_item") or "",
+            "purchase_order": it.get("purchase_order") or "",
+            "purchase_order_item": it.get("purchase_order_item") or it.get("po_detail") or "",
+            "purchase_receipt": it.get("purchase_receipt") or "",
+            "pr_detail": it.get("pr_detail") or "",
             "item_group": it.get("item_group") or "",
             "uom": it.get("uom") or it.get("stock_uom") or item_uom_map.get(it.get("item_code")) or "个",
             "qty": q,

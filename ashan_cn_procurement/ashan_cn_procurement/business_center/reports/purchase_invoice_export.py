@@ -832,7 +832,7 @@ def _infer_tax_rate(invoice: Dict[str, Any]) -> float:
             str(it.get("item_name") or ""),
             str(it.get("description") or ""),
             str(it.get("custom_guige_xinghao") or ""),
-            str(it.get("custom_备注") or "")
+            str(it.get("custom_line_remark") or it.get("custom_备注") or "")
         ])
     joined = " ".join(item_texts)
     remarks = str(invoice.get("remarks") or "")

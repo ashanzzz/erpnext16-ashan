@@ -299,7 +299,7 @@ def detailed_rows(gle: dict[str, Any]) -> list[dict[str, Any]]:
             items = pi.get("items") or []
             bill_no = str(ref.get("bill_no") or pi.get("bill_no") or pi.get("name") or pi_name or "-")
             if not items:
-                output.append(make_row(voucher_no, posting_date, voucher_type, against, payment_mode, str(pi.get("supplier") or "-"), "-", to_float(pi.get("grand_total")), 1, "-", bill_no, allocated, direction, str(pi.get("custom_备注") or "")))
+                output.append(make_row(voucher_no, posting_date, voucher_type, against, payment_mode, str(pi.get("supplier") or "-"), "-", to_float(pi.get("grand_total")), 1, "-", bill_no, allocated, direction, str(pi.get("custom_备注") or pi.get("remarks") or "")))
                 continue
             for item, share in zip(items, allocate_by_items(items, to_float(pi.get("grand_total")), allocated)):
                 output.append(make_row(
@@ -307,7 +307,7 @@ def detailed_rows(gle: dict[str, Any]) -> list[dict[str, Any]]:
                     str(item.get("item_name") or item.get("item_code") or "-"),
                     str(item.get("custom_guige_xinghao") or "-"), to_float(item.get("rate")),
                     to_float(item.get("qty")), str(item.get("uom") or "-"), bill_no,
-                    share, direction, str(item.get("custom_备注") or ""),
+                    share, direction, str(item.get("custom_line_remark") or item.get("custom_备注") or ""),
                 ))
         return output
 
@@ -318,14 +318,14 @@ def detailed_rows(gle: dict[str, Any]) -> list[dict[str, Any]]:
         items = pi.get("items") or []
         bill_no = str(pi.get("bill_no") or pi.get("name") or voucher_no)
         if not items:
-            return [make_row(voucher_no, posting_date, voucher_type, against, "-", str(pi.get("supplier") or "-"), "-", to_float(pi.get("grand_total")), 1, "-", bill_no, amount, direction, str(pi.get("custom_备注") or fallback_remark))]
+            return [make_row(voucher_no, posting_date, voucher_type, against, "-", str(pi.get("supplier") or "-"), "-", to_float(pi.get("grand_total")), 1, "-", bill_no, amount, direction, str(pi.get("custom_备注") or pi.get("remarks") or fallback_remark))]
         for item, share in zip(items, allocate_by_items(items, to_float(pi.get("grand_total")), amount)):
             output.append(make_row(
                 voucher_no, posting_date, voucher_type, against, "-",
                 str(item.get("item_name") or item.get("item_code") or "-"),
                 str(item.get("custom_guige_xinghao") or "-"), to_float(item.get("rate")),
                 to_float(item.get("qty")), str(item.get("uom") or "-"), bill_no,
-                share, direction, str(item.get("custom_备注") or ""),
+                share, direction, str(item.get("custom_line_remark") or item.get("custom_备注") or ""),
             ))
         return output
 

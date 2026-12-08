@@ -181,7 +181,7 @@ class ERPNextFields:
     INV_SOURCE_PI = "source_pi"
     INV_SUPPLIER = "supplier"
     INV_GUIGE = "custom_guige_xinghao"
-    INV_REMARK = "custom_备注"
+    INV_REMARK = "custom_line_remark"
 
     # Payment Entry 字段
     PE_REFERENCE_NO = "reference_no"
@@ -1000,7 +1000,7 @@ def build_rows_for_rr(
             '数量': 0,
             '单位': unique_join(uoms),
             '分配金额': round(allocated_total if allocated_total > 0 else rr_total_amount, 2),
-            '备注': clean_text(item.get('custom_备注')) or '',
+            '备注': clean_text(item.get('custom_line_remark') or item.get('custom_备注')) or '',
             '借贷方向': rr_direction,
             '付款备注': payment_remark,  # v1.7.3: 独立列
         }
@@ -1037,7 +1037,7 @@ def build_rows_for_rr(
                 '数量': to_float(item.get('qty')),
                 '单位': clean_text(item.get('uom')) or '-',
                 '分配金额': amount,
-                '备注': clean_text(item.get('custom_备注')) or '',
+                '备注': clean_text(item.get('custom_line_remark') or item.get('custom_备注')) or '',
                 '借贷方向': rr_direction,
                 '付款备注': payment_remark,  # v1.7.3: 独立列
             })
