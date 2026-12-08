@@ -420,7 +420,7 @@
 }
 
 .ashan-qifu-workbench .qifu-table-box {
-    max-height: clamp(420px, 62vh, 720px) !important;
+    max-height: var(--qifu-active-table-height, clamp(420px, 62vh, 720px));
     margin-bottom: 10px !important;
     background: var(--ashan-module-panel) !important;
     border: 1px solid var(--ashan-module-border) !important;
@@ -705,7 +705,7 @@
 
 .ashan-jizhong-workbench .jz-table-box,
 .ashan-jizhong-workbench .jz-table-wrap {
-    max-height: clamp(420px, 62vh, 720px) !important;
+    max-height: var(--jz-active-table-height, clamp(420px, 62vh, 720px));
     border: 1px solid var(--ashan-module-border) !important;
     border-radius: 8px !important;
     box-shadow: none !important;

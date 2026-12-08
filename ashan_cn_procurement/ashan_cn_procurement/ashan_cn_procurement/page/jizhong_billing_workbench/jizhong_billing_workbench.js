@@ -634,5 +634,14 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
         window.open(url);
     });
 
+    wrapper.refresh_billing = function() {
+        load_data({ silent: true, preserveScroll: true });
+    };
     load_data();
+};
+
+frappe.pages['jizhong-billing-workbench'].on_page_show = function(wrapper) {
+    if (wrapper && typeof wrapper.refresh_billing === 'function') {
+        wrapper.refresh_billing();
+    }
 };

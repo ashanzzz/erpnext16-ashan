@@ -12,8 +12,8 @@ frappe.pages['payroll-settlement-workbench'].on_page_load = function(wrapper) {
 };
 
 frappe.pages['payroll-settlement-workbench'].on_page_show = function(wrapper) {
-    if (frappe.payroll_workbench && typeof frappe.payroll_workbench.load_payroll === 'function') {
-        frappe.payroll_workbench.load_payroll();
+    if (frappe.payroll_workbench && typeof frappe.payroll_workbench.load_data === 'function') {
+        frappe.payroll_workbench.load_data();
     }
 };
 

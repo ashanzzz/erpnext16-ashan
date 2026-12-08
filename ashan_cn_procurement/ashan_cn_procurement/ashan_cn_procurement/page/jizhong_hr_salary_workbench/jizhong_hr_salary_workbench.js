@@ -874,7 +874,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         activeBox.dataset.jzViewportFit = '1';
         activeBox.dataset.jzViewportHeight = String(targetHeight);
         activeBox.style.setProperty('--jz-active-table-height', `${targetHeight}px`);
-        window.requestAnimationFrame(() => sync_active_table_footer(activeBox));
+        sync_active_table_footer(activeBox);
     }
 
     function schedule_active_table_height() {
