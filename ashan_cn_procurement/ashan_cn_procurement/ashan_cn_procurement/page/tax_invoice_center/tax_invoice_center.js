@@ -310,6 +310,7 @@ class TaxInvoiceCenter {
     sync_scrollbars() {
         const runtime = this.get_table_runtime();
         runtime.bindWheel();
+        runtime.bindResize();
         runtime.adjustHeight();
     }
 
