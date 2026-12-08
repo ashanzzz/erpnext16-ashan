@@ -139,9 +139,8 @@
         refresh: function(listview) {
             inject_styles();
             bind_listview_events(listview);
-            setTimeout(() => {
-                update_sort_indicators(listview);
-            }, 60);
+            update_sort_indicators(listview);
+            window.requestAnimationFrame(() => update_sort_indicators(listview));
         }
     };
 

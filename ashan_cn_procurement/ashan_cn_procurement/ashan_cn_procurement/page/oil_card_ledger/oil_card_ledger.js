@@ -67,7 +67,7 @@ class UnifiedOilCardLedgerConsole {
 
 				<!-- 右侧综合台账控制大屏 -->
 				<div class="oil-console-main" id="console-main-pane">
-					<div class="empty-placeholder" id="main-empty-placeholder" class="empty-placeholder empty-placeholder-lg">
+					<div class="empty-placeholder empty-placeholder-lg" id="main-empty-placeholder">
 						<div class="empty-title">请从左侧选择一张油卡查看流水台账</div>
 						<div class="empty-hint hide" id="empty-add-card-hint">或点击左侧“新增”录入您的第一张企业油卡</div>
 					</div>
@@ -75,7 +75,7 @@ class UnifiedOilCardLedgerConsole {
 					<div id="main-content-pane" class="main-content-flow hide">
 						
 						<!-- 锁定警示条 (仅在锁定月份展示) -->
-						<div class="locked-alert-banner" id="locked-banner" class="hide">
+						<div class="locked-alert-banner hide" id="locked-banner">
 							<span><b>本月度已核定锁定</b>：该月份单据处于保护状态，禁止新增、修改或删除记录。</span>
 							<span id="locked-meta-info" class="locked-banner-meta"></span>
 						</div>

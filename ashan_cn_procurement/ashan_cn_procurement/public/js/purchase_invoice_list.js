@@ -2,10 +2,15 @@
    采购发票列表页定制 (Purchase Invoice List View)
    ========================================================================== */
 
-frappe.listview_settings['Purchase Invoice'] = {
+const prevPiList = frappe.listview_settings['Purchase Invoice'] || {};
+const prevPiOnload = prevPiList.onload;
+frappe.listview_settings['Purchase Invoice'] = Object.assign({}, prevPiList, {
     onload: function(listview) {
+        if (typeof prevPiOnload === 'function') {
+            prevPiOnload(listview);
+        }
         listview.page.add_inner_button(__("付款报销"), function() {
             frappe.set_route("procurement-execution-workbench", "pi_to_rr");
         });
     }
-};
+});

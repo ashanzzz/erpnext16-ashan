@@ -36,11 +36,11 @@ class AnnualLeaseSettlementWorkbench {
         this.$container.empty();
         const html = `
         <div class="prop-settle-wrapper">
-            <!-- ❶ 顶部控制栏 -->
+            <!-- 顶部控制栏 -->
             <div class="prop-header-bar">
                 <div class="prop-title-box">
-                    <h1 class="prop-page-title">🏢 房租与物业费年度结算与发票管理</h1>
-                    <span class="prop-status-badge status-locked" id="settle-status-badge">✅ 按年缴费 · 专票对账</span>
+                    <h1 class="prop-page-title">房租与物业费年度结算与发票管理</h1>
+                    <span class="prop-status-badge status-locked" id="settle-status-badge">按年缴费 · 专票对账</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                     <div class="prop-period-controls">
@@ -50,7 +50,7 @@ class AnnualLeaseSettlementWorkbench {
                             .map(y => `<option value="${y}" ${y === this.currentYear ? "selected" : ""}>${y} 年度 (${y}.09-${y + 1}.09)</option>`)
                             .join("")}
                         </select>
-                        <button class="prop-btn-nav" id="btn-refresh-data" title="刷新数据" style="margin-left: 4px;">🔄 刷新</button>
+                        <button class="prop-btn-nav ashan-prop-refresh-btn" id="btn-refresh-data" title="刷新数据">刷新</button>
                     </div>
                 </div>
             </div>
@@ -58,29 +58,29 @@ class AnnualLeaseSettlementWorkbench {
             <!-- 动作按钮栏 -->
             <div class="prop-actions-bar">
                 <button class="prop-btn prop-btn-secondary" id="btn-preview-bills">
-                    🖨️ 年度对账单预览/打印
+                    年度对账单预览/打印
                 </button>
                 <button class="prop-btn prop-btn-primary" id="btn-export-excel">
-                    📥 导出年度台账 Excel
+                    导出年度台账 Excel
                 </button>
 
                 <div style="flex: 1;"></div>
 
                 <a class="prop-btn prop-btn-outline" href="/desk/property-lease" target="_blank">
-                    📁 租赁档案维护
+                    租赁档案维护
                 </a>
             </div>
 
-            <!-- ❷ 计税与进项模型参数卡片 -->
+            <!-- 计税与进项模型参数卡片 -->
             <div class="prop-rate-inspector-card">
                 <div class="rate-inspector-header">
-                    <span class="rate-inspector-title">💡 房租与物业费独立计税（房租 5% 专票 ｜ 物业服务 6% 专票）</span>
+                    <span class="rate-inspector-title">房租与物业费独立计税（房租 5% 专票 ｜ 物业服务 6% 专票）</span>
                     <span class="rate-inspector-sub">按年度合同一次性开具数电专票 ｜ 押金独立核算 ｜ 支持全生命周期开票核销</span>
                 </div>
                 <div class="rate-inspector-grid">
                     <div class="rate-card rate-card-lease">
                         <div class="rate-card-header">
-                            <div class="rate-card-title">🏢 不动产房租 (5% 专票)</div>
+                            <div class="rate-card-title">不动产房租 (5% 专票)</div>
                             <span class="rate-tag">简易征收专票</span>
                         </div>
                         <div class="rate-card-body">
@@ -97,7 +97,7 @@ class AnnualLeaseSettlementWorkbench {
 
                     <div class="rate-card rate-card-lease">
                         <div class="rate-card-header">
-                            <div class="rate-card-title">🛠️ 企业管理物业服务 (6% 专票)</div>
+                            <div class="rate-card-title">企业管理物业服务 (6% 专票)</div>
                             <span class="rate-tag">现代服务业专票</span>
                         </div>
                         <div class="rate-card-body">
@@ -114,11 +114,11 @@ class AnnualLeaseSettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❸ 本年度公司房租物业总成本看板 -->
+            <!-- 本年度公司房租物业总成本看板 -->
             <div class="prop-card-section">
                 <div class="prop-section-header">
-                    <span class="sec-title">📊 公司年度房租与物业总成本看板</span>
-                    <span class="sec-tip">💡 按年度核算：总租金、单独物业费、押金、5%/6%进项税额与发票对账状态</span>
+                    <span class="sec-title">公司年度房租与物业总成本看板</span>
+                    <span class="sec-tip">按年度核算：总租金、单独物业费、押金、5%/6%进项税额与发票对账状态</span>
                 </div>
                 <div class="prop-table-responsive">
                     <table class="prop-excel-table" id="table-comp-summary">
@@ -142,19 +142,19 @@ class AnnualLeaseSettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❹ 场地租赁年度计费与发票关联对账明细 -->
+            <!-- 场地租赁年度计费与发票关联对账明细 -->
             <div class="prop-card-section">
                 <div class="prop-section-header">
                     <div class="sec-title-with-rate">
-                        <span class="sec-title">🏢 场地租赁年度计费与发票关联对账明细</span>
+                        <span class="sec-title">场地租赁年度计费与发票关联对账明细</span>
                         <span class="tax-pill">发票 1:1 精准核销</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span style="font-size: 12px; color: #64748b; font-weight: 600;">成本折算口径:</span>
                         <div class="prop-dim-switch-group" id="dim-switch-group">
-                            <button class="dim-btn active" data-dim="annual">🏢 按年展示 (基准)</button>
-                            <button class="dim-btn" data-dim="monthly">📆 折合每月</button>
-                            <button class="dim-btn" data-dim="daily">📅 折合每日/㎡</button>
+                            <button class="dim-btn active" data-dim="annual">按年展示 (基准)</button>
+                            <button class="dim-btn" data-dim="monthly">折合每月</button>
+                            <button class="dim-btn" data-dim="daily">折合每日/㎡</button>
                         </div>
                     </div>
                 </div>
@@ -197,7 +197,7 @@ class AnnualLeaseSettlementWorkbench {
 
         this.$container.find('#btn-refresh-data').on('click', () => {
             self.load_annual_settlement();
-            frappe.show_alert({ message: '🔄 台账数据已刷新', indicator: 'green' });
+            frappe.show_alert({ message: '台账数据已刷新', indicator: 'green' });
         });
 
         // 折算口径切换 (年 / 月 / 日)
@@ -277,12 +277,12 @@ class AnnualLeaseSettlementWorkbench {
 
             const isAllInvoiced = s.unbilled_amount <= 0;
             const statusTag = isAllInvoiced
-                ? `<span class="prop-tag" style="background:#f0fdf4; color:#16a34a; border:1px solid #bbf7d0;">✅ 100% 已对账</span>`
+                ? `<span class="prop-tag ashan-prop-tag-success">100% 已对账</span>`
                 : `<span class="prop-tag" style="background:#fef2f2; color:#dc2626; border:1px solid #fca5a5;">待对账 ¥${format_currency(s.unbilled_amount)}</span>`;
 
             const row = `
                 <tr>
-                    <td><b>🏢 ${frappe.utils.escape_html(s.company)}</b></td>
+                    <td><b>${frappe.utils.escape_html(s.company)}</b></td>
                     <td style="text-align: right;">${format_number(compArea)} ㎡</td>
                     <td style="text-align: right;">¥ ${format_currency(rentAmt)}</td>
                     <td style="text-align: right; color: ${propAmt > 0 ? '#b45309' : '#94a3b8'};">
@@ -306,7 +306,7 @@ class AnnualLeaseSettlementWorkbench {
                     <td style="text-align: center;">${statusTag}</td>
                     <td style="text-align: center;">
                         <button class="prop-btn-link btn-print-company" data-company="${frappe.utils.escape_html(s.company)}">
-                            🖨️ 对账单
+                            对账单
                         </button>
                     </td>
                 </tr>
@@ -335,7 +335,7 @@ class AnnualLeaseSettlementWorkbench {
                 <td style="text-align: center;"><span class="prop-tag" style="background:#ecfdf5; color:#059669;">全盘汇总</span></td>
                 <td style="text-align: center;">
                     <button class="prop-btn-link" id="btn-print-total">
-                        🖨️ 合计对账
+                        合计对账
                     </button>
                 </td>
             </tr>
@@ -407,8 +407,8 @@ class AnnualLeaseSettlementWorkbench {
             if (rInvNo || pInvNo) {
                 invDisplay = `
                     <div style="font-size:11px; line-height:1.4;">
-                        ${rInvNo ? `<div>🏢 房租: <b>${frappe.utils.escape_html(rInvNo)}</b> (¥${format_currency(l.rent_invoice_amount)})</div>` : ''}
-                        ${pInvNo ? `<div>🛠️ 物业: <b>${frappe.utils.escape_html(pInvNo)}</b> (¥${format_currency(l.property_fee_invoice_amount)})</div>` : ''}
+                        ${rInvNo ? `<div>房租: <b>${frappe.utils.escape_html(rInvNo)}</b> (¥${format_currency(l.rent_invoice_amount)})</div>` : ''}
+                        ${pInvNo ? `<div>物业: <b>${frappe.utils.escape_html(pInvNo)}</b> (¥${format_currency(l.property_fee_invoice_amount)})</div>` : ''}
                     </div>
                 `;
             } else {
@@ -418,7 +418,7 @@ class AnnualLeaseSettlementWorkbench {
             // 4. 对账状态
             const isAllInvoiced = (l.invoice_status === '全额已开票');
             const statusBadge = isAllInvoiced
-                ? `<span class="prop-tag" style="background:#f0fdf4; color:#16a34a; border:1px solid #bbf7d0;">✅ 已对账</span>`
+                ? `<span class="prop-tag ashan-prop-tag-success">已对账</span>`
                 : (l.invoice_status === '部分开票'
                     ? `<span class="prop-tag" style="background:#fff7ed; color:#c2410c; border:1px solid #fdba74;">🟡 部分开票</span>`
                     : `<span class="prop-tag" style="background:#fef2f2; color:#dc2626; border:1px solid #fca5a5;">🔴 未开票</span>`);
@@ -448,7 +448,7 @@ class AnnualLeaseSettlementWorkbench {
                     <td style="text-align: center;">${statusBadge}</td>
                     <td style="text-align: center;">
                         <button class="prop-btn-link btn-link-invoice" data-name="${frappe.utils.escape_html(l.name)}">
-                            🔗 对账
+                            对账
                         </button>
                     </td>
                 </tr>
@@ -468,7 +468,7 @@ class AnnualLeaseSettlementWorkbench {
         if (!l) return;
 
         const d = new frappe.ui.Dialog({
-            title: `🧾 房租与物业费发票关联对账 · ${l.property_name}`,
+            title: `房租与物业费发票关联对账 · ${l.property_name}`,
             fields: [
                 {
                     fieldtype: 'HTML',
@@ -488,7 +488,7 @@ class AnnualLeaseSettlementWorkbench {
                 },
                 {
                     fieldtype: 'Section Break',
-                    label: '🏢 房租发票信息 (5% 增值税专票)'
+                    label: '房租发票信息 (5% 增值税专票)'
                 },
                 {
                     label: '房租数电专票号码',
@@ -519,7 +519,7 @@ class AnnualLeaseSettlementWorkbench {
                 },
                 {
                     fieldtype: 'Section Break',
-                    label: '🛠️ 物业费发票信息 (6% 增值税专票)'
+                    label: '物业费发票信息 (6% 增值税专票)'
                 },
                 {
                     label: '物业费数电专票号码',
@@ -550,7 +550,7 @@ class AnnualLeaseSettlementWorkbench {
                 },
                 {
                     fieldtype: 'Section Break',
-                    label: '💰 本年租金优惠与减免 (平时填 0)'
+                    label: '本年租金优惠与减免 (平时填 0)'
                 },
                 {
                     label: '本年租金减免/优惠金额 (元)',
@@ -580,7 +580,7 @@ class AnnualLeaseSettlementWorkbench {
                     callback(r) {
                         if (r.message && r.message.status === 'success') {
                             d.hide();
-                            frappe.show_alert({ message: '✅ 发票对账记录已成功保存！', indicator: 'green' });
+                            frappe.show_alert({ message: '发票对账记录已成功保存！', indicator: 'green' });
                             self.load_annual_settlement();
                         } else {
                             frappe.msgprint({ title: '保存失败', message: r.message?.message || '未知错误', indicator: 'red' });
@@ -614,7 +614,7 @@ class AnnualLeaseSettlementWorkbench {
             tabHtml += `<button type="button" class="btn btn-xs ${active} tab-switch-comp" data-comp="${frappe.utils.escape_html(s.company)}">${frappe.utils.escape_html(s.company)}</button>`;
         });
         const totActive = isTotal ? 'btn-primary' : 'btn-default';
-        tabHtml += `<button type="button" class="btn btn-xs ${totActive} tab-switch-comp" data-comp="total">🏢 全公司合计对账</button></div>`;
+        tabHtml += `<button type="button" class="btn btn-xs ${totActive} tab-switch-comp" data-comp="total">全公司合计对账</button></div>`;
 
         let grandTot = 0, totRent = 0, totProp = 0, totDep = 0, totTax = 0, totExcl = 0;
         leases.forEach(l => {
@@ -630,7 +630,7 @@ class AnnualLeaseSettlementWorkbench {
         const propertyManagementCompany = this.data?.property_management_company || '未配置物业结算主体';
 
         const dlg = new frappe.ui.Dialog({
-            title: `🖨️ ${compName} - 房租与物业费年度对账单 (${yearStr})`,
+            title: `${compName} - 房租与物业费年度对账单 (${yearStr})`,
             size: 'extra-large',
             fields: [
                 {
@@ -655,7 +655,7 @@ class AnnualLeaseSettlementWorkbench {
                             </div>
 
                             <div class="bill-sec-title" style="background:#f3f4f6; font-weight:bold; padding:4px 8px; font-size:12px; border:1px solid #000; border-bottom:none;">
-                                🏢 场地租赁与物业服务年度合同明细（独立税率 · 专票对账）
+                                场地租赁与物业服务年度合同明细（独立税率 · 专票对账）
                             </div>
                             <table class="bill-table-1to1" style="width:100%; border-collapse:collapse; font-size:11.5px; border:1px solid #000; text-align:center; margin-bottom:14px;">
                                 <thead>
@@ -687,7 +687,7 @@ class AnnualLeaseSettlementWorkbench {
                             </table>
 
                             <div class="bill-sec-title" style="background:#f3f4f6; font-weight:bold; padding:4px 8px; font-size:12px; border:1px solid #000; border-bottom:none;">
-                                📊 年度应付款项与增值税分项汇总
+                                年度应付款项与增值税分项汇总
                             </div>
                             <table class="bill-table-1to1" style="width:100%; border-collapse:collapse; font-size:11.5px; border:1px solid #000; text-align:center;">
                                 <thead>
@@ -724,7 +724,7 @@ class AnnualLeaseSettlementWorkbench {
                     `
                 }
             ],
-            primary_action_label: '🖨️ 打印当前单证',
+            primary_action_label: '打印当前单证',
             primary_action() {
                 const printContents = document.getElementById('printable-company-bill').innerHTML;
                 const win = window.open('', '', 'height=750,width=950');

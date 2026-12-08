@@ -43,7 +43,7 @@ class PropertySettlementWorkbench {
         this.$container.empty();
         const html = `
         <div class="prop-settle-wrapper">
-            <!-- ❶ 顶部统一单行控制栏 (Integrated Header Bar) -->
+            <!-- 顶部统一单行控制栏 (Integrated Header Bar) -->
             <div class="prop-unified-header-bar">
                 <!-- 左侧：标题与状态标签 (带实时保存时间) -->
                 <div class="header-left-cluster">
@@ -101,14 +101,14 @@ class PropertySettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❷ ⚡ 电表抄表与核算明细 (靠上 · 核心录入) -->
+            <!-- 电表抄表与核算明细 (靠上 · 核心录入) -->
             <div class="prop-card-section">
                 <div class="prop-section-header">
                     <div class="sec-title-with-rate">
-                        <span class="sec-title">⚡ 电表抄表与核算明细</span>
+                        <span class="sec-title">电表抄表与核算明细</span>
                         <span class="tax-pill">含税单价与当前税率</span>
                     </div>
-                    <span class="sec-tip">💡 快捷操作：请在标注【*】的列录入本月读数（输入后按 Enter 自动跳到下一行）</span>
+                    <span class="sec-tip">快捷操作：请在标注【*】的列录入本月读数（输入后按 Enter 自动跳到下一行）</span>
                 </div>
                 <div class="prop-table-responsive">
                     <table class="prop-excel-table" id="table-elec-meters">
@@ -135,14 +135,14 @@ class PropertySettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❸ 💧 水表抄表与核算明细 (靠上 · 核心录入) -->
+            <!-- 水表抄表与核算明细 (靠上 · 核心录入) -->
             <div class="prop-card-section">
                 <div class="prop-section-header">
                     <div class="sec-title-with-rate">
-                        <span class="sec-title">💧 水表抄表与核算明细</span>
+                        <span class="sec-title">水表抄表与核算明细</span>
                         <span class="tax-pill">含税单价与当前税率</span>
                     </div>
-                    <span class="sec-tip">💡 快捷操作：请在标注【*】的列录入本月读数（输入后按 Enter 自动跳到下一行）</span>
+                    <span class="sec-tip">快捷操作：请在标注【*】的列录入本月读数（输入后按 Enter 自动跳到下一行）</span>
                 </div>
                 <div class="prop-table-responsive">
                     <table class="prop-excel-table" id="table-water-meters">
@@ -169,10 +169,10 @@ class PropertySettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❹ 💰 费用调整与分摊 (录入区 · 靠上) -->
+            <!-- 费用调整与分摊 (录入区 · 靠上) -->
             <div class="prop-card-section">
                 <div class="prop-section-header">
-                    <span class="sec-title">💰 本月水电费用调配与特殊调整</span>
+                    <span class="sec-title">本月水电费用调配与特殊调整</span>
                     <span class="sec-tip">适用于公司间水电调配划拨或单公司用量、金额调整</span>
                 </div>
                 <div class="prop-table-responsive">
@@ -197,10 +197,10 @@ class PropertySettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❺ 💡 房东单据单价与税率反推参数卡片 (Rate & Tax Inspector) -->
+            <!-- 房东单据单价与税率反推参数卡片 (Rate & Tax Inspector) -->
             <div class="prop-rate-inspector-card">
                 <div class="rate-inspector-header">
-                    <span class="rate-inspector-title">💡 房东单据单价与税率反推参数</span>
+                    <span class="rate-inspector-title">房东单据单价与税率反推参数</span>
                     <span class="rate-inspector-sub">以当期生效费率为基准自动推导税金</span>
                 </div>
                 <div class="rate-inspector-grid">
@@ -254,7 +254,7 @@ class PropertySettlementWorkbench {
                 </div>
             </div>
 
-            <!-- ❻ 📊 全公司水电总开支汇总与分公司看板 (靠下方 · 自动核算展示) -->
+            <!-- 全公司水电总开支汇总与分公司看板 (靠下方 · 自动核算展示) -->
             <div class="prop-card-section" style="background:transparent; border:none; box-shadow:none; padding:0;">
                 <div class="prop-section-header" style="margin-bottom:12px; padding:0 4px;">
                     <span class="sec-title">本月公司水电费财务汇总看板（按公司、费用类型与当期税率分组）</span>
@@ -433,7 +433,7 @@ class PropertySettlementWorkbench {
         $compMenu.empty();
         (d.company_summaries || []).forEach(s => {
             const shortName = `${s.company}水电费`;
-            const $item = $(`<a class="dropdown-item" href="#">📄 导出【${shortName}】Excel</a>`);
+            const $item = $(`<a class="dropdown-item" href="#">导出【${shortName}】Excel</a>`);
             $item.on('click', (e) => {
                 e.preventDefault();
                 self.$container.find('#menu-export-excel').hide();
@@ -565,7 +565,7 @@ class PropertySettlementWorkbench {
                 const adjTax = Math.round((adj.amount - adjExcl) * 100) / 100;
                 elecAdjRowsHtml += `
                     <tr style="background:#fffbeb; font-size:12px; color:#92400e;">
-                        <td style="padding-left:24px;"><b>↳ ⚡ ${adj.title}</b></td>
+                        <td class="ashan-prop-adj-indent"><b>↳ ${adj.title}</b></td>
                         <td style="text-align: right;">${adj.usage !== 0 ? (adj.usage > 0 ? '+' : '') + format_number(adj.usage) + ' 度' : '—'}</td>
                         <td style="text-align: right;">¥ ${unitElecPrice}/度</td>
                         <td colspan="2"><span style="color:#b45309;">说明: ${frappe.utils.escape_html(adj.desc)}</span></td>
@@ -585,7 +585,7 @@ class PropertySettlementWorkbench {
                 const adjTax = Math.round((adj.amount - adjExcl) * 100) / 100;
                 waterAdjRowsHtml += `
                     <tr style="background:#f0fdfa; font-size:12px; color:#0f766e;">
-                        <td style="padding-left:24px;"><b>↳ 💧 ${adj.title}</b></td>
+                        <td class="ashan-prop-adj-indent"><b>↳ ${adj.title}</b></td>
                         <td style="text-align: right;">${adj.usage !== 0 ? (adj.usage > 0 ? '+' : '') + format_number(adj.usage) + ' m³' : '—'}</td>
                         <td style="text-align: right;">¥ ${unitWaterPrice}/m³</td>
                         <td colspan="2"><span style="color:#0f766e;">说明: ${frappe.utils.escape_html(adj.desc)}</span></td>
@@ -602,7 +602,7 @@ class PropertySettlementWorkbench {
                 <div class="comp-group-card" style="background:#fff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,0.05); overflow:hidden;">
                     <div class="comp-group-header" style="background:#f8fafc; border-bottom:1px solid #e2e8f0; padding:10px 16px; display:flex; justify-content:space-between; align-items:center;">
                         <div style="font-size:14px; font-weight:700; color:#1e293b; display:flex; align-items:center; gap:8px;">
-                            <span>🏢 ${frappe.utils.escape_html(s.company)}</span>
+                            <span>${frappe.utils.escape_html(s.company)}</span>
                             ${adjA !== 0 ? `<span class="prop-tag" style="background:#fef3c7; color:#92400e; font-size:11px;">含调配调整 ¥${format_currency(adjA)}</span>` : ''}
                         </div>
                         <div style="display:flex; align-items:center; gap:8px;">
@@ -630,7 +630,7 @@ class PropertySettlementWorkbench {
                             </thead>
                             <tbody>
                                 <tr>
-                                    <td><b>⚡ 生产用电</b></td>
+                                    <td><b>生产用电</b></td>
                                     <td style="text-align: right; font-weight:600;">${format_number(elecU)} 度</td>
                                     <td style="text-align: right;">¥ ${unitElecPrice}/度</td>
                                     <td>
@@ -648,7 +648,7 @@ class PropertySettlementWorkbench {
                                 </tr>
                                 ${elecAdjRowsHtml}
                                 <tr>
-                                    <td><b>💧 自来水费</b></td>
+                                    <td><b>自来水费</b></td>
                                     <td style="text-align: right; font-weight:600;">${format_number(waterU)} m³</td>
                                     <td style="text-align: right;">¥ ${unitWaterPrice}/m³</td>
                                     <td>
@@ -694,14 +694,14 @@ class PropertySettlementWorkbench {
             <div class="comp-group-card" style="background:#f0fdf4; border:1.5px solid #86efac; border-radius:8px; margin-bottom:16px; box-shadow:0 1px 4px rgba(0,0,0,0.06); overflow:hidden;">
                 <div class="comp-group-header" style="background:#dcfce7; border-bottom:1px solid #86efac; padding:10px 16px; display:flex; justify-content:space-between; align-items:center;">
                     <div style="font-size:14.5px; font-weight:800; color:#14532d;">
-                        📊 全公司水电总开支汇总
+                        全公司水电总开支汇总
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
                         <button class="prop-btn-link" id="btn-print-total-card" style="font-size:12px; padding:3px 8px; border:1px solid #86efac; border-radius:4px; background:#fff;">
-                            🖨️ 合计单证
+                            合计单证
                         </button>
                         <button class="prop-btn-link" id="btn-export-total-card" style="font-size:12px; padding:3px 8px; border:1px solid #86efac; border-radius:4px; color:#0284c7; background:#fff;">
-                            📥 导出合计 Excel
+                            导出合计 Excel
                         </button>
                     </div>
                 </div>
@@ -877,7 +877,7 @@ class PropertySettlementWorkbench {
                     <td style="text-align: right; color: #c2410c;">¥ ${format_currency(adj.tax_amount || 0)}</td>
                     <td>${frappe.utils.escape_html(adj.reason || '—')}</td>
                     <td style="text-align: center;">
-                        ${!isLocked ? `<button class="prop-btn-del-adj" data-idx="${idx}" title="删除调整">🗑️</button>` : ''}
+                        ${!isLocked ? `<button class="prop-btn-del-adj" data-idx="${idx}" title="删除调整"></button>` : ''}
                     </td>
                 </tr>
             `;
@@ -947,7 +947,7 @@ class PropertySettlementWorkbench {
         const triggerSave = () => {
             const $badge = self.$container.find('#settle-status-badge');
             $badge.removeClass('status-draft status-saved status-locked').addClass('status-saving');
-            $badge.find('.status-dot').text('🔄');
+            $badge.find('.status-dot').text('');
             $badge.find('.status-text').text(isManual ? '正在保存...' : '正在自动保存...');
             $badge.find('.status-time').text('');
 
@@ -1094,54 +1094,54 @@ class PropertySettlementWorkbench {
         // 渲染分段选项卡 HTML
         const fromChipsHtml = companies.map(c => `
             <div class="prop-chip-item ${c === fromDefault ? 'active' : ''}" data-comp="${frappe.utils.escape_html(c)}">
-                🏢 ${frappe.utils.escape_html(c)}
+                ${frappe.utils.escape_html(c)}
             </div>
         `).join('');
 
         const toChipsHtml = companies.map(c => `
             <div class="prop-chip-item ${c === toDefault ? 'active' : ''}" data-comp="${frappe.utils.escape_html(c)}">
-                🏢 ${frappe.utils.escape_html(c)}
+                ${frappe.utils.escape_html(c)}
             </div>
         `).join('');
 
         const singleChipsHtml = companies.map((c, idx) => `
             <div class="prop-chip-item ${idx === 0 ? 'active' : ''}" data-comp="${frappe.utils.escape_html(c)}">
-                🏢 ${frappe.utils.escape_html(c)}
+                ${frappe.utils.escape_html(c)}
             </div>
         `).join('');
 
         const tabsHtml = `
             <div class="prop-modal-tabs-wrapper" style="padding-bottom: 6px;">
                 <!-- 调整方式 -->
-                <div class="prop-modal-section-label">⚙️ 调整方式 (1次点击即切换)</div>
+                <div class="prop-modal-section-label">调整方式 (1次点击即切换)</div>
                 <div class="prop-modal-tab-group" id="grp-adj-type">
-                    <div class="prop-tab-item active" data-val="按金额">💰 按金额调整 (元)</div>
-                    <div class="prop-tab-item" data-val="按用量">🔢 按用量调整 (度/m³)</div>
+                    <div class="prop-tab-item active" data-val="按金额">按金额调整 (元)</div>
+                    <div class="prop-tab-item" data-val="按用量">按用量调整 (度/m³)</div>
                 </div>
 
                 <!-- 费用类型 -->
-                <div class="prop-modal-section-label">⚡ 费用类型</div>
+                <div class="prop-modal-section-label">费用类型</div>
                 <div class="prop-modal-tab-group" id="grp-util-type">
-                    <div class="prop-tab-item active" data-val="电费">⚡ 生产电费</div>
-                    <div class="prop-tab-item" data-val="水费">💧 自来水费</div>
+                    <div class="prop-tab-item active" data-val="电费">生产电费</div>
+                    <div class="prop-tab-item" data-val="水费">自来水费</div>
                 </div>
 
                 <!-- 调整范围 -->
-                <div class="prop-modal-section-label">🔄 调整范围</div>
+                <div class="prop-modal-section-label">调整范围</div>
                 <div class="prop-modal-tab-group" id="grp-adj-scope">
-                    <div class="prop-tab-item active" data-val="公司间转移">🔄 公司间转移 (调配分摊)</div>
-                    <div class="prop-tab-item" data-val="单公司">🏢 单公司独立调整</div>
-                    <div class="prop-tab-item" data-val="减免">🎁 减免 (房东免除用量/金额)</div>
+                    <div class="prop-tab-item active" data-val="公司间转移">公司间转移 (调配分摊)</div>
+                    <div class="prop-tab-item" data-val="单公司">单公司独立调整</div>
+                    <div class="prop-tab-item" data-val="减免">减免 (房东免除用量/金额)</div>
                 </div>
 
                 <!-- 公司间转移模式下的转出与转入公司 -->
                 <div id="box-transfer-comps">
-                    <div class="prop-modal-section-label" style="color:#b91c1c;">📤 转出公司 (费用扣减 -)</div>
+                    <div class="prop-modal-section-label ashan-prop-label-outflow">转出公司 (费用扣减 -)</div>
                     <div class="prop-modal-chip-group" id="grp-from-comp">
                         ${fromChipsHtml}
                     </div>
 
-                    <div class="prop-modal-section-label" style="color:#15803d; margin-top:8px;">📥 转入公司 (费用增加 +)</div>
+                    <div class="prop-modal-section-label ashan-prop-label-inflow">转入公司 (费用增加 +)</div>
                     <div class="prop-modal-chip-group" id="grp-to-comp">
                         ${toChipsHtml}
                     </div>
@@ -1149,11 +1149,11 @@ class PropertySettlementWorkbench {
 
                 <!-- 单公司模式下的归属公司 -->
                 <div id="box-single-comp" style="display:none;">
-                    <div class="prop-modal-section-label">🏢 调整归属公司</div>
+                    <div class="prop-modal-section-label">调整归属公司</div>
                     <div class="prop-modal-chip-group" id="grp-single-comp">
                         ${singleChipsHtml}
                     </div>
-                    <div class="prop-modal-section-label">📟 调整表具（可选，归属随表具绑定）</div>
+                    <div class="prop-modal-section-label">调整表具（可选，归属随表具绑定）</div>
                     <div class="prop-modal-chip-group" id="grp-meter"></div>
                 </div>
             </div>
@@ -1252,7 +1252,7 @@ class PropertySettlementWorkbench {
     open_finalize_confirm_dialog() {
         const self = this;
         frappe.confirm(
-            `<b>⚠️ 确定完成并核定锁定【${self.currentYear}年${self.currentMonth}月】水电费结算？</b><br><br>锁定后数据将不能直接修改，可生成正式月结单据与凭证。`,
+            `<b>确定完成并核定锁定【${self.currentYear}年${self.currentMonth}月】水电费结算？</b><br><br>锁定后数据将不能直接修改，可生成正式月结单据与凭证。`,
             () => {
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.finalize_settlement',
@@ -1583,7 +1583,7 @@ class PropertySettlementWorkbench {
                     `
                 }
             ],
-            primary_action_label: '🖨️ 打印当前单证',
+            primary_action_label: '打印当前单证',
             primary_action() {
                 const printContents = document.getElementById('printable-company-bill').innerHTML;
                 const win = window.open('', '', 'height=750,width=950');

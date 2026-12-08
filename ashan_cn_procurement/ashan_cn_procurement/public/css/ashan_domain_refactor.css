@@ -2923,3 +2923,35 @@ html[data-theme="dark"] .tab-status-dot.status-err {
     font-size: 10.5px !important;
     color: #64748b !important;
 }
+.ashan-prop-refresh-btn {
+    margin-left: 4px;
+}
+.ashan-prop-tag-success {
+    background: #f0fdf4;
+    color: #16a34a;
+    border: 1px solid #bbf7d0;
+}
+.ashan-payroll-tax-start-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: #92400e;
+    padding: 0 2px;
+}
+.ashan-payroll-tab-workflow {
+    background: #e0f2fe;
+    color: #0369a1;
+    font-weight: 700;
+}
+.ashan-prop-adj-indent {
+    padding-left: 24px;
+}
+.ashan-prop-label-outflow {
+    color: #b91c1c;
+}
+.ashan-prop-label-inflow {
+    color: #15803d;
+    margin-top: 8px;
+}
+.ashan-cell-center {
+    text-align: center;
+}

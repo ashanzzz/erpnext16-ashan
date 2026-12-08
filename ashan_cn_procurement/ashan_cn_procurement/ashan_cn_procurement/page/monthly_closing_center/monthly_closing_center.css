@@ -253,7 +253,6 @@ th.mcc-col-sticky-1 {
 
 .mcc-col-sticky-2 {
   position: sticky;
-  left: 48px;
   z-index: 5;
   background: #ffffff;
   border-right: 2px solid var(--ashan-color-slate-300, #cbd5e1) !important;
