@@ -25,6 +25,7 @@ def after_migrate():
 	sync_all_workspace_sidebars()
 	setup_stock_restricted_custom_fields()
 	setup_no_invoice_supplier_and_fields()
+	setup_procurement_line_remark_metadata()
 	backfill_all_document_details()
 	backfill_material_request_pending_cache()
 	setup_mode_of_payment_defaults()
@@ -984,6 +985,89 @@ def setup_mode_of_payment_defaults():
 		frappe.db.commit()
 	except Exception as e:
 		frappe.logger("setup").warning(f"Setup mode of payment defaults failed: {e}")
+
+
+def setup_procurement_line_remark_metadata():
+	"""Ensure Item spec and MR/PO/PR/PI Item custom_line_remark metadata and readonly rules exist."""
+	try:
+		from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+		from frappe.custom.doctype.property_setter.property_setter import make_property_setter
+
+		custom_fields = {
+			"Item": [
+				{
+					"fieldname": "custom_guige_xinghao",
+					"label": "规格型号",
+					"fieldtype": "Data",
+					"insert_after": "item_name",
+					"in_list_view": 1,
+					"reqd": 0,
+				}
+			],
+			"Material Request Item": [
+				{
+					"fieldname": "custom_line_remark",
+					"label": "备注",
+					"fieldtype": "Data",
+					"insert_after": "custom_gross_amount",
+					"in_list_view": 0,
+					"reqd": 1,
+					"read_only": 0,
+				}
+			],
+			"Purchase Order Item": [
+				{
+					"fieldname": "custom_line_remark",
+					"label": "备注",
+					"fieldtype": "Data",
+					"insert_after": "custom_gross_amount",
+					"in_list_view": 0,
+					"reqd": 1,
+					"read_only": 0,
+					"read_only_depends_on": "eval:doc.material_request || doc.material_request_item",
+				}
+			],
+			"Purchase Receipt Item": [
+				{
+					"fieldname": "custom_line_remark",
+					"label": "备注",
+					"fieldtype": "Data",
+					"insert_after": "custom_gross_amount",
+					"in_list_view": 0,
+					"reqd": 1,
+					"read_only": 0,
+					"read_only_depends_on": "eval:doc.material_request || doc.material_request_item",
+				}
+			],
+			"Purchase Invoice Item": [
+				{
+					"fieldname": "custom_line_remark",
+					"label": "备注",
+					"fieldtype": "Data",
+					"insert_after": "custom_gross_amount",
+					"in_list_view": 1,
+					"columns": 2,
+					"reqd": 1,
+					"read_only": 0,
+					"read_only_depends_on": "eval:doc.material_request || doc.material_request_item",
+				}
+			],
+		}
+		create_custom_fields(custom_fields, update=True)
+
+		for dt in (
+			"Item",
+			"Material Request Item",
+			"Purchase Order Item",
+			"Purchase Receipt Item",
+			"Purchase Invoice Item",
+		):
+			if not frappe.db.table_exists(dt):
+				continue
+			make_property_setter(dt, "description", "fieldtype", "Data", "Data", for_doctype=False, validate_fields_for_doctype=False)
+			make_property_setter(dt, "description", "label", "规格", "Data", for_doctype=False, validate_fields_for_doctype=False)
+	except Exception as e:
+		frappe.logger("setup").warning(f"Setup procurement line remark metadata failed: {e}")
 
 
 def setup_default_print_templates():

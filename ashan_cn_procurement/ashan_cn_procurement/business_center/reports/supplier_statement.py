@@ -57,7 +57,8 @@ SUPPLIER_KEY_ALIASES = {
 # 用户确认：规格型号是 ERPNext Purchase Receipt Item / Purchase Invoice Item 的自定义字段，
 # 不是官方 description。为空就留空，禁止 fallback。
 SPEC_FIELD = "custom_guige_xinghao"
-REMARK_FIELD = "custom_备注"
+REMARK_FIELD = "custom_line_remark"
+LEGACY_REMARK_FIELD = "custom_备注"
 PURCHASE_RECEIPT_DOCTYPE = "Purchase Receipt"
 BASE_URL_VARIABLE_PATH = "f/erpnext/base_url"
 API_TOKEN_VARIABLE_PATH = "f/erpnext/api_token"
@@ -490,7 +491,7 @@ def sheet_data_for_company(
                     qty=unbilled_qty(item, remaining),
                     amount=remaining,
                     source_doc=str(receipt_name),
-                    remark=clean_text(item.get(REMARK_FIELD) or ""),
+                    remark=clean_text(item.get(REMARK_FIELD) or item.get(LEGACY_REMARK_FIELD) or ""),
                     source_idx=idx,
                 )
             )
@@ -653,7 +654,7 @@ def outstanding_rows_for_company(
                     qty=unbilled_qty(item, remaining),
                     amount=remaining,
                     source_doc=str(receipt_name),
-                    remark=clean_text(item.get(REMARK_FIELD) or ""),
+                    remark=clean_text(item.get(REMARK_FIELD) or item.get(LEGACY_REMARK_FIELD) or ""),
                     source_idx=idx,
                 )
             )
