@@ -564,6 +564,40 @@ ashan.tax.calc_by_tax_amount = function(frm, cdt, cdn) {
 // 事件监听注册
 // -------------------------------------------------------------
 
+ashan.tax.is_mr_origin_row = function(row) {
+    return Boolean(row && (row.material_request || row.material_request_item));
+};
+
+ashan.tax.lock_mr_origin_line_remarks = function(frm) {
+    if (!frm || !frm.fields_dict || !frm.fields_dict.items || !frm.fields_dict.items.grid) return;
+    const grid = frm.fields_dict.items.grid;
+    (grid.grid_rows || []).forEach(function(grid_row) {
+        if (!grid_row || !grid_row.doc) return;
+        const locked = ashan.tax.is_mr_origin_row(grid_row.doc);
+        if (typeof grid_row.toggle_editable === "function") {
+            grid_row.toggle_editable("custom_line_remark", !locked);
+        }
+    });
+};
+
+frappe.ui.form.on("Purchase Order", {
+    refresh: function(frm) {
+        ashan.tax.lock_mr_origin_line_remarks(frm);
+    }
+});
+
+frappe.ui.form.on("Purchase Order Item", {
+    form_render: function(frm) {
+        ashan.tax.lock_mr_origin_line_remarks(frm);
+    }
+});
+
+frappe.ui.form.on("Purchase Receipt Item", {
+    form_render: function(frm) {
+        ashan.tax.lock_mr_origin_line_remarks(frm);
+    }
+});
+
 frappe.ui.form.on("Purchase Invoice", {
     onload: function(frm) {
         ashan.tax.simplify_invoice_form(frm);
@@ -571,6 +605,7 @@ frappe.ui.form.on("Purchase Invoice", {
     refresh: function(frm) {
         ashan.tax.simplify_invoice_form(frm);
         ashan.tax.sync_taxes_and_totals(frm);
+        ashan.tax.lock_mr_origin_line_remarks(frm);
     },
     custom_invoice_type: function(frm) {
         ashan.tax.handle_invoice_type(frm);
@@ -585,6 +620,7 @@ frappe.ui.form.on("Purchase Invoice", {
 
 frappe.ui.form.on("Purchase Invoice Item", {
     form_render: function(frm, cdt, cdn) {
+        ashan.tax.lock_mr_origin_line_remarks(frm);
     },
     item_code: function(frm, cdt, cdn) {
         const row = locals[cdt][cdn];
@@ -665,6 +701,7 @@ frappe.ui.form.on("Purchase Invoice Item", {
 
 frappe.ui.form.on("Purchase Receipt", {
     refresh: function(frm) {
+        ashan.tax.lock_mr_origin_line_remarks(frm);
         if (!frm || frm.is_new() || frm.doc.docstatus !== 1) return;
         const hasUnbilled = (frm.doc.items || []).some((it) => (flt(it.amount) - flt(it.billed_amt)) > 0.01);
         if (!hasUnbilled || cint(frm.doc.custom_no_invoice_supplier) === 1) return;

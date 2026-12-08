@@ -61,6 +61,7 @@ extend_bootinfo = "ashan_cn_procurement.boot.boot_session"
 role_home_page = ROLE_HOME_PAGE
 
 doctype_js = {
+    "Purchase Order": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Receipt": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Invoice": "public/js/purchase_invoice_tax_calculator.js",
     "Reimbursement Request": "public/js/reimbursement_request.js",

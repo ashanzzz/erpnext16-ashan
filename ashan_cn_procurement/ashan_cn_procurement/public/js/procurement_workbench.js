@@ -2652,7 +2652,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0" max="100" class="ashan-cell-input is-number modal-input-tax-rate" value="${row.tax_rate !== undefined ? row.tax_rate : 13}">
                         </td>
                         <td>
-                            <input type="text" class="ashan-cell-input modal-input-remarks" placeholder="输入备注..." value="${frappe.utils.escape_html(row.remarks || '')}">
+                            <input type="text" class="ashan-cell-input is-readonly modal-input-remarks" readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改" value="${frappe.utils.escape_html(row.remarks || '')}">
                         </td>
                         <td class="ashan-cell-center">
                             <button type="button" class="ashan-btn-row-del" data-idx="${idx}">移除</button>
@@ -3710,7 +3710,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0" class="modal-input-total-amount" value="${flt(r.total_amount).toFixed(2)}">
                         </td>
                         <td>
-                            <input type="text" class="modal-input-remarks" placeholder="备注说明..." value="${frappe.utils.escape_html(r.remarks || r.description || '')}">
+                            <input type="text" class="modal-input-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="备注说明..." value="${frappe.utils.escape_html(r.remarks || r.description || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
                         </td>
                         <td class="picker-modal-cell-center">
                             <button type="button" class="ashan-btn-row-copy picker-modal-copy-btn" data-idx="${idx}" title="复制本行">复制</button>
@@ -4017,10 +4017,15 @@ class ProcurementOrderPickerCenter {
 
         $wrap.on("input change", ".modal-input-remarks", function () {
             const idx = parseInt($(this).closest("tr").attr("data-idx"));
+            const row = rows_data[idx];
+            if (!row || row.material_request || row.material_request_item || $(this).prop("readonly")) {
+                if (row) $(this).val(row.remarks || row.description || "");
+                return;
+            }
             const val = $(this).val();
-            rows_data[idx].description = val;
-            rows_data[idx].remarks = val;
-            rows_data[idx].custom_line_remark = val;
+            row.description = val;
+            row.remarks = val;
+            row.custom_line_remark = val;
         });
 
         $wrap.on("input change", ".modal-input-qty", function () {
@@ -4058,6 +4063,9 @@ class ProcurementOrderPickerCenter {
         const today_str = (doc.transaction_date || doc.date || frappe.datetime.get_today()).split(" ")[0];
 
         let rows_data = (doc.items || []).map((it) => ({
+            name: it.name || "",
+            material_request: it.material_request || "",
+            material_request_item: it.material_request_item || "",
             item_code: it.item_code || "",
             item_name: it.item_name || "",
             spec: it.custom_spec_model || it.custom_guige_xinghao || it.spec || "",
@@ -4069,7 +4077,7 @@ class ProcurementOrderPickerCenter {
             tax_amount: flt(it.tax_amount) || 0.0,
             total_amount: flt(it.total_amount) || 0.0,
             description: it.description || "",
-            remarks: it.remarks || it.description || "",
+            remarks: it.custom_line_remark || it.remarks || it.description || "",
         }));
 
         if (!rows_data.length) {
@@ -4216,7 +4224,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0" class="modal-input-total-amount" value="${flt(r.total_amount).toFixed(2)}">
                         </td>
                         <td>
-                            <input type="text" class="modal-input-remarks" placeholder="备注说明..." value="${frappe.utils.escape_html(r.remarks || r.description || '')}">
+                            <input type="text" class="modal-input-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="备注说明..." value="${frappe.utils.escape_html(r.remarks || r.description || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
                         </td>
                         <td class="picker-modal-cell-center">
                             <button type="button" class="ashan-btn-row-copy picker-modal-copy-btn" data-idx="${idx}" title="复制本行">复制</button>
@@ -4557,10 +4565,15 @@ class ProcurementOrderPickerCenter {
 
         $wrap.on("input change", ".modal-input-remarks", function () {
             const idx = parseInt($(this).closest("tr").attr("data-idx"));
+            const row = rows_data[idx];
+            if (!row || row.material_request || row.material_request_item || $(this).prop("readonly")) {
+                if (row) $(this).val(row.remarks || row.description || "");
+                return;
+            }
             const val = $(this).val();
-            rows_data[idx].description = val;
-            rows_data[idx].remarks = val;
-            rows_data[idx].custom_line_remark = val;
+            row.description = val;
+            row.remarks = val;
+            row.custom_line_remark = val;
         });
 
         $wrap.on("input change", ".modal-input-qty", function () {
@@ -4595,6 +4608,10 @@ class ProcurementOrderPickerCenter {
         const default_posting_date = doc.date || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
 
         let rows_data = (doc.items || []).map((it) => ({
+            name: it.name || "",
+            material_request: it.material_request || "",
+            material_request_item: it.material_request_item || "",
+            purchase_order_item: it.purchase_order_item || "",
             item_code: it.item_code || "",
             item_name: it.item_name || it.item_code || "",
             spec: it.spec || "",
@@ -4603,7 +4620,7 @@ class ProcurementOrderPickerCenter {
             qty: flt(it.qty) || 1.0,
             rate: flt(it.rate) || 0.0,
             amount: flt(it.amount) || (flt(it.qty) * flt(it.rate)),
-            remarks: it.description || it.remarks || "",
+            remarks: it.custom_line_remark || it.description || it.remarks || "",
         }));
 
         const update_bottom_summary = ($wrapper) => {
@@ -4639,7 +4656,7 @@ class ProcurementOrderPickerCenter {
                         <td class="picker-money-cell">${self.fmt_money(r.rate)}</td>
                         <td class="picker-money-cell font-bold">${self.fmt_money(r.amount)}</td>
                         <td>
-                            <input type="text" class="modal-input-pr-remarks" placeholder="入库备注..." value="${frappe.utils.escape_html(r.remarks || '')}">
+                            <input type="text" class="modal-input-pr-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="入库备注..." value="${frappe.utils.escape_html(r.remarks || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
                         </td>
                         <td class="picker-modal-cell-center">
                             <button type="button" class="ashan-btn-row-del picker-modal-del-btn" data-idx="${idx}">移除</button>
@@ -4815,9 +4832,12 @@ class ProcurementOrderPickerCenter {
 
         $wrap.on("input change", ".modal-input-pr-remarks", function () {
             const idx = parseInt($(this).closest("tr").attr("data-idx"));
-            if (rows_data[idx]) {
-                rows_data[idx].remarks = $(this).val();
+            const row = rows_data[idx];
+            if (!row || row.material_request || row.material_request_item || $(this).prop("readonly")) {
+                if (row) $(this).val(row.remarks || "");
+                return;
             }
+            row.remarks = $(this).val();
         });
     }
 
@@ -4837,6 +4857,11 @@ class ProcurementOrderPickerCenter {
             : 1.0;
 
         let rows_data = (doc.items || []).map((it) => ({
+            name: it.name || "",
+            material_request: it.material_request || "",
+            material_request_item: it.material_request_item || "",
+            pr_detail: it.pr_detail || "",
+            purchase_order_item: it.purchase_order_item || "",
             item_code: it.item_code || "",
             item_name: it.item_name || it.item_code || "",
             spec: it.spec || "",
@@ -4845,7 +4870,7 @@ class ProcurementOrderPickerCenter {
             qty: flt(it.qty) || 1.0,
             rate: flt(it.rate) || 0.0,
             amount: flt(it.amount) || (flt(it.qty) * flt(it.rate)),
-            remarks: it.description || it.remarks || "",
+            remarks: it.custom_line_remark || it.description || it.remarks || "",
         }));
 
         const get_estimated_grand_total = () => {
@@ -4890,7 +4915,7 @@ class ProcurementOrderPickerCenter {
                         </td>
                         <td class="picker-money-cell font-bold">${self.fmt_money(r.amount)}</td>
                         <td>
-                            <input type="text" class="modal-input-pi-remarks" placeholder="开票备注..." value="${frappe.utils.escape_html(r.remarks || '')}">
+                            <input type="text" class="modal-input-pi-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="开票备注..." value="${frappe.utils.escape_html(r.remarks || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
                         </td>
                         <td class="picker-modal-cell-center">
                             <button type="button" class="ashan-btn-row-del picker-modal-del-btn" data-idx="${idx}">移除</button>
@@ -5179,9 +5204,12 @@ class ProcurementOrderPickerCenter {
 
         $wrap.on("input change", ".modal-input-pi-remarks", function () {
             const idx = parseInt($(this).closest("tr").attr("data-idx"));
-            if (rows_data[idx]) {
-                rows_data[idx].remarks = $(this).val();
+            const row = rows_data[idx];
+            if (!row || row.material_request || row.material_request_item || $(this).prop("readonly")) {
+                if (row) $(this).val(row.remarks || "");
+                return;
             }
+            row.remarks = $(this).val();
         });
     }
 
@@ -5340,7 +5368,7 @@ class ProcurementOrderPickerCenter {
                             <span class="ashan-mr-link">${frappe.utils.escape_html(row.mr_name || '-')}</span>
                         </td>
                         <td>
-                            <input type="text" class="ashan-cell-input modal-input-remarks" placeholder="输入备注..." value="${frappe.utils.escape_html(row.remarks || '')}">
+                            <input type="text" class="ashan-cell-input is-readonly modal-input-remarks" readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改" value="${frappe.utils.escape_html(row.remarks || '')}">
                         </td>
                         <td class="ashan-cell-center">
                             <button type="button" class="ashan-btn-row-del" data-idx="${idx}">移除</button>
@@ -5418,9 +5446,7 @@ class ProcurementOrderPickerCenter {
                                     <td class="ashan-cell-right"><span class="ashan-foot-total-val" id="foot-total-amount">¥ 0.00</span></td>
                                     <td></td>
                                     <td></td>
-                                    <td class="ashan-cell-center">
-                                        <button type="button" class="ashan-btn-add-row" id="btn-add-new-row">+ 添加物料行</button>
-                                    </td>
+                                    <td></td>
                                     <td></td>
                                 </tr>
                             </tfoot>
@@ -5747,27 +5773,8 @@ class ProcurementOrderPickerCenter {
         $wrap.on("input change", ".modal-input-remarks", function () {
             const idx = parseInt($(this).closest("tr").attr("data-idx"));
             if (rows_data[idx]) {
-                rows_data[idx].remarks = $(this).val();
+                $(this).val(rows_data[idx].remarks || "");
             }
-        });
-
-        // Add Row Button in tfoot
-        $wrap.on("click", "#btn-add-new-row", function () {
-            rows_data.push({
-                item_code: "",
-                item_name: "",
-                spec: "",
-                uom: "Nos",
-                qty: 1.0,
-                rate: 0.0,
-                amount: 0.0,
-                tax_rate: 13.0,
-                tax_amount: 0.0,
-                total_amount: 0.0,
-                is_free_item: 0,
-                remarks: "",
-            });
-            render_table_rows($wrap);
         });
 
         // Remove Row Button
@@ -6129,9 +6136,7 @@ class ProcurementOrderPickerCenter {
                                                 <td></td>
                                                 <td class="ashan-cell-right"><span class="ashan-foot-total-val" id="modal-sum-tax">¥ 0.00</span></td>
                                                 <td class="ashan-cell-right"><span class="ashan-foot-total-val" id="modal-sum-total">¥ 0.00</span></td>
-                                                <td class="ashan-cell-center">
-                                                    <button type="button" class="ashan-btn-add-row" id="picker-modal-add-row-btn">+ 添加收货行</button>
-                                                </td>
+                                                <td></td>
                                                 <td></td>
                                             </tr>
                                         </tfoot>
@@ -6220,11 +6225,6 @@ class ProcurementOrderPickerCenter {
         render_rows(d);
 
         const $wrap = d.get_field("items_html").$wrapper;
-
-        $wrap.on("click", "#picker-modal-add-row-btn", () => {
-            rows_data.push({ item_code: "", item_name: "", spec: "", qty: 1.0, rate: 0.0, amount: 0.0, tax_rate: 13.0, tax_amount: 0.0, total_amount: 0.0, description: "" });
-            render_rows(d);
-        });
 
         $wrap.on("click", ".picker-modal-del-btn", function () {
             const idx = parseInt($(this).attr("data-idx"));
@@ -6648,9 +6648,7 @@ class ProcurementOrderPickerCenter {
                                                 <td></td>
                                                 <td class="ashan-cell-right"><span class="ashan-foot-total-val" id="modal-sum-tax">¥ 0.00</span></td>
                                                 <td class="ashan-cell-right"><span class="ashan-foot-total-val" id="modal-sum-total">¥ 0.00</span></td>
-                                                <td class="ashan-cell-center">
-                                                    <button type="button" class="ashan-btn-add-row" id="picker-modal-add-row-btn">+ 添加发票行</button>
-                                                </td>
+                                                <td></td>
                                                 <td></td>
                                             </tr>
                                         </tfoot>
@@ -6722,7 +6720,6 @@ class ProcurementOrderPickerCenter {
                     tax_rate: r.tax_rate,
                     tax_amount: r.tax_amount,
                     total_amount: r.total_amount,
-                    description: r.description,
                 }));
 
                 const $btn = d.get_primary_btn();
@@ -6870,11 +6867,6 @@ class ProcurementOrderPickerCenter {
         });
 
         render_rows(d);
-
-        $wrap.on("click", "#picker-modal-add-row-btn", () => {
-            rows_data.push({ item_code: "", item_name: "", spec: "", qty: 1.0, rate: 0.0, amount: 0.0, tax_rate: 13.0, tax_amount: 0.0, total_amount: 0.0, description: "" });
-            render_rows(d);
-        });
 
         $wrap.on("click", ".picker-modal-del-btn", function () {
             const idx = parseInt($(this).attr("data-idx"));
