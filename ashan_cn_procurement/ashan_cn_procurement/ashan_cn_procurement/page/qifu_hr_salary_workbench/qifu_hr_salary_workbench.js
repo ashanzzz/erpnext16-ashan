@@ -3745,6 +3745,16 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
         });
     });
 
+    function refresh_active_tab_data() {
+        if (current_tab === 'employees') load_qifu_employees();
+        else if (current_tab === 'import') load_salary_distribution_tab();
+        else if (current_tab === 'social_insurance') load_social_insurance_tab();
+        else if (current_tab === 'housing_fund') load_housing_fund_tab();
+        else if (current_tab === 'tax') load_tax_settlement_tab();
+        else if (current_tab === 'settlement') load_payroll_settlement();
+        else if (current_tab === 'history') load_history_tab();
+    }
+
     // 1. 7 大 Tab 切换监听
     $container.on("click", ".qifu-tab-btn", function() {
         $(".qifu-tab-btn").removeClass("active");
@@ -3753,15 +3763,8 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
         $(".qifu-tab-content").addClass("hide");
         $(`#qifu-tab-${tab}`).removeClass("hide");
         current_tab = tab;
-        setTimeout(adjust_active_table_height, 50);
-
-        if (tab === 'employees') load_qifu_employees();
-        if (tab === 'import') load_salary_distribution_tab();
-        if (tab === 'social_insurance') load_social_insurance_tab();
-        if (tab === 'housing_fund') load_housing_fund_tab();
-        if (tab === 'tax') load_tax_settlement_tab();
-        if (tab === 'settlement') load_payroll_settlement();
-        if (tab === 'history') load_history_tab();
+        schedule_active_table_height();
+        refresh_active_tab_data();
     });
 
     // 2. 月份切换
@@ -4613,9 +4616,37 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             refresh_after_recalculation();
         });
     }
-    recalculation_poll_timer = setInterval(function() {
-        if (COMPANY && document.visibilityState === 'visible') load_calculation_center();
-    }, 10000);
+    function start_recalc_poll() {
+        if (recalculation_poll_timer) return;
+        recalculation_poll_timer = setInterval(function() {
+            const route = (window.frappe && frappe.get_route) ? (frappe.get_route()[1] || frappe.get_route()[0] || '') : '';
+            if (route && !String(route).includes('qifu-hr-salary-workbench')) {
+                stop_recalc_poll();
+                return;
+            }
+            if (COMPANY && document.visibilityState === 'visible' && $container.is(':visible')) {
+                load_calculation_center();
+            }
+        }, 10000);
+    }
+
+    function stop_recalc_poll() {
+        if (recalculation_poll_timer) {
+            clearInterval(recalculation_poll_timer);
+            recalculation_poll_timer = null;
+        }
+    }
+
+    start_recalc_poll();
+    if (window.frappe && frappe.router && frappe.router.on && !wrapper.__qifuRouteBound) {
+        wrapper.__qifuRouteBound = true;
+        frappe.router.on('change', function() {
+            const routeStr = (frappe.get_route() || []).join('/');
+            if (!routeStr.includes('qifu-hr-salary-workbench')) {
+                stop_recalc_poll();
+            }
+        });
+    }
 
     function open_qifu_employee_type_policy_dialog() {
         const current_year = parseInt((current_month || '').split('-')[0], 10) || new Date().getFullYear();
@@ -4717,14 +4748,24 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
 
     wrapper.refresh_workbench = function() {
         if (!COMPANY) return;
-        load_qifu_employees();
+        start_recalc_poll();
+        refresh_active_tab_data();
         load_monthly_workflow_hub();
         load_calculation_center();
+        schedule_active_table_height();
     };
+    wrapper.stop_recalc_poll = stop_recalc_poll;
+    wrapper.__qifu_initialized = true;
 };
 
 frappe.pages['qifu-hr-salary-workbench'].on_page_show = function(wrapper) {
     if (wrapper && typeof wrapper.refresh_workbench === 'function' && wrapper.__qifu_initialized) {
         wrapper.refresh_workbench();
+    }
+};
+
+frappe.pages['qifu-hr-salary-workbench'].on_page_hide = function(wrapper) {
+    if (wrapper && typeof wrapper.stop_recalc_poll === 'function') {
+        wrapper.stop_recalc_poll();
     }
 };
