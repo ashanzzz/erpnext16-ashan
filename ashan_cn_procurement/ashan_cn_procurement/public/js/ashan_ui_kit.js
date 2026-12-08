@@ -5883,7 +5883,28 @@
             while (group.children.length < specs.length) group.appendChild(document.createElement("col"));
             while (group.children.length > specs.length) group.lastElementChild.remove();
 
-            const fitViewport = Boolean(hasElastic && containerWidth > 0 && totalMinPx <= containerWidth);
+            // Pre-layout / hidden container guard: when clientWidth is 0, avoid locking stale widths and defer reflow
+            if (containerWidth <= 0) {
+                table.dataset.ashanPendingColgroup = "1";
+                specs.forEach((spec, idx) => {
+                    const col = group.children[idx];
+                    if (!col) return;
+                    if (spec.elastic) {
+                        col.style.width = "";
+                        col.style.minWidth = `${spec.minPx}px`;
+                        col.style.maxWidth = "";
+                    } else {
+                        col.style.width = `${spec.px}px`;
+                        col.style.minWidth = `${spec.px}px`;
+                        col.style.maxWidth = `${spec.px}px`;
+                    }
+                });
+                syncStickyOffsets(table);
+                return;
+            }
+            delete table.dataset.ashanPendingColgroup;
+
+            const fitViewport = Boolean(hasElastic && totalMinPx <= containerWidth);
             table.classList.toggle("ashan-canonical-table-fit", fitViewport);
             if (fitViewport) {
                 table.style.setProperty("width", "100%", "important");
@@ -5935,16 +5956,30 @@
             if (!stickyIndices.length) return;
 
             let leftPx = 0;
+            let hasMeasuredZero = false;
             const colLefts = new Map();
             stickyIndices.forEach((idx) => {
                 const th = headCells[idx];
                 const rect = th.getBoundingClientRect();
-                const w = rect.width > 0 ? Math.round(rect.width) : (th.offsetWidth || 0);
+                const measured = rect.width > 0 ? Math.round(rect.width) : (th.offsetWidth || 0);
+                let w = measured;
+                if (w <= 0) {
+                    hasMeasuredZero = true;
+                    const fallbackSpec = resolveCanonicalColSpec(th);
+                    w = fallbackSpec && !fallbackSpec.elastic ? fallbackSpec.px : 0;
+                }
                 colLefts.set(idx, leftPx);
-                th.style.left = `${leftPx}px`;
+                if (measured > 0 || w > 0) {
+                    th.style.left = `${leftPx}px`;
+                }
                 th.setAttribute("data-ashan-sticky-col", "1");
                 leftPx += w;
             });
+            if (hasMeasuredZero) {
+                table.dataset.ashanPendingSticky = "1";
+            } else {
+                delete table.dataset.ashanPendingSticky;
+            }
 
             const colCount = headCells.length;
             const applyRowSticky = (rows) => {
@@ -6205,9 +6240,24 @@
             theadEl.addEventListener("wheel", onWheel, { passive: false });
         }
 
+        function ensureContainerResizeObserver(scrollEl, bottomMargin, minHeight, useImportant) {
+            if (!scrollEl || scrollEl._ashanResizeObserver || typeof window.ResizeObserver !== "function") return;
+            const ro = new window.ResizeObserver(() => {
+                const rect = scrollEl.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                scheduleViewportHeight(scrollEl, bottomMargin, minHeight, useImportant);
+            });
+            ro.observe(scrollEl);
+            if (scrollEl.parentElement) {
+                ro.observe(scrollEl.parentElement);
+            }
+            scrollEl._ashanResizeObserver = ro;
+        }
+
         function scheduleViewportHeight(scrollTarget, bottomMargin = 24, minHeight = 360, useImportant = false) {
             const scrollEl = resolveEl(scrollTarget);
             if (!scrollEl) return;
+            ensureContainerResizeObserver(scrollEl, bottomMargin, minHeight, useImportant);
             const tableEl = scrollEl.querySelector("table.picker-data-table, table.ashan-data-table, table.contract-main-table, table.si-data-table, table");
             if (scrollEl._ashanHeightRaf) {
                 cancelAnimationFrame(scrollEl._ashanHeightRaf);
@@ -6215,6 +6265,11 @@
             scrollEl._ashanHeightRaf = requestAnimationFrame(() => {
                 scrollEl._ashanHeightRaf = 0;
                 const rect = scrollEl.getBoundingClientRect();
+                // Hidden / unmounted container guard: avoid poisoning _ashanLastHeight when width is 0
+                if (rect.width <= 0 && scrollEl.offsetParent === null) {
+                    scrollEl._ashanLastHeight = null;
+                    return;
+                }
                 const finalHeight = Math.max(minHeight, Math.floor(window.innerHeight - rect.top - bottomMargin));
                 if (scrollEl._ashanLastHeight !== finalHeight) {
                     scrollEl._ashanLastHeight = finalHeight;
@@ -6326,7 +6381,12 @@
             bindResize() {
                 if (this._resizeBound) return;
                 this._resizeBound = true;
-                window.addEventListener("resize", () => this.adjustHeight());
+                const onResize = () => this.adjustHeight();
+                window.addEventListener("resize", onResize);
+                document.addEventListener("ashan-layout-resize", onResize);
+                if (window.jQuery) {
+                    jQuery(document).on("sidebar-expand", () => window.requestAnimationFrame(onResize));
+                }
             },
 
             bindCompanySync(opts) {

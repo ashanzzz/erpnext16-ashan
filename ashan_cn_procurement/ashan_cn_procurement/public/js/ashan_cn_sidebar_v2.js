@@ -245,6 +245,10 @@
                 if (event.stopImmediatePropagation) event.stopImmediatePropagation();
                 hideFlyout();
                 window.frappe?.app?.sidebar?.toggle_width?.();
+                window.requestAnimationFrame(() => {
+                    document.dispatchEvent(new CustomEvent("ashan-layout-resize"));
+                    window.dispatchEvent(new Event("resize"));
+                });
             });
             header.appendChild(toggleBtn);
         }
@@ -1012,6 +1016,10 @@
                     updateToggleIcon(Boolean(data?.sidebar_expand ?? isSidebarExpanded()));
                     const sidebar = sidebarRoot();
                     if (sidebar) renderSidebarUtilityBox(sidebar);
+                    window.requestAnimationFrame(() => {
+                        document.dispatchEvent(new CustomEvent("ashan-layout-resize"));
+                        window.dispatchEvent(new Event("resize"));
+                    });
                 });
             }
             workContextSidebarBound = true;
