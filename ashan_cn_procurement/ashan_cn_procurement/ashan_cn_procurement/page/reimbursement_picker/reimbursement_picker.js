@@ -99,12 +99,11 @@ class ReimbursementPicker {
     }
 
     show() {
-        this.sync_scrollbars();
         const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
         if (globalComp && (this.companies.includes(globalComp) || globalComp === "All") && this.active_company !== globalComp) {
             this.active_company = globalComp;
             this._user_selected_match_status = false;
-            $("#reim-company-select").val(globalComp);
+            $(this.page.body).find("#reim-company-select").val(globalComp);
         }
         this.refresh_all();
     }
@@ -650,10 +649,10 @@ class ReimbursementPicker {
             bottomMargin: 24,
             minHeight: 360,
             getSelectors: () => ({
-                scrollEl: document.getElementById("reim-main-scroll"),
-                thead: "#reim-table-head",
-                tbody: "#reim-table-body",
-                tfoot: "#reim-table-foot",
+                scrollEl: $(me.page.body).find("#reim-main-scroll")[0],
+                thead: $(me.page.body).find("#reim-table-head")[0],
+                tbody: $(me.page.body).find("#reim-table-body")[0],
+                tfoot: $(me.page.body).find("#reim-table-foot")[0],
             }),
             getRowKey: (r) => me.get_row_key(r),
             getHeaderSpec: () => ({

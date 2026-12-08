@@ -137,11 +137,6 @@ class ProcurementOrderPickerCenter {
 
     async init() {
         this.sync_route_params();
-        this.setup_ui_skeleton();
-        this.render_kpis();
-        this.render_filter_bar();
-        this.bind_global_events();
-
         try {
             await Promise.all([this.load_workbench_context(), this.load_companies()]);
         } catch (error) {
@@ -155,11 +150,15 @@ class ProcurementOrderPickerCenter {
             return;
         }
         this.sync_route_params();
+        this.setup_ui_skeleton();
         if (this.allowed_stages.length <= 1) {
             this.$body.find(".picker-nav-tabs-wrap").remove();
         }
         this.$body.find(".picker-page-container").attr("data-stage-count", this.allowed_stages.length);
-        this.refresh_all();
+        this.render_kpis();
+        this.render_filter_bar();
+        this.bind_global_events();
+        await this.refresh_all();
     }
 
     async load_workbench_context() {
@@ -245,7 +244,6 @@ class ProcurementOrderPickerCenter {
             }
         }
         this.update_action_summary();
-        setTimeout(() => this.adjust_table_viewport_height(), 50);
     }
 
     async load_companies() {

@@ -149,27 +149,10 @@ class ProcurementContractWorkbench {
                     </div>
                 </div>
 
-                <!-- Contracts Table View with Clean Single-line Table Header & Colgroup -->
+                <!-- Contracts Table View with Single Canonical Colgroup -->
                 <div class="ashan-table-card picker-table-wrapper">
                     <div class="ashan-table-wrapper contract-table-wrap" id="contract-main-table-scroll">
                         <table class="picker-data-table contract-main-table" id="contract-data-table">
-                        <colgroup>
-                            <col class="col-w-seq">
-                            <col class="col-w-company-badge">
-                            <col class="col-w-docname">
-                            <col class="col-w-date">
-                            <col class="col-w-status">
-                            <col class="col-w-supplier">
-                            <col class="contract-col-w120">
-                            <col class="contract-col-w220 col-w-fluid">
-                            <col class="contract-col-w140">
-                            <col class="contract-col-w140">
-                            <col class="contract-col-w140">
-                            <col class="contract-col-w140">
-                            <col class="contract-col-w360">
-                            <col class="col-w-user">
-                            <col class="col-w-action">
-                        </colgroup>
                         <thead>
                             <tr>
                                 <th class="picker-col-sticky-1 col-w-seq text-center">#</th>
@@ -180,11 +163,11 @@ class ProcurementContractWorkbench {
                                 <th class="col-w-supplier">供应商</th>
                                 <th class="contract-col-w120">合同类别</th>
                                 <th class="contract-col-w220 col-w-fluid">单据明细</th>
-                                <th class="text-right contract-col-w140">合同总额</th>
-                                <th class="text-right contract-col-w140">已整算金额</th>
-                                <th class="text-right contract-col-w140">已付金额</th>
-                                <th class="text-right contract-col-w140">待付金额</th>
-                                <th class="contract-col-w360">分期付款里程碑规划与整算派生</th>
+                                <th class="text-right contract-col-w140 col-w-money">合同总额</th>
+                                <th class="text-right contract-col-w140 col-w-money">已整算金额</th>
+                                <th class="text-right contract-col-w140 col-w-money">已付金额</th>
+                                <th class="text-right contract-col-w140 col-w-money">待付金额</th>
+                                <th class="contract-col-w360 col-w-remarks">分期付款里程碑规划与整算派生</th>
                                 <th class="col-w-user text-center">制单人</th>
                                 <th class="col-w-action text-center">操作</th>
                             </tr>
@@ -203,6 +186,13 @@ class ProcurementContractWorkbench {
 
     bind_events() {
         const self = this;
+
+        if (!this._resizeBound) {
+            this._resizeBound = true;
+            const onResize = () => self.sync_table_viewport();
+            $(window).off("resize.contract").on("resize.contract", onResize);
+            document.addEventListener("ashan-layout-resize", onResize);
+        }
 
         // Company filter
         this.page.main.on("change", "#contract-company-select", function () {
@@ -362,11 +352,29 @@ class ProcurementContractWorkbench {
         $("#kpi-contract-out-amt").text(format_contract_money(k.outstanding_amount || 0));
     }
 
+    sync_table_viewport() {
+        const contractTable = this.page.main.find("#contract-data-table")[0];
+        const contractScroll = this.page.main.find("#contract-main-table-scroll")[0];
+        if (!window.AshanUI?.keyedTable) return;
+        if (contractTable) {
+            AshanUI.keyedTable.resetSort(contractTable);
+            AshanUI.keyedTable.syncCanonicalColgroup(contractTable);
+            AshanUI.keyedTable.syncStickyOffsets(contractTable);
+            if (contractScroll && contractTable.tHead) {
+                AshanUI.keyedTable.bindWheelScroll(contractScroll, contractTable.tHead);
+            }
+        }
+        if (contractScroll) {
+            AshanUI.keyedTable.scheduleViewportHeight(contractScroll, 24, 340, true);
+        }
+    }
+
     render_table() {
         const self = this;
         if (!this.contracts.length) {
             $("#contract-table-body").html('<tr><td colspan="15" class="contract-empty-cell">暂无匹配的采购合同记录</td></tr>');
             $("#contract-table-foot").empty();
+            this.sync_table_viewport();
             return;
         }
 
@@ -438,20 +446,7 @@ class ProcurementContractWorkbench {
         });
 
         $("#contract-table-body").html(bodyHtml);
-        const contractTable = document.getElementById("contract-data-table");
-        const contractScroll = document.getElementById("contract-main-table-scroll");
-        if (window.AshanUI?.keyedTable) {
-            if (contractTable) {
-                AshanUI.keyedTable.resetSort(contractTable);
-                AshanUI.keyedTable.syncStickyOffsets(contractTable);
-                if (contractScroll && contractTable.tHead) {
-                    AshanUI.keyedTable.bindWheelScroll(contractScroll, contractTable.tHead);
-                }
-            }
-            if (contractScroll) {
-                AshanUI.keyedTable.scheduleViewportHeight(contractScroll, 24, 340, true);
-            }
-        }
+        this.sync_table_viewport();
         if (window.AshanUI && typeof AshanUI.bindHoverTooltip === "function" && !this.page.main[0]._ashanHoverTooltipBound) {
             this.page.main[0]._ashanHoverTooltipBound = true;
             AshanUI.bindHoverTooltip(this.page.main);

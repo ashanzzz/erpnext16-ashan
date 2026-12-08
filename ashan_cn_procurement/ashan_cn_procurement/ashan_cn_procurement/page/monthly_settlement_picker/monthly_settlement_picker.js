@@ -38,12 +38,11 @@ class MonthlySettlementPicker {
     }
 
     show() {
-        this.adjust_table_height();
         const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
         if (globalComp && (this.companies.some((c) => c.name === globalComp) || globalComp === "All") && this.active_company !== globalComp) {
             this.active_company = globalComp;
             this._user_selected_match_status = false;
-            $("#monthly-company-select").val(globalComp);
+            $(this.page.body).find("#monthly-company-select").val(globalComp);
         }
         this.refresh_all();
     }
@@ -409,9 +408,9 @@ class MonthlySettlementPicker {
             minHeight: 360,
             getSelectors: () => ({
                 scrollEl: $(self.page.body).find("#monthly-main-table-scroll")[0],
-                thead: "#monthly-table-thead",
-                tbody: "#monthly-table-tbody",
-                tfoot: "#monthly-table-tfoot",
+                thead: $(self.page.body).find("#monthly-table-thead")[0],
+                tbody: $(self.page.body).find("#monthly-table-tbody")[0],
+                tfoot: $(self.page.body).find("#monthly-table-tfoot")[0],
             }),
             getRowKey: (r) => (self.view_mode === "detail" ? r.pri_name : r.pr_name),
             getHeaderSpec: () => {

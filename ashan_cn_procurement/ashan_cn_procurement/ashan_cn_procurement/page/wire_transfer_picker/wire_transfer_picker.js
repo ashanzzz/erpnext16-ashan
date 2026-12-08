@@ -46,14 +46,13 @@ class WireTransferPicker {
     }
 
     show() {
-        this.adjust_table_height();
         const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
         let companyChanged = false;
         if (globalComp && (this.companies.some((c) => c.name === globalComp) || globalComp === "All") && this.active_company !== globalComp) {
             this.active_company = globalComp;
             this.locked_company = null;
             this.selected_map.clear();
-            $("#wire-company-select").val(globalComp);
+            $(this.page.body).find("#wire-company-select").val(globalComp);
             companyChanged = true;
         }
         if (companyChanged || this.table_data === null || this.table_data === undefined) {
@@ -534,9 +533,9 @@ class WireTransferPicker {
             minHeight: 360,
             getSelectors: () => ({
                 scrollEl: $(self.page.body).find("#wire-main-table-scroll")[0],
-                thead: "#wire-table-thead",
-                tbody: "#wire-table-tbody",
-                tfoot: "#wire-table-tfoot",
+                thead: $(self.page.body).find("#wire-table-thead")[0],
+                tbody: $(self.page.body).find("#wire-table-tbody")[0],
+                tfoot: $(self.page.body).find("#wire-table-tfoot")[0],
             }),
             getRowKey: (r) => self.get_row_key(r),
             getHeaderSpec: () => ({
