@@ -2,10 +2,13 @@
 
 frappe.pages["material-request-workbench"].on_page_load = function (wrapper) {
     if (window.AshanProcurementWorkbench) {
-        window.AshanProcurementWorkbench.mount(wrapper, "request");
         if (window.frappe && frappe.require) {
-            frappe.require("form.bundle.js");
+            Promise.resolve(frappe.require("form.bundle.js")).then(() => {
+                window.AshanProcurementWorkbench.mount(wrapper, "request");
+            });
+            return;
         }
+        window.AshanProcurementWorkbench.mount(wrapper, "request");
         return;
     }
     frappe.require([

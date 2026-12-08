@@ -268,12 +268,8 @@
 .contract-workbench-container .picker-col-company-sticky,
 .contract-col-company-sticky {
     position: sticky !important;
-    left: 44px !important;
     z-index: 5 !important;
     background: #ffffff !important;
-    width: 72px !important;
-    min-width: 72px !important;
-    max-width: 72px !important;
     text-align: center !important;
     box-sizing: border-box !important;
 }
@@ -281,12 +277,8 @@
 .contract-workbench-container .picker-col-sticky-2,
 .contract-col-sticky-2 {
     position: sticky !important;
-    left: 116px !important;
     z-index: 5 !important;
     background: #ffffff !important;
-    width: 135px !important;
-    min-width: 130px !important;
-    max-width: 140px !important;
     box-shadow: 4px 0 8px -2px rgba(0, 0, 0, 0.06) !important;
     box-sizing: border-box !important;
 }
@@ -323,10 +315,6 @@
 .contract-main-table thead th.picker-col-company-sticky {
     background: #f8fafc !important;
     z-index: 25 !important;
-    left: 44px !important;
-    width: 72px !important;
-    min-width: 72px !important;
-    max-width: 72px !important;
     text-align: center !important;
     box-sizing: border-box !important;
 }
@@ -335,10 +323,6 @@
 .contract-main-table thead th.picker-col-sticky-2 {
     background: #f8fafc !important;
     z-index: 25 !important;
-    left: 116px !important;
-    width: 135px !important;
-    min-width: 130px !important;
-    max-width: 140px !important;
     padding: 8px 10px !important;
     box-shadow: 4px 0 8px -2px rgba(0, 0, 0, 0.06) !important;
     box-sizing: border-box !important;

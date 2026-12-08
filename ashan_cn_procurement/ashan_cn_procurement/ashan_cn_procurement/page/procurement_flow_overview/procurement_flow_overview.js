@@ -135,6 +135,19 @@ class ProcurementFlowOverview {
     bind_events() {
         const self = this;
 
+        const onPfoResize = () => {
+            const detailTable = self.$body.find("#pfo-detail-table")[0];
+            const detailScroll = detailTable ? detailTable.closest(".ashan-table-wrapper, .pfo-table-wrap") : null;
+            if (detailScroll && window.AshanUI?.keyedTable) {
+                AshanUI.keyedTable.scheduleViewportHeight(detailScroll, 24, 340);
+            }
+        };
+        if (!this._resizeBound) {
+            this._resizeBound = true;
+            $(window).off("resize.pfo").on("resize.pfo", onPfoResize);
+            document.addEventListener("ashan-layout-resize", onPfoResize);
+        }
+
         document.addEventListener("ashan-work-context-changed", (event) => {
             const nextCompany = event.detail?.company || "All";
             if (nextCompany === self.active_company) return;
@@ -549,8 +562,12 @@ class ProcurementFlowOverview {
         const detailScroll = detailTable ? detailTable.closest(".ashan-table-wrapper, .pfo-table-wrap") : null;
         if (detailTable && window.AshanUI?.keyedTable) {
             AshanUI.keyedTable.resetSort(detailTable);
+            AshanUI.keyedTable.syncCanonicalColgroup(detailTable);
             AshanUI.keyedTable.syncStickyOffsets(detailTable);
             if (detailScroll) {
+                if (detailTable.tHead) {
+                    AshanUI.keyedTable.bindWheelScroll(detailScroll, detailTable.tHead);
+                }
                 AshanUI.keyedTable.scheduleViewportHeight(detailScroll, 24, 340);
             }
         }
