@@ -52,6 +52,10 @@ from ashan_cn_procurement.overrides.purchase_invoice_tax import (
 )
 patch_transaction_base_zero_rate_validation()
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
+from ashan_cn_procurement.services.line_remark_guard import (
+    assert_mr_origin_remark_unchanged,
+    resolve_mr_origin_remark,
+)
 
 
 PROCUREMENT_STAGE_DOCUMENTS = {
@@ -1795,6 +1799,25 @@ def make_purchase_orders_from_mr_items(
             tax_amount = flt(user_row.get("tax_amount") if user_row.get("tax_amount") is not None else (amount * (tax_rate / 100.0)), 2)
             total_amount = flt(user_row.get("total_amount") if user_row.get("total_amount") is not None else (amount + tax_amount), 2)
 
+        expected_mr_remark = (db_row.custom_line_remark or "").strip()
+        explicit_user_remark = (
+            user_row.get("remarks")
+            if user_row.get("remarks") is not None
+            else user_row.get("custom_line_remark")
+        )
+        if expected_mr_remark and explicit_user_remark is not None:
+            if (str(explicit_user_remark) or "").strip() != expected_mr_remark:
+                frappe.throw(
+                    _("物料 [{0}] 源自购买申请 {1}，备注已锁定为「{2}」，禁止修改或清空！").format(
+                        db_row.item_code, db_row.mr_name, expected_mr_remark
+                    ),
+                    title=_("来源备注不可修改"),
+                )
+        locked_remarks = expected_mr_remark or (
+            (str(explicit_user_remark or "").strip())
+            or (user_row.get("description") or "").strip()
+        )
+
         supplier_groups[(row_company, target_supplier)].append({
             "db_row": db_row,
             "this_qty": this_qty,
@@ -1812,7 +1835,7 @@ def make_purchase_orders_from_mr_items(
                 or frappe.db.get_value("Item", db_row.item_code, "custom_guige_xinghao")
                 or ""
             ).strip(),
-            "description": user_row.get("remarks") or user_row.get("description") or db_row.custom_line_remark or "",
+            "description": locked_remarks,
         })
 
     created_orders = []
@@ -1994,7 +2017,16 @@ def update_quick_purchase_order(
             old_it = _pop_existing_row(it, old_by_name, old_by_code)
 
             item_spec = (it.get("spec") or it.get("custom_spec_model") or "").strip()
-            item_remarks = (it.get("remarks") or it.get("custom_line_remark") or it.get("description") or "").strip()
+            incoming_explicit_remark = (
+                it.get("remarks")
+                if it.get("remarks") is not None
+                else it.get("custom_line_remark")
+            )
+            item_remarks = (
+                (str(incoming_explicit_remark) if incoming_explicit_remark is not None else None)
+                or it.get("description")
+                or ""
+            ).strip()
 
             row_dict = {
                 "item_code": item_code,
@@ -2010,6 +2042,14 @@ def update_quick_purchase_order(
                 "material_request": getattr(old_it, "material_request", None),
                 "material_request_item": getattr(old_it, "material_request_item", None),
             }
+            _, mri_name, expected_mr_remark = resolve_mr_origin_remark(old_it or row_dict)
+            if mri_name and expected_mr_remark:
+                if incoming_explicit_remark is not None:
+                    assert_mr_origin_remark_unchanged(
+                        old_it or row_dict,
+                        incoming_remark=str(incoming_explicit_remark),
+                    )
+                item_remarks = expected_mr_remark
 
             if _meta_has("Purchase Order Item", "custom_spec_model"):
                 row_dict["custom_spec_model"] = item_spec
@@ -2140,7 +2180,16 @@ def update_quick_purchase_receipt(
             amount = flt(qty * rate, 2)
             total_amount += amount
             warehouse = (it.get("warehouse") or getattr(old_it, "warehouse", None) or "").strip()
-            remarks = (it.get("remarks") or it.get("custom_line_remark") or it.get("description") or "").strip()
+            incoming_explicit_remark = (
+                it.get("remarks")
+                if it.get("remarks") is not None
+                else it.get("custom_line_remark")
+            )
+            remarks = (
+                (str(incoming_explicit_remark) if incoming_explicit_remark is not None else None)
+                or it.get("description")
+                or ""
+            ).strip()
             item_spec = (it.get("spec") or it.get("custom_spec_model") or getattr(old_it, "custom_spec_model", "") or "").strip()
             mr_name, mri_name = _resolve_mr_provenance_for_pr_item(old_it)
 
@@ -2159,6 +2208,14 @@ def update_quick_purchase_receipt(
                 "material_request": mr_name,
                 "material_request_item": mri_name,
             }
+            _, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(row_dict)
+            if resolved_mri and expected_mr_remark:
+                if incoming_explicit_remark is not None:
+                    assert_mr_origin_remark_unchanged(
+                        row_dict,
+                        incoming_remark=str(incoming_explicit_remark),
+                    )
+                remarks = expected_mr_remark
 
             if _meta_has("Purchase Receipt Item", "custom_spec_model"):
                 row_dict["custom_spec_model"] = (it.get("spec") or getattr(old_it, "custom_spec_model", "") or "").strip()
@@ -3295,6 +3352,36 @@ def make_purchase_invoices_from_pr_items(
             total_amount = flt(user_row.get("total_amount") or (amount + tax_amount), 2)
             group_key = (row_company, db_row.supplier, None)
 
+        _, resolved_mri, expected_mr_remark = resolve_mr_origin_remark({
+            "material_request": db_row.material_request,
+            "material_request_item": db_row.material_request_item,
+            "purchase_order_item": db_row.purchase_order_item,
+            "pr_detail": db_row.name,
+        })
+        explicit_user_remark = (
+            user_row.get("remarks")
+            if user_row.get("remarks") is not None
+            else user_row.get("custom_line_remark")
+        )
+        if resolved_mri and expected_mr_remark:
+            if explicit_user_remark is not None:
+                assert_mr_origin_remark_unchanged(
+                    {
+                        "item_code": db_row.item_code,
+                        "material_request": db_row.material_request,
+                        "material_request_item": resolved_mri,
+                    },
+                    incoming_remark=str(explicit_user_remark),
+                )
+            locked_pi_remark = expected_mr_remark
+        else:
+            locked_pi_remark = (
+                (str(explicit_user_remark) if explicit_user_remark is not None else None)
+                or user_row.get("description")
+                or db_row.custom_line_remark
+                or ""
+            )
+
         supplier_groups[group_key].append({
             "db_row": db_row,
             "this_qty": this_qty,
@@ -3311,7 +3398,7 @@ def make_purchase_invoices_from_pr_items(
                 or frappe.db.get_value("Item", db_row.item_code, "custom_guige_xinghao")
                 or ""
             ).strip(),
-            "remarks": user_row.get("remarks") or user_row.get("description") or db_row.custom_line_remark or "",
+            "remarks": locked_pi_remark,
             "warehouse": user_row.get("warehouse") or db_row.warehouse,
         })
 
@@ -3496,7 +3583,16 @@ def update_quick_purchase_invoice(
             rate = flt(it.get("rate") or getattr(old_it, "rate", 0.0) or 0.0, 2)
             amount = flt(it.get("amount") or (qty * rate), 2)
             total_amount += amount
-            item_remarks = (it.get("remarks") or it.get("custom_line_remark") or it.get("description") or "").strip()
+            incoming_explicit_remark = (
+                it.get("remarks")
+                if it.get("remarks") is not None
+                else it.get("custom_line_remark")
+            )
+            item_remarks = (
+                (str(incoming_explicit_remark) if incoming_explicit_remark is not None else None)
+                or it.get("description")
+                or ""
+            ).strip()
             item_spec = (it.get("spec") or it.get("custom_spec_model") or getattr(old_it, "custom_spec_model", "") or "").strip()
             mr_name, mri_name = _resolve_mr_provenance_for_pi_item(old_it)
 
@@ -3519,6 +3615,14 @@ def update_quick_purchase_invoice(
                 "material_request": mr_name,
                 "material_request_item": mri_name,
             }
+            _, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(row_dict)
+            if resolved_mri and expected_mr_remark:
+                if incoming_explicit_remark is not None:
+                    assert_mr_origin_remark_unchanged(
+                        row_dict,
+                        incoming_remark=str(incoming_explicit_remark),
+                    )
+                item_remarks = expected_mr_remark
 
             if _meta_has("Purchase Invoice Item", "custom_spec_model"):
                 row_dict["custom_spec_model"] = (it.get("spec") or getattr(old_it, "custom_spec_model", "") or "").strip()
