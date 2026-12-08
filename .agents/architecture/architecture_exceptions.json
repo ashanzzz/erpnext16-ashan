@@ -425,6 +425,39 @@
         "cross-domain",
         "large-change"
       ]
+    },
+    {
+      "id": "ARCH-2026-1208",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Fix payroll/billing CSS height overrides & lifecycle refresh (#62), procurement/contract/picker skeleton race & colgroup conflicts (#63), and remaining page lifecycle/layout/emoji defects (#64).",
+      "allowed_domains": [
+        "shared_ui",
+        "payroll_qifu",
+        "payroll_jizhong",
+        "procurement",
+        "reimbursement",
+        "stock",
+        "closing",
+        "oil_card",
+        "platform",
+        "property",
+        "other_business",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/**",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/jizhong_employee_type_policy/jizhong_employee_type_policy_list.js",
+        "ashan_cn_procurement/ashan_cn_procurement/fixtures/custom_html_block.js",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "tests/**"
+      ],
+      "capabilities": [
+        "cross-domain",
+        "large-change"
+      ]
     }
   ]
 }
