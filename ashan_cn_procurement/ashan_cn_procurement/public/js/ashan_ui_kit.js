@@ -1874,7 +1874,7 @@
 (function () {
     "use strict";
 
-    const ENGINE_VERSION = "1.2.0";
+    const ENGINE_VERSION = "1.3.0";
     const STORAGE_PREFIX = "ashan_table_layout_v3";
     const SUPPORTED_TABLES = [
         { route: "material-request-workbench", selector: "#picker-data-table", label: "物料申请" },
@@ -1884,7 +1884,6 @@
         { route: "monthly-settlement-picker", selector: "#monthly-data-table", label: "月结补录" },
         { route: "wire-transfer-picker", selector: "#wire-data-table", label: "自办电汇" },
         { route: "reimbursement-picker", selector: "#reim-data-table", label: "整算申请" },
-        { route: "qifu-hr-salary-workbench", selector: "#salary-data-table", label: "外部实发工资" },
     ];
 
     function routeString() {
@@ -2005,8 +2004,8 @@
                     index,
                     visible: true,
                     isFixedSticky: true,
-                    fixedPx: 44,
-                    width: 44,
+                    fixedPx: stickyPx,
+                    width: stickyPx,
                     lockedVisible: true,
                 };
             }
@@ -2131,6 +2130,7 @@
     }
 
     function ensureColgroup(table, count) {
+        table.querySelectorAll(":scope > colgroup:not(.ashan-layout-colgroup)").forEach((el) => el.remove());
         let group = table.querySelector(":scope > colgroup.ashan-layout-colgroup");
         if (!group) {
             group = document.createElement("colgroup");
@@ -2142,11 +2142,11 @@
         return group;
     }
 
-    function applyLayout(instance) {
+    function applyLayout(instance, skipCanonicalFallback) {
         const table = instance.table;
-        if (!table || !document.documentElement.contains(table)) return;
+        if (!table || !document.documentElement.contains(table)) return false;
         const current = inferColumns(table);
-        if (!current.length) return;
+        if (!current.length) return false;
 
         // If the view mode changed, use a different layout scope automatically.
         const sig = signature(current);
@@ -2157,18 +2157,23 @@
             instance.layout = readLayout(instance.key, current) || defaultLayout(current);
         }
 
-        // Only apply layout management if the user has customized columns (saved in localStorage).
-        // Otherwise, allow the table's native CSS atomic classes (col-w-*) to dictate stable, beautiful widths.
+        // Only apply custom layout management if the user has customized columns (saved in localStorage).
+        // Otherwise, let syncCanonicalColgroup handle canonical sizing cleanly in one single pass.
         const isCustomized = Boolean(window.localStorage.getItem(instance.key));
         if (!isCustomized) {
-            table.classList.remove("ashan-layout-managed");
+            table.classList.remove("ashan-layout-managed", "ashan-layout-density-compact", "ashan-layout-nowrap");
+            table.style.removeProperty("--ashan-layout-total");
             const cg = table.querySelector(":scope > colgroup.ashan-layout-colgroup");
             if (cg) cg.remove();
-            if (window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.syncCanonicalColgroup === "function") {
-                AshanUI.keyedTable.syncCanonicalColgroup(table);
+            table.querySelectorAll(".ashan-layout-hidden-col").forEach((cell) => {
+                cell.classList.remove("ashan-layout-hidden-col");
+                cell.removeAttribute("aria-hidden");
+            });
+            if (!skipCanonicalFallback && window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.syncCanonicalColgroup === "function") {
+                AshanUI.keyedTable.syncCanonicalColgroup(table, true);
             }
             instance.refreshBar();
-            return;
+            return false;
         }
 
         const layout = instance.layout;
@@ -2181,6 +2186,9 @@
         const flexTotal = flexibleLayout.reduce((sum, c) => sum + Number(c.width || 0), 0) || 100;
         const total = Math.max(100, visibleTotal(layout));
         table.style.setProperty("--ashan-layout-total", `${total}%`);
+        table.classList.remove("ashan-canonical-table-fit");
+        table.style.removeProperty("width");
+        table.style.removeProperty("min-width");
         table.classList.add("ashan-layout-managed");
         table.classList.toggle("ashan-layout-density-compact", layout.density === "compact");
         table.classList.toggle("ashan-layout-nowrap", layout.wrap === false);
@@ -2219,6 +2227,7 @@
             AshanUI.keyedTable.syncStickyOffsets(table);
         }
         instance.refreshBar();
+        return true;
     }
 
     function findActionBar(table) {
@@ -2393,8 +2402,9 @@
         dialog.show();
     }
 
-    function mount(config, table) {
-        if (!table || table.dataset.ashanLayoutEngineMounted === "1") return null;
+    function ensureInstance(config, table) {
+        if (!table) return null;
+        if (table._ashanTableLayoutInstance) return table._ashanTableLayoutInstance;
         const cols = inferColumns(table);
         if (!cols.length) return null;
         const route = config.route;
@@ -2409,8 +2419,6 @@
             key: storageKey(route, table.id, sig),
             layout: null,
             bar: null,
-            observer: null,
-            refreshing: false,
             refreshBar() {
                 const card = this.table.closest(".ashan-table-card, .picker-table-wrapper, .contract-table-wrap");
                 if (card) {
@@ -2440,7 +2448,6 @@
             },
         };
         instance.layout = readLayout(instance.key, cols) || defaultLayout(cols);
-        // Ensure no bar exists inside the table card
         const card = table.closest(".ashan-table-card, .picker-table-wrapper, .contract-table-wrap");
         if (card) {
             const oldBars = card.querySelectorAll(".ashan-table-layout-bar");
@@ -2448,15 +2455,33 @@
         }
         table.dataset.ashanLayoutEngineMounted = "1";
         table._ashanTableLayoutInstance = instance;
-        instance.observer = new MutationObserver(() => {
-            if (instance.refreshing) return;
-            instance.refreshing = true;
-            window.requestAnimationFrame(() => {
-                applyLayout(instance);
-                instance.refreshing = false;
-            });
-        });
-        instance.observer.observe(table, { childList: true, subtree: true });
+        return instance;
+    }
+
+    function findSupportedConfig(table) {
+        if (!table) return null;
+        const route = routeString();
+        for (let i = 0; i < SUPPORTED_TABLES.length; i += 1) {
+            const config = SUPPORTED_TABLES[i];
+            if (route.includes(config.route) && table.matches && table.matches(config.selector)) {
+                return config;
+            }
+        }
+        return null;
+    }
+
+    function syncTableSync(table, skipCanonicalFallback) {
+        const config = findSupportedConfig(table);
+        if (!config) return false;
+        const instance = ensureInstance(config, table);
+        if (!instance) return false;
+        return applyLayout(instance, skipCanonicalFallback);
+    }
+
+    function mount(config, table) {
+        if (!table || table.dataset.ashanLayoutEngineMounted === "1") return null;
+        const instance = ensureInstance(config, table);
+        if (!instance) return null;
         applyLayout(instance);
         return instance;
     }
@@ -2469,14 +2494,20 @@
         });
     }
 
-    let scanTimer = null;
+    let scanQueued = false;
     function scheduleScan() {
-        window.clearTimeout(scanTimer);
-        scanTimer = window.setTimeout(scan, 80);
+        if (scanQueued) return;
+        scanQueued = true;
+        window.queueMicrotask(() => {
+            scanQueued = false;
+            scan();
+        });
     }
 
+    window.AshanUI._syncTableCustomLayout = (table) => syncTableSync(table, true);
+
     function start() {
-        scheduleScan();
+        scan();
         const root = document.querySelector(".desk-container") || document.body;
         if (root) {
             const observer = new MutationObserver(scheduleScan);
@@ -5817,9 +5848,13 @@
             return { elastic: false, px: 120 };
         }
 
-        function syncCanonicalColgroup(tableTarget) {
+        function syncCanonicalColgroup(tableTarget, skipCustomSync) {
             const table = resolveEl(tableTarget);
             if (!table) return;
+            if (!skipCustomSync && typeof window.AshanUI._syncTableCustomLayout === "function") {
+                const handledCustom = window.AshanUI._syncTableCustomLayout(table);
+                if (handledCustom) return;
+            }
             const staleCanonical = table.querySelector(":scope > colgroup.ashan-canonical-colgroup");
             if (table.classList.contains("ashan-layout-managed")) {
                 if (staleCanonical) staleCanonical.remove();
@@ -5828,6 +5863,8 @@
                 table.style.removeProperty("min-width");
                 return;
             }
+            // Enforce single <colgroup>: remove any extra inline or stale layout colgroup before managing canonical colgroup
+            table.querySelectorAll(":scope > colgroup:not(.ashan-canonical-colgroup)").forEach((el) => el.remove());
             const headRow = table.tHead && table.tHead.rows && table.tHead.rows[0];
             if (!headRow || !headRow.cells || !headRow.cells.length) return;
 
