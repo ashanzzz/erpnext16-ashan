@@ -367,6 +367,64 @@
         "cross-domain",
         "large-change"
       ]
+    },
+    {
+      "id": "ARCH-2026-1206",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Close downstream remark mutability and provenance gaps across reimbursement picker, Reimbursement Request, Stock Entry material issue, and wire transfer receipt (#68).",
+      "allowed_domains": [
+        "platform",
+        "reimbursement",
+        "procurement",
+        "other_business",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/patches.txt",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_5/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/reimbursement_picker/reimbursement_picker.js",
+        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/reimbursement_request/reimbursement_request.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/procurement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/wire_transfer_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/line_remark_guard.py",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "tests/**"
+      ],
+      "capabilities": [
+        "hooks",
+        "migration",
+        "cross-domain",
+        "large-change"
+      ]
+    },
+    {
+      "id": "ARCH-2026-1207",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Unify shared table layout pipeline (#60) and fix zero-width pre-layout / sidebar collapse reflow (#61).",
+      "allowed_domains": [
+        "shared_ui",
+        "navigation",
+        "tax_invoice",
+        "other_business",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_ui_kit.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/ashan_ui_kit.css",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_cn_sidebar_v2.js",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/tax_invoice_center/tax_invoice_center.js",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "tests/**"
+      ],
+      "capabilities": [
+        "cross-domain",
+        "large-change"
+      ]
     }
   ]
 }
