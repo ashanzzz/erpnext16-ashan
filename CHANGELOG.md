@@ -2,6 +2,16 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.3] - 2026-12-08
+
+### Fixed
+- **前端表格首帧排版、侧栏重排与页面生命周期修复（#60 / #61 / #62 / #63 / #64）**：
+  - 将 `AshanUI.TableLayoutEngine` 自定义列宽/显隐配置合入 `syncCanonicalColgroup` 同步首帧渲染，取消 80ms `MutationObserver` 延迟二次重排并清理失效选择器 `#salary-data-table`，强制单表唯一 `<colgroup>`（#60）。
+  - 为 `syncCanonicalColgroup` / `syncStickyOffsets` / `scheduleViewportHeight` 补齐隐藏与零宽预排版防护，并在侧边栏折叠/展开与容器尺寸变化时通过 `ResizeObserver` 与事件联动触发重排（#61）。
+  - 移除 `ashan_domain_refactor.css` 对薪酬动态表高变量的 `!important` 覆盖，修复祺富 Tab 高度时机、后台轮询定时器泄漏、`payroll-settlement-workbench` `on_page_show` 方法名及账单工作台页面回访刷新（#62）。
+  - 消除采购/合同/结算工作台骨架初始化竞态与双 `<colgroup>`/固定 `left` 冲突，作用域化 Picker 表格选择器并修复 `material_request_workbench` 异步 `require`（#63）。
+  - 修复出库工作台 `frappe.require` 未等待、库存流水 `max-height`/`height` 冲突、月度封账冻结与滚轮绑定、油卡台账重复 `class=`、报销弹窗粘性表头、`Purchase Invoice` 列表覆盖及各工作台定时器与装饰性 Emoji 清理（#64）。
+
 ## [2.0.2] - 2026-12-08
 
 ### Fixed
