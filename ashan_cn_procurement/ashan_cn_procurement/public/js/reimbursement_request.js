@@ -24,11 +24,11 @@
     // The app bundle can load after a directly-opened form has refreshed.
     // A form custom button survives form refresh/save; page secondary actions do not.
     frappe.router.on("change", () => {
-        window.setTimeout(() => {
+        window.requestAnimationFrame(() => {
             add_unpaid_invoice_action(window.cur_frm);
             add_print_voucher_action(window.cur_frm);
             add_quick_pay_action(window.cur_frm);
-        }, 150);
+        });
     });
 
     function add_print_voucher_action(frm) {
@@ -99,7 +99,7 @@
                 .rr-picker-toolbar { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; }
                 .rr-picker-status { color: var(--text-muted); font-size: 12px; flex: 1; }
                 .rr-picker-scroll { max-height: 480px; overflow: auto; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); }
-                .rr-picker-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+                .rr-picker-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
                 .rr-picker-table th, .rr-picker-table td { padding: 9px 8px; border-bottom: 1px solid var(--border-color); vertical-align: top; }
                 .rr-picker-table th { position: sticky; top: 0; z-index: 1; background: var(--fg-color); color: var(--text-muted); font-weight: 600; white-space: nowrap; }
                 .rr-picker-table tr.rr-picker-row { cursor: pointer; }
@@ -418,12 +418,12 @@
                     if (importedItems.length) remove_empty_invoice_item_rows(frm);
                     importedItems.forEach((item) => frm.add_child("invoice_items", item));
                     frm.refresh_field("invoice_items");
+                    dialog.hide();
+                    add_unpaid_invoice_action(frm);
                 } else {
-                    frm.reload_doc();
+                    Promise.resolve(frm.reload_doc()).then(() => add_unpaid_invoice_action(frm));
+                    dialog.hide();
                 }
-                dialog.hide();
-                add_unpaid_invoice_action(frm);
-                if (!isNew) window.setTimeout(() => add_unpaid_invoice_action(frm), 700);
                 frappe.show_alert({
                     message: __("已导入 {0} 行，可报销合计 {1}。", [result.imported_count || 0, format_yuan(result.imported_amount || 0)]),
                     indicator: "green",
@@ -507,12 +507,12 @@
                     );
                 });
 
-                window.setTimeout(() => {
+                window.requestAnimationFrame(() => {
                     const $groupBtn = frm.page.wrapper.find(`.custom-actions .btn-group:contains("${group_label}")`).find(".btn");
                     if ($groupBtn && $groupBtn.length) {
                         $groupBtn.addClass("btn-primary");
                     }
-                }, 150);
+                });
             },
         });
     }

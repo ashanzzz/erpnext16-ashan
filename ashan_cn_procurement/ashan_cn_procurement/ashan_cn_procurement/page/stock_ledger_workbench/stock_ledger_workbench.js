@@ -70,6 +70,10 @@ class StockLedgerWorkbench {
     }
 
     on_show() {
+        const tbl = this.$body.find('.sl-table-scroll-container table')[0];
+        if (tbl && window.AshanUI?.keyedTable) {
+            AshanUI.keyedTable.syncStickyOffsets(tbl);
+        }
         this.adjust_table_height();
     }
 
@@ -584,10 +588,15 @@ class StockLedgerWorkbench {
     adjust_table_height() {
         const container = this.$body.find('.sl-table-scroll-container');
         if (!container.length) return;
-        const rect = container[0].getBoundingClientRect();
-        const availableHeight = window.innerHeight - rect.top - 36;
-        if (availableHeight > 250) {
-            container.css('max-height', availableHeight + 'px');
+        container.css('max-height', '');
+        if (window.AshanUI?.keyedTable) {
+            AshanUI.keyedTable.scheduleViewportHeight(container[0], 24, 340);
+        } else {
+            const rect = container[0].getBoundingClientRect();
+            const availableHeight = window.innerHeight - rect.top - 24;
+            if (availableHeight > 340) {
+                container.css('height', availableHeight + 'px');
+            }
         }
     }
 

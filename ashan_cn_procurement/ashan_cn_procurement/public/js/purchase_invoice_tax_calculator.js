@@ -746,10 +746,11 @@ frappe.ui.form.on("Purchase Invoice Item", {
     },
     item_code: function(frm, cdt, cdn) {
         var row = locals[cdt][cdn];
-        setTimeout(function() {
+        clean_item_html_description(row);
+        window.requestAnimationFrame(function() {
             clean_item_html_description(row);
             frm.refresh_field("items");
-        }, 120);
+        });
     }
 });
 

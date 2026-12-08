@@ -459,7 +459,7 @@
           recordMyBizClick(k);
           if (getMyBizAutoSort()) {
             // Defer re-render so frappe.set_route runs first
-            setTimeout(() => renderMyBizStrip(), 50);
+            window.requestAnimationFrame(() => renderMyBizStrip());
           }
         }
       });
@@ -1090,7 +1090,7 @@
             }
           }
 
-          setTimeout(adjustDualPanelsHeight, 50);
+          window.requestAnimationFrame(adjustDualPanelsHeight);
         }
       }
     });
@@ -1287,7 +1287,7 @@
               if (item) openComplianceActionDialog(item);
             });
           });
-          setTimeout(adjustDualPanelsHeight, 50);
+          window.requestAnimationFrame(adjustDualPanelsHeight);
         }
       }
     });

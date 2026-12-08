@@ -99,7 +99,7 @@ class AshanPayrollWorkbench {
                 <!-- 1. 严格统一单行全能控制栏 -->
                 <div class="payroll-unified-header-bar">
                     <div class="payroll-header-left">
-                        <div class="payroll-header-title">👥 人事与薪酬月结</div>
+                        <div class="payroll-header-title">人事与薪酬月结</div>
                         <div class="payroll-save-status-capsule draft" id="payroll-status-capsule">
                             <span class="status-dot">🟡</span> <span class="status-text">草稿录入中</span>
                         </div>
@@ -111,7 +111,7 @@ class AshanPayrollWorkbench {
 
                         <!-- 个税计税起始月份胶囊 (支持手动灵活设定) -->
                         <div class="payroll-period-capsule" style="background:#fef3c7;border-color:#fde68a;" title="可手动设定个税计税累计起始月份">
-                            <span style="font-size:11px;font-weight:700;color:#92400e;padding:0 2px;">🏛️ 个税起始:</span>
+                            <span class="ashan-payroll-tax-start-label">个税起始:</span>
                             <select class="payroll-period-select" id="sel-tax-start-month" style="color:#92400e;font-weight:700;">
                                 ${this.getTaxCycleMonthOptions().map(month => `
                                     <option value="${month}" ${month === this.taxCycleStartMonth ? 'selected' : ''}>${month}</option>
@@ -134,22 +134,22 @@ class AshanPayrollWorkbench {
                     <div class="payroll-header-right">
                         <!-- 祺富专属：导入老板娘工资表 -->
                         <button type="button" class="payroll-btn-compact payroll-btn-warning" id="btn-import-boss-sheet" style="display:none;">
-                            📥 导入老板娘工资表
+                            导入老板娘工资表
                         </button>
                         <button type="button" class="payroll-btn-compact payroll-btn-primary" id="btn-export-excel">
-                            📥 导出 1:1 Excel
+                            导出 1:1 Excel
                         </button>
                         <button type="button" class="payroll-btn-compact payroll-btn-secondary" id="btn-print-a4">
-                            🖨️ A4签收单
+                            A4签收单
                         </button>
                         <button type="button" class="payroll-btn-compact payroll-btn-secondary" id="btn-print-envelope">
-                            ✉️ 信封工资条
+                            信封工资条
                         </button>
                         <button type="button" class="payroll-btn-compact payroll-btn-secondary" id="btn-manual-save">
-                            💾 保存草稿
+                            保存草稿
                         </button>
                         <button type="button" class="payroll-btn-compact payroll-btn-success" id="btn-finalize">
-                            ✅ 核定锁定
+                            核定锁定
                         </button>
                     </div>
                 </div>
@@ -161,12 +161,12 @@ class AshanPayrollWorkbench {
 
                 <!-- 3. 分段选项卡 (≤4选项 1次点击即达) -->
                 <div class="payroll-view-segmented-tabs" id="payroll-view-tabs">
-                    <div class="payroll-view-tab active" data-view="summary">📊 工资核定总表 (全明细)</div>
-                    <div class="payroll-view-tab" data-view="attendance">📅 考勤与工时明细</div>
-                    <div class="payroll-view-tab" data-view="insurance">🛡️ 五险一金核算</div>
-                    <div class="payroll-view-tab" data-view="tax">🏛️ 个人所得税累计</div>
-                    <div class="payroll-view-tab" data-view="cash">💵 现金零钞配钞表</div>
-                    <div class="payroll-view-tab" data-view="workflow" style="background:#e0f2fe;color:#0369a1;font-weight:700;">🧭 业务操作流程导图</div>
+                    <div class="payroll-view-tab active" data-view="summary">工资核定总表 (全明细)</div>
+                    <div class="payroll-view-tab" data-view="attendance">考勤与工时明细</div>
+                    <div class="payroll-view-tab" data-view="insurance">五险一金核算</div>
+                    <div class="payroll-view-tab" data-view="tax">个人所得税累计</div>
+                    <div class="payroll-view-tab" data-view="cash">现金零钞配钞表</div>
+                    <div class="payroll-view-tab ashan-payroll-tab-workflow" data-view="workflow">业务操作流程导图</div>
                 </div>
 
                 <!-- 4. 数据表格容器 -->
@@ -324,27 +324,27 @@ class AshanPayrollWorkbench {
 
         const html = `
             <div class="payroll-kpi-card">
-                <div class="payroll-kpi-label">👥 计薪人数</div>
+                <div class="payroll-kpi-label">计薪人数</div>
                 <div class="payroll-kpi-value">${sum.headcount || 0} <span style="font-size:12px;color:#64748b;font-weight:400;">人</span></div>
             </div>
             <div class="payroll-kpi-card">
-                <div class="payroll-kpi-label">💰 应发薪资总额</div>
+                <div class="payroll-kpi-label">应发薪资总额</div>
                 <div class="payroll-kpi-value gross">¥ ${(sum.total_gross_pay || 0).toLocaleString('zh-CN', {minimumFractionDigits: 2})}</div>
             </div>
             <div class="payroll-kpi-card">
-                <div class="payroll-kpi-label">🛡️ 五险一金个人扣缴</div>
+                <div class="payroll-kpi-label">五险一金个人扣缴</div>
                 <div class="payroll-kpi-value">¥ ${((sum.total_social_security_p || 0) + (sum.total_housing_fund_p || 0)).toLocaleString('zh-CN', {minimumFractionDigits: 2})}</div>
             </div>
             <div class="payroll-kpi-card">
-                <div class="payroll-kpi-label">🏛️ 代扣个税总额</div>
+                <div class="payroll-kpi-label">代扣个税总额</div>
                 <div class="payroll-kpi-value tax">¥ ${(sum.total_individual_tax || 0).toLocaleString('zh-CN', {minimumFractionDigits: 2})}</div>
             </div>
             <div class="payroll-kpi-card">
-                <div class="payroll-kpi-label">💵 实发工资总额</div>
+                <div class="payroll-kpi-label">实发工资总额</div>
                 <div class="payroll-kpi-value net">¥ ${(sum.total_net_pay || 0).toLocaleString('zh-CN', {minimumFractionDigits: 2})}</div>
             </div>
             <div class="payroll-kpi-card">
-                <div class="payroll-kpi-label">🏢 企业人工总成本</div>
+                <div class="payroll-kpi-label">企业人工总成本</div>
                 <div class="payroll-kpi-value cost">¥ ${(sum.total_company_cost || 0).toLocaleString('zh-CN', {minimumFractionDigits: 2})}</div>
             </div>
         `;
@@ -383,10 +383,10 @@ class AshanPayrollWorkbench {
                 <!-- 阶段 1: 业务模式对比与概览 -->
                 <div class="payroll-flow-card" style="border-left: 4px solid #0284c7;">
                     <div class="payroll-flow-title">
-                        🏢 ${this.currentCompany} · 薪酬与财税月结端到端业务流水线
+                        ${this.currentCompany} · 薪酬与财税月结端到端业务流水线
                     </div>
                     <div style="font-size:12.5px;color:#475569;margin-bottom:16px;">
-                        💡 本系统完整复刻并数字化重构了 Excel 宏业务模型。点击以下任意流水线节点，可直达对应数据台账进行查看与快速调整：
+                        本系统完整复刻并数字化重构了 Excel 宏业务模型。点击以下任意流水线节点，可直达对应数据台账进行查看与快速调整：
                     </div>
 
                     ${!isQifu ? `
@@ -394,14 +394,14 @@ class AshanPayrollWorkbench {
                         <div class="payroll-pipeline-grid">
                             <div class="payroll-step-node" data-target-view="attendance">
                                 <div class="payroll-step-badge">1</div>
-                                <div class="payroll-step-name">📅 法定日历与工时考勤</div>
+                                <div class="payroll-step-name">法定日历与工时考勤</div>
                                 <div class="payroll-step-desc">
                                     读取 365 天法定日历，自动计算当月满勤天数（如 21天/168h）与制度工时（172h），采集 1.5x/2.0x/3.0x 加班。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-target-view="summary">
                                 <div class="payroll-step-badge">2</div>
-                                <div class="payroll-step-name">🧮 双模正反薪资核算</div>
+                                <div class="payroll-step-name">双模正反薪资核算</div>
                                 <div class="payroll-step-desc">
                                     <b>动态正算法</b>：基本工时比例折算+加班+补贴+绩效+餐补。<br>
                                     <b>管理岗倒推法</b>：输入实发净工资，自动反推税前应发与个税。
@@ -409,28 +409,28 @@ class AshanPayrollWorkbench {
                             </div>
                             <div class="payroll-step-node" data-target-view="insurance">
                                 <div class="payroll-step-badge">3</div>
-                                <div class="payroll-step-name">🛡️ 五险一金精确扣缴</div>
+                                <div class="payroll-step-name">五险一金精确扣缴</div>
                                 <div class="payroll-step-desc">
                                     社保个人 8%+2%+0.5%+21大额，企业承担 16%+10%+0.5%+0.5%+0.55%；公积金个人 5% + 企业 5%。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-target-view="tax">
                                 <div class="payroll-step-badge">4</div>
-                                <div class="payroll-step-name">🏛️ 中国个税累计预扣法</div>
+                                <div class="payroll-step-name">中国个税累计预扣法</div>
                                 <div class="payroll-step-desc">
                                     支持手动指定计税起始月（如 2026-01 或 2025-12），累计 5000xN 免征额与专项扣除，按 7 级累进税率计税。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-target-view="cash">
                                 <div class="payroll-step-badge">5</div>
-                                <div class="payroll-step-name">💵 现金零钞配钞与提现</div>
+                                <div class="payroll-step-name">现金零钞配钞与提现</div>
                                 <div class="payroll-step-desc">
                                     将每位员工实发工资自动拆解为 100/50/20/10/5/1 元钞票张数清单与全公司提现汇总。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-action="print-a4">
                                 <div class="payroll-step-badge">6</div>
-                                <div class="payroll-step-name">🖨️ 单证打印与 1:1 Excel</div>
+                                <div class="payroll-step-name">单证打印与 1:1 Excel</div>
                                 <div class="payroll-step-desc">
                                     一键生成 A4 员工签收单、DL 信封工资条，并可流式导出完整 1:1 多 Sheet 薪酬台账 Excel。
                                 </div>
@@ -441,14 +441,14 @@ class AshanPayrollWorkbench {
                         <div class="payroll-pipeline-grid">
                             <div class="payroll-step-node" data-action="import-boss">
                                 <div class="payroll-step-badge" style="background:#d97706;">1</div>
-                                <div class="payroll-step-name">📥 老板娘工资表智能导入</div>
+                                <div class="payroll-step-name">老板娘工资表智能导入</div>
                                 <div class="payroll-step-desc">
                                     一键上传车间发薪 Excel，系统自动识别并提取作业天数、天工资、全勤奖(100元)、加班费、达标工资、职位补贴与房车补。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-target-view="summary">
                                 <div class="payroll-step-badge" style="background:#d97706;">2</div>
-                                <div class="payroll-step-name">⚖️ 发薪与记账双轨核定</div>
+                                <div class="payroll-step-name">发薪与记账双轨核定</div>
                                 <div class="payroll-step-desc">
                                     <b>发薪轨</b>：天工资+全勤+达标+职位房车补-扣款 = 实发。<br>
                                     <b>记账轨</b>：合规申报税前收入，分离社保公积金扣缴。
@@ -456,28 +456,28 @@ class AshanPayrollWorkbench {
                             </div>
                             <div class="payroll-step-node" data-target-view="insurance">
                                 <div class="payroll-step-badge" style="background:#d97706;">3</div>
-                                <div class="payroll-step-name">🛡️ 祺富社保与公积金核定</div>
+                                <div class="payroll-step-name">祺富社保与公积金核定</div>
                                 <div class="payroll-step-desc">
                                     社保基数 5124 (个人扣 559.02)，公积金基数 2320 (个人扣 116.00)，企业承担分别入账。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-target-view="tax">
                                 <div class="payroll-step-badge" style="background:#d97706;">4</div>
-                                <div class="payroll-step-name">🏛️ 自定义起始月个税计算</div>
+                                <div class="payroll-step-name">自定义起始月个税计算</div>
                                 <div class="payroll-step-desc">
                                     支持灵活配置个税起始月（如 2026-01 / 2025-12），年度累计预扣免征额与专项扣除。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-target-view="cash">
                                 <div class="payroll-step-badge" style="background:#d97706;">5</div>
-                                <div class="payroll-step-name">💵 车间发薪现金配钞清单</div>
+                                <div class="payroll-step-name">车间发薪现金配钞清单</div>
                                 <div class="payroll-step-desc">
                                     自动拆解每位工人的现金实发金额为 100/50/20/10/5/1 元零钞张数，生成银行提现汇总。
                                 </div>
                             </div>
                             <div class="payroll-step-node" data-action="export-excel">
                                 <div class="payroll-step-badge" style="background:#d97706;">6</div>
-                                <div class="payroll-step-name">📑 导出 1:1 Excel 记账台账</div>
+                                <div class="payroll-step-name">导出 1:1 Excel 记账台账</div>
                                 <div class="payroll-step-desc">
                                     流式导出包含《工资核定总表》、《现金配钞表》的 1:1 标准 Excel 文件。
                                 </div>
@@ -797,7 +797,7 @@ class AshanPayrollWorkbench {
         const self = this;
         const $cap = this.page.main.find('#payroll-status-capsule');
         $cap.attr('class', 'payroll-save-status-capsule saving')
-            .html(`<span class="status-dot">🔄</span> <span class="status-text">${isManual ? '正在保存...' : '正在自动保存...'}</span>`);
+            .html(`<span class="status-dot"></span> <span class="status-text">${isManual ? '正在保存...' : '正在自动保存...'}</span>`);
 
         self.data.tax_cycle_start_month = self.taxCycleStartMonth;
 
@@ -823,14 +823,14 @@ class AshanPayrollWorkbench {
     open_boss_sheet_upload_dialog() {
         const self = this;
         const dlg = new frappe.ui.Dialog({
-            title: '📥 上传并导入老板娘工资表 (祺富车间发薪)',
+            title: '上传并导入老板娘工资表 (祺富车间发薪)',
             fields: [
                 {
                     fieldtype: 'HTML',
                     fieldname: 'help_info',
                     options: `
                         <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 14px;border-radius:6px;margin-bottom:12px;font-size:12.5px;color:#166534;">
-                            💡 <b>智能解析说明</b>：支持上传 <code>.xlsx</code> / <code>.xls</code> / <code>.xlsm</code> 表格。系统将自动智能识别并提取【作业天数、天工资、全勤奖、加班费、达标工资、职位补贴、房车补、扣除】等列，并与员工档案智能关联。
+                            <b>智能解析说明</b>：支持上传 <code>.xlsx</code> / <code>.xls</code> / <code>.xlsm</code> 表格。系统将自动智能识别并提取【作业天数、天工资、全勤奖、加班费、达标工资、职位补贴、房车补、扣除】等列，并与员工档案智能关联。
                         </div>
                     `
                 },
@@ -890,7 +890,7 @@ class AshanPayrollWorkbench {
     open_finalize_confirm() {
         const self = this;
         frappe.confirm(
-            `<b>⚠️ 确定核定并锁定【${self.currentCompany}】${self.currentPeriod} 薪资？</b><br><br>锁定后将生成正式发放台账，防止被误篡改。`,
+            `<b>确定核定并锁定【${self.currentCompany}】${self.currentPeriod} 薪资？</b><br><br>锁定后将生成正式发放台账，防止被误篡改。`,
             () => {
                 self.data.tax_cycle_start_month = self.taxCycleStartMonth;
                 frappe.call({
@@ -1007,7 +1007,7 @@ class AshanPayrollWorkbench {
         `;
 
         const dlg = new frappe.ui.Dialog({
-            title: isA4 ? '🖨️ A4 员工工资发放签收单预览与打印' : '✉️ DL 员工信封工资条预览与打印',
+            title: isA4 ? 'A4 员工工资发放签收单预览与打印' : 'DL 员工信封工资条预览与打印',
             fields: [
                 {
                     fieldname: 'print_html',

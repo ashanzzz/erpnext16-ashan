@@ -281,6 +281,17 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
     `;
 
     $container.html(tableHtml);
+    const pendingScroll = $container.find('.mcc-table-wrapper')[0];
+    const pendingTable = $container.find('table.mcc-table')[0];
+    if (pendingTable && window.AshanUI?.keyedTable) {
+      AshanUI.keyedTable.syncStickyOffsets(pendingTable);
+      if (pendingScroll && pendingTable.tHead) {
+        AshanUI.keyedTable.bindWheelScroll(pendingScroll, pendingTable.tHead);
+      }
+      if (pendingScroll) {
+        AshanUI.keyedTable.scheduleViewportHeight(pendingScroll, 24, 340);
+      }
+    }
     bindTableEvents($container);
   }
 
@@ -363,6 +374,17 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
     `;
 
     $container.html(tableHtml);
+    const matrixScroll = $container.find('.mcc-table-wrapper')[0];
+    const matrixTable = $container.find('table.mcc-matrix-table')[0];
+    if (matrixTable && window.AshanUI?.keyedTable) {
+      AshanUI.keyedTable.syncStickyOffsets(matrixTable);
+      if (matrixScroll && matrixTable.tHead) {
+        AshanUI.keyedTable.bindWheelScroll(matrixScroll, matrixTable.tHead);
+      }
+      if (matrixScroll) {
+        AshanUI.keyedTable.scheduleViewportHeight(matrixScroll, 24, 340);
+      }
+    }
     bindTableEvents($container);
   }
 

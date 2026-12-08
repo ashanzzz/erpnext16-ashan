@@ -351,6 +351,17 @@
             return;
         }
 
+        const main = document.querySelector(
+            '[data-page-route="Workspaces"] .layout-main-section, .layout-main-section'
+        );
+        if (main && !document.getElementById(TASK_CENTER_ID)) {
+            const slot = document.createElement("section");
+            slot.id = TASK_CENTER_ID;
+            slot.className = "ashan-task-center ashan-task-center--pending";
+            slot.setAttribute("aria-label", "我的待办任务");
+            main.insertBefore(slot, main.firstChild);
+        }
+
         const data = await fetchTasks(force);
         if (data) renderTaskCenter(data);
     }

@@ -1,6 +1,6 @@
 // -*- coding: utf-8 -*-
 frappe.pages['vehicle-toll-ledger'].on_page_load = function(wrapper) {
-    // ❶ 立即设置背景色，防止白色闪屏（在任何 API 调用之前）
+    // 立即设置背景色，防止白色闪屏（在任何 API 调用之前）
     $(wrapper).find('.layout-main-section').css({
         'background-color': '#f8f9fa',
         'min-height': 'calc(100vh - 60px)'
@@ -14,7 +14,7 @@ frappe.pages['vehicle-toll-ledger'].on_page_load = function(wrapper) {
 };
 
 frappe.pages['vehicle-toll-ledger'].on_page_show = function(wrapper) {
-    // ❷ 每次显示此页面时也确保背景色（SPA 导航时也生效）
+    // 每次显示此页面时也确保背景色（SPA 导航时也生效）
     $(wrapper).find('.layout-main-section').css({
         'background-color': '#f8f9fa',
         'min-height': 'calc(100vh - 60px)'
@@ -68,15 +68,15 @@ class VehicleTollLedger {
         this.$container.html(`
         <div class="toll-ledger-wrapper">
 
-            <!-- ❶ 顶部标题与状态（看情况） -->
+            <!-- 顶部标题与状态（看情况） -->
             <div class="toll-header-bar">
                 <div class="toll-title-box">
-                    <h3 class="toll-page-title">🛣️ 高速费月度台账</h3>
+                    <h3 class="toll-page-title">高速费月度台账</h3>
                     <span id="toll-status-badge" class="toll-status-badge status-open">🟢 正常录入中</span>
                 </div>
             </div>
 
-            <!-- ❷ 4个 KPI 概览指标卡（看情况：期初、通行费、预支、期末） -->
+            <!-- 4个 KPI 概览指标卡（看情况：期初、通行费、预支、期末） -->
             <div class="toll-kpi-grid" id="kpi-grid" style="display:none;">
                 <div class="toll-kpi-card kpi-opening">
                     <div class="toll-kpi-title">期初结转余额</div>
@@ -96,13 +96,13 @@ class VehicleTollLedger {
                 </div>
             </div>
 
-            <!-- ❸ 操作控制栏（日期选择、本月核定、车辆入池、自动保存状态，放在 KPI 下方、详情上方） -->
+            <!-- 操作控制栏（日期选择、本月核定、车辆入池、自动保存状态，放在 KPI 下方、详情上方） -->
             <div class="toll-control-bar" id="toll-control-bar">
                 <div class="toll-control-left">
                     <div id="toll-period-mount" class="ashan-period-mount"></div>
                     <div class="toll-actions">
                         <button class="toll-btn toll-btn-lock" id="btn-toggle-lock" style="display:none;">🔒 本月核定</button>
-                        <button class="toll-btn toll-btn-secondary" id="btn-manage-vehicles">⚙️ 管理入池车辆</button>
+                        <button class="toll-btn toll-btn-secondary" id="btn-manage-vehicles">管理入池车辆</button>
                     </div>
                 </div>
                 <div class="toll-control-right">
@@ -111,18 +111,18 @@ class VehicleTollLedger {
                             <span id="autosave-status">数据已同步</span>
                         </div>
                         <div class="autosave-right">
-                            <span class="autosave-tip">💡 按 Enter 换行首格 · 离开单元格自动同步</span>
+                            <span class="autosave-tip">按 Enter 换行首格 · 离开单元格自动同步</span>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <!-- ❹ 车辆选项卡栏 -->
+            <!-- 车辆选项卡栏 -->
             <div class="toll-tabs-wrapper" id="toll-tabs-wrapper" style="display:none;">
                 <div class="toll-tabs" id="toll-tabs-bar"></div>
             </div>
 
-            <!-- ❺ 详情台账区域 -->
+            <!-- 详情台账区域 -->
             <div class="toll-sheet-container" id="toll-sheet-container" style="display:none;">
 
                 <!-- 车辆人员信息栏 -->
@@ -139,7 +139,7 @@ class VehicleTollLedger {
                 <!-- 公司预支流水面板 -->
                 <div class="toll-deposit-panel" id="toll-deposit-panel">
                     <div class="toll-deposit-header">
-                        <strong>💰 本月公司预支/注入流水</strong>
+                        <strong>本月公司预支/注入流水</strong>
                         <button class="toll-btn toll-btn-deposit" id="btn-add-deposit">＋ 新增预支充值</button>
                     </div>
                     <div id="deposit-list-container"></div>
@@ -156,10 +156,10 @@ class VehicleTollLedger {
 
             <!-- 空态 -->
             <div class="toll-empty-state" id="toll-empty-state" style="display:none;">
-                <div class="toll-empty-icon">🚗</div>
+                <div class="toll-empty-icon"></div>
 
                 <div class="toll-empty-title">暂无入池车辆</div>
-                <div class="toll-empty-desc">点击上方「⚙️ 管理入池车辆」添加需要纳入高速费管理的车辆</div>
+                <div class="toll-empty-desc">点击上方「管理入池车辆」添加需要纳入高速费管理的车辆</div>
             </div>
         </div>`);
 
@@ -251,7 +251,7 @@ class VehicleTollLedger {
             const isActive = v.config_name === self.activeVehicle;
             const $tab = $(`
                 <div class="toll-tab-item ${isActive ? 'active' : ''}" data-config="${v.config_name}">
-                    <span class="toll-tab-icon">🚗</span>
+                    <span class="toll-tab-icon"></span>
                     <span class="toll-tab-label">${frappe.utils.escape_html(v.display_name)}</span>
                 </div>
             `);
@@ -313,7 +313,7 @@ class VehicleTollLedger {
                 .html(`🔒 ${d.year}年${d.month}月已核定锁定`);
             $c.find('#toll-sheet-container').addClass('toll-sheet-locked');
             if (d.is_manager) {
-                $lockBtn.show().removeClass('toll-btn-lock').addClass('toll-btn-unlock').html('🔓 取消核定');
+                $lockBtn.show().removeClass('toll-btn-lock').addClass('toll-btn-unlock').html('取消核定');
             } else {
                 $lockBtn.hide();
             }
@@ -330,11 +330,11 @@ class VehicleTollLedger {
         // 车辆人员信息栏（展示主要驾驶员，统一由车辆管理维护）
         const driverName = d.primary_user || d.vehicle_manager || '';
         const driverDisplay = driverName
-            ? `<span class="info-chip driver-chip">👤 主要驾驶员: <b>${frappe.utils.escape_html(driverName)}</b></span>`
+            ? `<span class="info-chip driver-chip">主要驾驶员: <b>${frappe.utils.escape_html(driverName)}</b></span>`
             : '';
         $c.find('#toll-vehicle-info-bar').html(`
             <div class="vehicle-info-left">
-                <span class="info-veh-name">🚗 ${frappe.utils.escape_html(d.display_name)}</span>
+                <span class="info-veh-name">${frappe.utils.escape_html(d.display_name)}</span>
                 ${driverDisplay}
             </div>
             <div class="vehicle-info-right"></div>
@@ -358,7 +358,7 @@ class VehicleTollLedger {
 
         // 表体：期初行
         let tbHtml = `<tr class="row-opening">
-            <td class="cell-date">🔁 结转期初</td>`;
+            <td class="cell-date">结转期初</td>`;
         routes.forEach(() => { tbHtml += `<td></td>`; });
         tbHtml += `
             <td></td><td></td>
@@ -400,7 +400,7 @@ class VehicleTollLedger {
 
         // 表尾
         let tfHtml = `<tr class="row-summary">
-            <td style="text-align:center;">📊 月度合计</td>`;
+            <td class="ashan-cell-center">月度合计</td>`;
         routes.forEach(route => {
             tfHtml += `<td class="cell-readonly" id="sum-route-${route.id}">—</td>`;
         });
@@ -472,16 +472,16 @@ class VehicleTollLedger {
     set_save_status(state) {
         const $s = this.$container.find('#autosave-status');
         if (state === 'idle') {
-            $s.html('<span class="save-idle">✅ 数据已同步</span>');
+            $s.html('<span class="save-idle">数据已同步</span>');
         } else if (state === 'pending') {
             $s.html('<span class="save-pending">⏳ 待保存...</span>');
         } else if (state === 'saving') {
-            $s.html('<span class="save-saving">💾 正在保存中...</span>');
+            $s.html('<span class="save-saving">正在保存中...</span>');
         } else if (state === 'ok') {
             const time = new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
-            $s.html(`<span class="save-ok">✅ 已自动保存 (${time})</span>`);
+            $s.html(`<span class="save-ok">已自动保存 (${time})</span>`);
         } else if (state === 'err') {
-            $s.html('<span class="save-err">❌ 自动保存失败，请检查网络</span>');
+            $s.html('<span class="save-err">自动保存失败，请检查网络</span>');
         }
     }
 
@@ -674,7 +674,7 @@ class VehicleTollLedger {
                 <td>${dep.deposit_type || ''}</td>
                 <td>${dep.reference_no || '—'}</td>
                 <td>${dep.remark || '—'}</td>
-                ${self.sheetData?.is_locked ? '' : `<td><button class="toll-btn-del-dep" data-name="${dep.name}">🗑</button></td>`}
+                ${self.sheetData?.is_locked ? '' : `<td><button class="toll-btn-del-dep" data-name="${dep.name}"></button></td>`}
             </tr>`;
         });
         html += `</tbody></table>`;
@@ -701,7 +701,7 @@ class VehicleTollLedger {
     open_add_deposit_dialog() {
         const self = this;
         const d = new frappe.ui.Dialog({
-            title: `💰 新增公司预支/充值 — ${self.sheetData?.display_name || ''}`,
+            title: `新增公司预支/充值 — ${self.sheetData?.display_name || ''}`,
             fields: [
                 { fieldname: 'deposit_date', fieldtype: 'Date', label: '预支/充值日期', reqd: 1, default: window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()) },
                 { fieldname: 'amount', fieldtype: 'Currency', label: '预支金额 (元)', reqd: 1 },
@@ -745,7 +745,7 @@ class VehicleTollLedger {
 
         const currentDriver = d.primary_user || d.vehicle_manager || '';
         const dlg = new frappe.ui.Dialog({
-            title: `👤 主要驾驶员配置 — ${d.display_name}`,
+            title: `主要驾驶员配置 — ${d.display_name}`,
             fields: [
                 {
                     fieldname: 'driver_name',
@@ -781,7 +781,7 @@ class VehicleTollLedger {
     open_manage_vehicles_dialog() {
         const self = this;
         const d = new frappe.ui.Dialog({
-            title: '⚙️ 管理高速费入池车辆',
+            title: '管理高速费入池车辆',
             size: 'large',
             fields: [
                 { fieldname: 'info_html', fieldtype: 'HTML',
