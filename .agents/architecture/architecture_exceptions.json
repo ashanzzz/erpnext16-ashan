@@ -332,6 +332,41 @@
       "capabilities": [
         "dependency"
       ]
+    },
+    {
+      "id": "ARCH-2026-1205",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Implement procurement MR provenance propagation (#65), server-side MR-originated line remark immutability (#66), and workbench/native form readonly locking (#67).",
+      "allowed_domains": [
+        "procurement",
+        "platform",
+        "business_center",
+        "other_business",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/patches.txt",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_5/**",
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/custom/**",
+        "ashan_cn_procurement/ashan_cn_procurement/services/line_remark_guard.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/procurement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/procurement_flow_overview_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/overrides/purchase_invoice_tax.py",
+        "ashan_cn_procurement/ashan_cn_procurement/business_center/reports/**",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/procurement_workbench.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/purchase_invoice_tax_calculator.js",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "tests/**"
+      ],
+      "capabilities": [
+        "hooks",
+        "migration",
+        "cross-domain",
+        "large-change"
+      ]
     }
   ]
 }
