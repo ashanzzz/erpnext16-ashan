@@ -2,6 +2,15 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.2] - 2026-12-08
+
+### Fixed
+- **采购来源溯源与备注锁定闭环（#65 / #66 / #67 / #68）**：
+  - 贯通购买申请（`Material Request`）-> 采购订单（PO）-> 采购入库（PR）-> 采购发票（PI）-> 领料出库（`Stock Entry`）与报销整算（`Reimbursement Request`）的 `material_request`、`material_request_item` 与 `custom_line_remark` 溯源链，隔离规格字段 `description` 混写（#65）。
+  - 强化 `line_remark_guard` 与服务端创建/更新接口（PO/PR/PI/RR/`Stock Entry`）及 `ReimbursementRequest.validate` 防篡改校验，对关联购买申请或上游采购发票的明细禁止修改或清空行备注（#66 / #68）。
+  - 锁定采购工作台及报销工作台草稿/改单弹窗中溯源行的备注输入并同步原生表单 `Purchase Order` / `Purchase Receipt` / `Purchase Invoice` 只读联动（#67 / #68）。
+  - 补全 `Stock Entry Detail.custom_line_remark` 元数据、历史数据回填补丁（`v2_5`）以及自办电汇收货入库/出库的来源字段与行备注继承（#68）。
+
 ## [2.0.1] - 2026-12-07
 
 ### Changed
