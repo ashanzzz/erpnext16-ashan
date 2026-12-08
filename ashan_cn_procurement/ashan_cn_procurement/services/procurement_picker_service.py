@@ -7262,6 +7262,32 @@ def create_material_issue_from_receipt_items(
         or _get_default_company_warehouse(company)
     )
 
+    pr_rows_by_name = {}
+    pr_rows_by_code = defaultdict(list)
+    if frappe.db.exists("Purchase Receipt", purchase_receipt_name):
+        pr_fields = [
+            "name",
+            "item_code",
+            "material_request",
+            "material_request_item",
+            "purchase_order_item",
+            "description",
+        ]
+        if _meta_has("Purchase Receipt Item", "custom_line_remark"):
+            pr_fields.append("custom_line_remark")
+        for pr_it in frappe.get_all(
+            "Purchase Receipt Item",
+            filters={"parent": purchase_receipt_name},
+            fields=pr_fields,
+            order_by="idx asc",
+        ) or []:
+            pr_rows_by_name[pr_it.name] = pr_it
+            if pr_it.item_code:
+                pr_rows_by_code[pr_it.item_code].append(pr_it)
+
+    has_se_line_remark = _meta_has("Stock Entry Detail", "custom_line_remark")
+    remark_cache = {}
+
     se = frappe.new_doc("Stock Entry")
     se.company = company
     se.purpose = "Material Issue"
@@ -7280,7 +7306,45 @@ def create_material_issue_from_receipt_items(
         if not item.get("item_code") or qty <= 0 or not item_wh:
             continue
         uom = (item.get("uom") or item.get("stock_uom") or "Nos").strip()
-        se.append("items", {
+        pr_detail_key = (item.get("purchase_receipt_item") or item.get("pr_detail") or "").strip()
+        matched_pr = pr_rows_by_name.get(pr_detail_key)
+        if matched_pr is None and pr_rows_by_code.get(item["item_code"]):
+            matched_pr = pr_rows_by_code[item["item_code"]].pop(0)
+        matched_pr = matched_pr or {}
+
+        mr_name = (item.get("material_request") or matched_pr.get("material_request") or "").strip() or None
+        mri_name = (item.get("material_request_item") or matched_pr.get("material_request_item") or "").strip() or None
+        po_detail = (item.get("po_detail") or item.get("purchase_order_item") or matched_pr.get("purchase_order_item") or "").strip() or None
+        spec_desc = (
+            item.get("spec")
+            or item.get("description")
+            or matched_pr.get("description")
+            or item.get("remarks")
+            or item.get("item_name")
+            or item["item_code"]
+        )
+        line_remark = (
+            matched_pr.get("custom_line_remark")
+            or item.get("custom_line_remark")
+            or item.get("remarks")
+            or spec_desc
+            or item.get("item_name")
+            or item["item_code"]
+        )
+        if mri_name:
+            _, _, expected_mr_remark = resolve_mr_origin_remark(
+                {
+                    "material_request": mr_name,
+                    "material_request_item": mri_name,
+                    "po_detail": po_detail,
+                    "pr_detail": matched_pr.get("name"),
+                },
+                cache=remark_cache,
+            )
+            if expected_mr_remark:
+                line_remark = expected_mr_remark
+
+        se_row = {
             "item_code": item["item_code"],
             "item_name": item.get("item_name") or item["item_code"],
             "qty": qty,
@@ -7288,8 +7352,18 @@ def create_material_issue_from_receipt_items(
             "stock_uom": uom,
             "conversion_factor": 1.0,
             "s_warehouse": item_wh,
-            "description": item.get("remarks") or item.get("spec") or item.get("item_name") or item["item_code"],
-        })
+            "description": spec_desc,
+        }
+        if mr_name:
+            se_row["material_request"] = mr_name
+        if mri_name:
+            se_row["material_request_item"] = mri_name
+        if po_detail:
+            se_row["po_detail"] = po_detail
+        if has_se_line_remark:
+            se_row["custom_line_remark"] = line_remark
+
+        se.append("items", se_row)
 
     if not se.items:
         return None

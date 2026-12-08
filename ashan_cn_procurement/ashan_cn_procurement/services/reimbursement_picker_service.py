@@ -1255,6 +1255,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "tax_amount": tax_amount,
                 "line_total": line_total,
                 "remarks": (row.get("remarks") or "").strip(),
+                "source_pi_item": (row.get("source_pi_item") or "").strip(),
                 "is_stock_item": is_stock,
                 "warehouse": default_warehouse if is_stock else None,
             })
@@ -1390,16 +1391,64 @@ def _create_manual_multi_invoice_reimbursement_inner(
             if snapshot.get("is_overclaimed") or req_total > flt(snapshot.get("available_amount"), 2) + 0.01:
                 frappe.throw(_build_quota_conflict_message(snapshot, req_total))
 
-            # Allocate against existing PI items cleanly while preserving user's row remarks/tax breakdown
+            from collections import defaultdict as _defaultdict
+
+            from ashan_cn_procurement.services.line_remark_guard import resolve_mr_origin_remark
+
+            # Allocate against existing PI items deterministically and enforce locked source remarks.
             pi_candidates = get_purchase_invoice_item_candidates(
                 company=company,
                 purchase_invoice_names=[existing_pi.name],
                 requested_amounts={existing_pi.name: req_total},
             )
-            default_pii = pi_candidates[0]["source_pi_item"] if pi_candidates else (existing_pi.items[0].name if existing_pi.items else None)
-            pii_by_name = {p_it.item_name: p_it.name for p_it in existing_pi.items if p_it.item_name}
-            for it in validated_items:
-                matched_pii = pii_by_name.get(it["item_name"]) or default_pii
+            pii_by_row_name = {p_it.name: p_it for p_it in existing_pi.items}
+            default_pii_name = (
+                pi_candidates[0]["source_pi_item"]
+                if pi_candidates
+                else (existing_pi.items[0].name if existing_pi.items else None)
+            )
+            default_pii_row = pii_by_row_name.get(default_pii_name)
+            pii_queues_by_code = _defaultdict(list)
+            pii_queues_by_name = _defaultdict(list)
+            for p_it in existing_pi.items:
+                if p_it.item_code:
+                    pii_queues_by_code[p_it.item_code].append(p_it)
+                if p_it.item_name:
+                    pii_queues_by_name[p_it.item_name].append(p_it)
+
+            mr_remark_cache = {}
+            for r_pos, it in enumerate(validated_items, 1):
+                matched_pii_row = None
+                explicit_pii_name = (it.get("source_pi_item") or "").strip()
+                if explicit_pii_name and explicit_pii_name in pii_by_row_name:
+                    matched_pii_row = pii_by_row_name[explicit_pii_name]
+                elif it.get("item_code") and pii_queues_by_code.get(it["item_code"]):
+                    matched_pii_row = pii_queues_by_code[it["item_code"]].pop(0)
+                elif it.get("item_name") and pii_queues_by_name.get(it["item_name"]):
+                    matched_pii_row = pii_queues_by_name[it["item_name"]].pop(0)
+                else:
+                    matched_pii_row = default_pii_row
+
+                matched_pii = matched_pii_row.name if matched_pii_row else default_pii_name
+                locked_remark = ""
+                if matched_pii_row is not None:
+                    _, _, mr_locked_remark = resolve_mr_origin_remark(matched_pii_row, cache=mr_remark_cache)
+                    pi_line_remark = (getattr(matched_pii_row, "custom_line_remark", None) or "").strip()
+                    locked_remark = mr_locked_remark or pi_line_remark
+
+                if locked_remark:
+                    incoming_remark = (it.get("remarks") or "").strip()
+                    if incoming_remark and incoming_remark != locked_remark:
+                        frappe.throw(
+                            _("发票 #{0} 第 {1} 行【{2}】关联采购发票【{3}】，备注已锁定为「{4}」，禁止修改！").format(
+                                inv_idx, r_pos, it["item_name"], existing_pi.name, locked_remark
+                            ),
+                            title=_("来源备注不可修改"),
+                        )
+                    resolved_remark = locked_remark
+                else:
+                    resolved_remark = it["remarks"]
+
                 all_rr_item_rows.append({
                     "item_name": it["item_name"],
                     "description": it["spec"],
@@ -1410,7 +1459,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     "supplier": existing_pi.supplier,
                     "source_pi": existing_pi.name,
                     "source_pi_item": matched_pii,
-                    "custom_line_remark": it["remarks"],
+                    "custom_line_remark": resolved_remark,
                     "invoice_type": getattr(existing_pi, "custom_invoice_type", None) or inv_type,
                     "invoice_date": str(existing_pi.bill_date or bill_date_str),
                     "tax_rate": it["tax_rate"],
@@ -1795,6 +1844,9 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             "tax_amount": tax_amount,
             "line_total": amount,
             "remarks": getattr(item, "custom_line_remark", None) or "",
+            "source_pi": getattr(item, "source_pi", None) or "",
+            "source_pi_item": getattr(item, "source_pi_item", None) or "",
+            "remark_locked": bool(getattr(item, "source_pi", None) or getattr(item, "source_pi_item", None)),
         })
 
     paid_amount = max(0.0, flt(rr.total_amount) - flt(rr.outstanding_amount))
@@ -1994,9 +2046,12 @@ def amend_reimbursement_bundle(rr_name: str) -> dict:
     if old_doc.docstatus != 2:
         frappe.throw(_("只有已作废 (Cancelled) 的整算单才能进行修订，当前单据状态不为作废状态。"))
 
+    from ashan_cn_procurement.services.line_remark_guard import enforce_reimbursement_source_pi_remarks
+
     new_doc = frappe.copy_doc(old_doc)
     new_doc.amended_from = rr_name
     new_doc.docstatus = 0
+    enforce_reimbursement_source_pi_remarks(new_doc)
     # AI-GOVERNANCE-EXCEPTION: creating amendment draft requires ignore_permissions to clone cancelled doc
     new_doc.insert(ignore_permissions=True)
     return {

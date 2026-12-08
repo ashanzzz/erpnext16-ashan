@@ -1052,6 +1052,18 @@ def setup_procurement_line_remark_metadata():
 					"read_only_depends_on": "eval:doc.material_request || doc.material_request_item",
 				}
 			],
+			"Stock Entry Detail": [
+				{
+					"fieldname": "custom_line_remark",
+					"label": "备注",
+					"fieldtype": "Data",
+					"insert_after": "description",
+					"in_list_view": 0,
+					"reqd": 0,
+					"read_only": 0,
+					"read_only_depends_on": "eval:doc.material_request || doc.material_request_item",
+				}
+			],
 		}
 		create_custom_fields(custom_fields, update=True)
 

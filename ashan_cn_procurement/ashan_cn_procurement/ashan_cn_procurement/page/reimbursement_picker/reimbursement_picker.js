@@ -3508,6 +3508,10 @@ class ReimbursementPicker {
         const invType = $card.find(".modal-inv-type-value").val() || "专用发票";
         const defaultTaxRate = invType === "专用发票" ? "13" : (invType === "普通发票" ? "1" : "0");
         const isTaxDisabled = invType === "无发票" ? "disabled" : "";
+        const cardSourcePi = ($card.attr("data-source-pi") || "").trim();
+        const rowSourcePi = ((initItem && initItem.source_pi) || cardSourcePi || "").trim();
+        const rowSourcePiItem = ((initItem && initItem.source_pi_item) || "").trim();
+        const isRemarkLocked = Boolean(rowSourcePi || rowSourcePiItem || (initItem && initItem.remark_locked));
 
         const nameVal = initItem ? (initItem.item_name || "") : "";
         const codeVal = initItem ? (initItem.item_code || initItem.item_name || "") : "";
@@ -3522,7 +3526,7 @@ class ReimbursementPicker {
         const remarksVal = initItem ? (initItem.remarks || "") : "";
 
         const rowHtml = `
-            <tr data-row-idx="${rowIdx}">
+            <tr data-row-idx="${rowIdx}" data-source-pi="${esc(rowSourcePi)}" data-source-pi-item="${esc(rowSourcePiItem)}">
                 <td class="text-center font-bold text-muted">${rowIdx}</td>
                 <td>
                     <div class="picker-suggest-wrapper">
@@ -3557,7 +3561,7 @@ class ReimbursementPicker {
                     <input type="number" step="any" class="reim-cell-input number font-bold text-primary modal-row-line-total-input" placeholder="0.00" value="${lineTotalVal}" />
                 </td>
                 <td>
-                    <input type="text" class="reim-cell-input modal-row-remarks" placeholder="必填用途/说明..." value="${esc(remarksVal)}" />
+                    <input type="text" class="reim-cell-input modal-row-remarks${isRemarkLocked ? ' ashan-po-input-readonly' : ''}" placeholder="必填用途/说明..." value="${esc(remarksVal)}" ${isRemarkLocked ? 'readonly tabindex="-1" title="源自关联采购发票明细，备注已锁定不可修改"' : ''} />
                 </td>
                 <td class="text-center">
                     <button type="button" class="ashan-btn-row-del reim-btn-delete-row" title="移除此行">移除</button>
@@ -4660,6 +4664,7 @@ class ReimbursementPicker {
                         tax_rate: taxRate,
                         tax_amount: taxAmount,
                         remarks: remarks,
+                        source_pi_item: ($row.attr("data-source-pi-item") || "").trim(),
                     });
                 }
             });
