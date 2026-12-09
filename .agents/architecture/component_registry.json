@@ -680,6 +680,25 @@
         "reimbursement_invoice"
       ],
       "why_existing_cannot_extend": "Pre-verified production baseline DocType/hook service from sync/prod-baseline-20261129."
+    },
+    {
+      "id": "purchase-invoice-center-page",
+      "kind": "page",
+      "domain": "procurement",
+      "responsibility": "Document-optimized monthly Purchase Invoice workbench page with settled/unsettled tabs, Sheet1-aligned Excel export, A4 list printing, Reimbursement Voucher printing, and settlement launch.",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_invoice_center/purchase_invoice_center.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_invoice_center/purchase_invoice_center.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_invoice_center/purchase_invoice_center.js",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_invoice_center/purchase_invoice_center.css"
+      ],
+      "reuse_searches": [
+        "get_all_purchase_invoice_docs",
+        "purchase_invoice_export",
+        "AshanUI",
+        "openReimbursementPrintPreview"
+      ],
+      "why_existing_cannot_extend": "Replaces the plain Purchase Invoice DocType list link in the sidebar with a unified AshanUI monthly reconciliation Desk Page (monthly posting_date filter, company selector, settled/unsettled/all segmentation, Excel export, A4 list print, and direct settlement/voucher printing) while keeping the standard Purchase Invoice list accessible via a secondary toolbar button."
     }
   ]
 }

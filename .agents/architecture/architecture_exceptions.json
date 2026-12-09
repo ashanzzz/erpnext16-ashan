@@ -458,6 +458,48 @@
         "cross-domain",
         "large-change"
       ]
+    },
+    {
+      "id": "ARCH-2026-1209",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Deliver bidirectional unsettled Purchase Invoice / Tax Invoice settlement generation, strict draft/submit tax consistency, Tax Invoice Center PDF FitH zoom & buyer filter, monthly Purchase Invoice page with Sheet1+reconciliation Excel export & dual print, and sidebar replacement.",
+      "allowed_domains": [
+        "reimbursement",
+        "tax_invoice",
+        "procurement",
+        "shared_ui",
+        "navigation",
+        "platform",
+        "business_center",
+        "other_business",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/line_remark_guard.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/procurement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/tax_invoice_matcher.py",
+        "ashan_cn_procurement/ashan_cn_procurement/reimbursement/**",
+        "ashan_cn_procurement/ashan_cn_procurement/business_center/reports/purchase_invoice_export.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/reimbursement_picker/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/tax_invoice_center/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_invoice_center/**",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_ui_kit.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/ashan_ui_kit.css",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/workspace_sidebar/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/workspace/**",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_4/**",
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "tests/**",
+        ".agents/rules/**"
+      ],
+      "capabilities": [
+        "cross-domain",
+        "large-change",
+        "large-rewrite"
+      ]
     }
   ]
 }
