@@ -4436,7 +4436,7 @@ class ReimbursementPicker {
                 <select id="reim-picker-company-filter" class="reim-v2-input-control reim-picker-comp-select" ${lockedComp ? "disabled" : ""}>
                     ${compSelectOptions}
                 </select>
-                <input type="text" id="reim-picker-search-input" class="reim-v2-input-control reim-picker-search-input" placeholder="搜索采购发票号 / 发票号码 / 供应商 / 销方 / 摘要..." />
+                <input type="text" id="reim-picker-search-input" class="reim-v2-input-control reim-picker-search-input" placeholder="搜索采购发票号 / 发票号码 / 供应商 / 销方 / 摘要 / 录入人 / 录入日期..." />
                 <select id="reim-picker-tax-status" class="reim-v2-input-control reim-picker-tax-status-select ${st.activeTab === "tax" ? "" : "reim-v2-hidden"}">
                     <option value="settleable" selected>仅显示可导入税局发票</option>
                     <option value="all">全部工作流税局发票</option>
@@ -4465,7 +4465,7 @@ class ReimbursementPicker {
                 <table class="ashan-data-table ashan-modal-table" id="reim-picker-table">
                     <thead id="reim-picker-thead"></thead>
                     <tbody id="reim-picker-tbody">
-                        <tr><td colspan="10" class="ashan-empty-cell">正在加载发票数据...</td></tr>
+                        <tr><td colspan="12" class="ashan-empty-cell">正在加载发票数据...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -4516,6 +4516,8 @@ class ReimbursementPicker {
                         <th>类型</th>
                         <th>开票日期</th>
                         <th>摘要</th>
+                        <th>录入人</th>
+                        <th>录入日期</th>
                         <th class="ashan-th-right">税额</th>
                         <th class="ashan-th-right">剩余可整算</th>
                         <th>状态</th>
@@ -4527,18 +4529,25 @@ class ReimbursementPicker {
                     return String(r.pi_name || "").toLowerCase().includes(q)
                         || String(r.bill_no || "").toLowerCase().includes(q)
                         || String(r.supplier_name || r.supplier || "").toLowerCase().includes(q)
-                        || String(r.item_summary || "").toLowerCase().includes(q);
+                        || String(r.item_summary || "").toLowerCase().includes(q)
+                        || String(r.owner_name || r.owner || "").toLowerCase().includes(q)
+                        || String(r.entry_date || "").toLowerCase().includes(q);
                 });
                 $pickerView.find("#reim-pick-tab-pi-cnt").text(rows.length);
                 if (!rows.length) {
                     const msg = st.company ? `【${esc(st.company)}】暂无可导入的未整算采购发票` : "请先选择所属公司或暂无未整算采购发票";
-                    $tbody.html(`<tr><td colspan="10" class="ashan-empty-cell">${msg}</td></tr>`);
+                    $tbody.html(`<tr><td colspan="12" class="ashan-empty-cell">${msg}</td></tr>`);
                     return;
                 }
                 $tbody.html(rows.map((r) => {
                     const alreadyAdded = existingPis.has(r.pi_name);
                     const checked = !alreadyAdded && st.selectedPiSet.has(r.pi_name) ? "checked" : "";
                     const compHint = (!st.company && r.company) ? ` <span class="ashan-text-muted">(${esc(r.company)})</span>` : "";
+                    const ownerDisplay = r.owner_name || (window.AshanUI && AshanUI.formatUser ? AshanUI.formatUser(r.owner) : (r.owner || "-"));
+                    const entryDate = r.entry_date || r.posting_date || "-";
+                    const entryTitle = r.creation_time
+                        ? `系统录入时间：${r.creation_time}${r.posting_date ? " | 记账日期：" + r.posting_date : ""}${r.biz_mode ? " | 方式：" + r.biz_mode : ""}`
+                        : (r.posting_date ? `记账日期：${r.posting_date}` : "");
                     return `
                         <tr class="reim-picker-row ${alreadyAdded ? "is-disabled" : ""}" data-kind="purchase" data-key="${esc(r.pi_name)}">
                             <td class="ashan-cell-center">
@@ -4550,6 +4559,8 @@ class ReimbursementPicker {
                             <td>${esc(r.invoice_type || "-")}</td>
                             <td>${esc(r.bill_date || r.posting_date || "-")}</td>
                             <td>${esc(r.item_summary || "-")}</td>
+                            <td>${esc(ownerDisplay)}</td>
+                            <td class="font-mono" title="${esc(entryTitle)}">${esc(entryDate)}</td>
                             <td class="ashan-money-cell">${AshanUI.formatMoney(r.tax_amount)}</td>
                             <td class="ashan-money-cell ashan-fw-700">${AshanUI.formatMoney(r.available_amount)}</td>
                             <td>${alreadyAdded ? '<span class="ashan-text-muted">已在当前单内</span>' : '<span class="ashan-status-badge ashan-status-amber">待整算</span>'}</td>
@@ -4629,7 +4640,7 @@ class ReimbursementPicker {
         };
 
         const loadPickerData = async () => {
-            $pickerView.find("#reim-picker-tbody").html('<tr><td colspan="10" class="ashan-empty-cell">正在加载发票数据...</td></tr>');
+            $pickerView.find("#reim-picker-tbody").html('<tr><td colspan="12" class="ashan-empty-cell">正在加载发票数据...</td></tr>');
             try {
                 const targetComp = st.company || "";
                 const piPromise = targetComp
@@ -4656,7 +4667,7 @@ class ReimbursementPicker {
                 renderTable();
                 syncFooterCounts();
             } catch (err) {
-                $pickerView.find("#reim-picker-tbody").html(`<tr><td colspan="10" class="ashan-empty-cell">加载失败：${esc(err?.message || "")}</td></tr>`);
+                $pickerView.find("#reim-picker-tbody").html(`<tr><td colspan="12" class="ashan-empty-cell">加载失败：${esc(err?.message || "")}</td></tr>`);
             }
         };
 

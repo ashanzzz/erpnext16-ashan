@@ -2927,13 +2927,16 @@ def get_unsettled_purchase_invoices_for_picker(
         params["st"] = st
         conditions.append(
             "(pi.name LIKE %(st)s OR COALESCE(pi.bill_no, '') LIKE %(st)s "
-            "OR pi.supplier LIKE %(st)s OR COALESCE(pi.supplier_name, '') LIKE %(st)s)"
+            "OR pi.supplier LIKE %(st)s OR COALESCE(pi.supplier_name, '') LIKE %(st)s "
+            "OR COALESCE(pi.owner, '') LIKE %(st)s OR COALESCE(u.full_name, '') LIKE %(st)s)"
         )
 
     has_inv_type = _meta_has("Purchase Invoice", "custom_invoice_type")
     has_doc_details = _meta_has("Purchase Invoice", "custom_doc_details")
+    has_biz_mode = _meta_has("Purchase Invoice", "custom_biz_mode")
     inv_type_col = "COALESCE(pi.custom_invoice_type, '专用发票')" if has_inv_type else "'专用发票'"
     details_col = "COALESCE(pi.custom_doc_details, '')" if has_doc_details else "''"
+    biz_mode_col = "COALESCE(pi.custom_biz_mode, '')" if has_biz_mode else "''"
 
     sql = f"""
         SELECT
@@ -2948,11 +2951,16 @@ def get_unsettled_purchase_invoices_for_picker(
             pi.total_taxes_and_charges,
             pi.grand_total,
             pi.outstanding_amount,
+            pi.creation AS creation_dt,
+            COALESCE(pi.owner, '') AS owner,
+            COALESCE(NULLIF(TRIM(MAX(u.full_name)), ''), pi.owner, '') AS owner_full_name,
             {inv_type_col} AS invoice_type,
             {details_col} AS custom_doc_details,
+            {biz_mode_col} AS custom_biz_mode,
             GROUP_CONCAT(DISTINCT pii.item_name SEPARATOR '、') AS item_summary
         FROM `tabPurchase Invoice` pi
         LEFT JOIN `tabPurchase Invoice Item` pii ON pii.parent = pi.name
+        LEFT JOIN `tabUser` u ON u.name = pi.owner
         WHERE {" AND ".join(conditions)}
         GROUP BY pi.name
         ORDER BY pi.posting_date DESC, pi.name DESC
@@ -3014,6 +3022,18 @@ def get_unsettled_purchase_invoices_for_picker(
         occupancies = snap.get("occupancies") or []
         net_amt = flt(ti.amount_without_tax, 2) if ti and flt(ti.amount_without_tax) > 0 else flt(r.get("net_total"), 2)
         tax_amt = flt(ti.tax_amount, 2) if ti else flt(r.get("total_taxes_and_charges"), 2)
+        owner_raw = str(r.get("owner") or "").strip()
+        owner_full = str(r.get("owner_full_name") or "").strip()
+        if owner_raw.lower() == "administrator" or owner_full.lower() == "administrator":
+            owner_display = "系统管理员"
+        elif owner_full and "@" not in owner_full:
+            owner_display = owner_full
+        elif owner_raw:
+            owner_display = owner_raw.split("@")[0]
+        else:
+            owner_display = "-"
+        creation_ts = str(r.get("creation_dt") or "")[:16]
+        entry_date = (creation_ts[:10] if creation_ts else "") or str(r.get("posting_date") or "")
         rows.append({
             "pi_name": r["pi_name"],
             "company": r["company"],
@@ -3022,6 +3042,11 @@ def get_unsettled_purchase_invoices_for_picker(
             "bill_no": display_bill_no,
             "bill_date": str(r["bill_date"] or r["posting_date"] or ""),
             "posting_date": str(r["posting_date"] or ""),
+            "entry_date": entry_date,
+            "creation_time": creation_ts,
+            "owner": owner_raw,
+            "owner_name": owner_display,
+            "biz_mode": str(r.get("custom_biz_mode") or "").strip(),
             "invoice_type": resolved_type or r["invoice_type"],
             "item_summary": (r["item_summary"] or r["custom_doc_details"] or "-"),
             "net_total": net_amt,

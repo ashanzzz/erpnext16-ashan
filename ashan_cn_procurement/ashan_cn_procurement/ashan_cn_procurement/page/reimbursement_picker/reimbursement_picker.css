@@ -2134,6 +2134,11 @@
     background: #ffffff;
 }
 
+.reim-picker-table-box th,
+.reim-picker-table-box td {
+    white-space: nowrap;
+}
+
 .reim-picker-row:not(.is-disabled) {
     cursor: pointer;
 }
