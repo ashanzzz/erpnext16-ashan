@@ -1,7 +1,11 @@
-/* Stock Ledger Workbench - Scientific UI/UX & Ashan Modern Design Standards */
+/* ============================================================
+   库存收发流水台账 · 动态宽度台账样式
+   设计基准：1366px（可视宽 1046px）起完整可用，更宽视口列宽按比例自适应
+   列宽一律使用百分比，表格以 min-width 兜底，禁止写死像素列宽
+   ============================================================ */
 
 .stock-ledger-page-container {
-    padding: 16px 20px 24px;
+    padding: 12px 20px 20px;
     background-color: var(--ashan-bg-canvas, #f8fafc);
     min-height: calc(100vh - 60px);
     box-sizing: border-box;
@@ -9,747 +13,936 @@
     color: #1e293b;
 }
 
-/* 顶部标题栏 */
-.sl-header-bar {
+/* ============================================================
+   KPI 指标行
+   ============================================================ */
+.sl-kpi-grid {
+    margin-bottom: 12px;
+}
+
+.sl-kpi-grid .ashan-kpi-val {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sl-kpi-grid .ashan-kpi-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ============================================================
+   三段功能条内部布局（48px 恒高外壳沿用 picker-filter-bar / picker-action-bar）
+   ============================================================ */
+.sl-period-bar,
+.sl-filter-bar,
+.sl-action-bar {
+    margin-bottom: 12px !important;
+}
+
+.sl-bar-left,
+.sl-bar-right {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 14px;
+    gap: 10px;
+    min-width: 0;
 }
 
-.sl-title-group {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+.sl-bar-left {
+    flex: 1 1 auto;
+    overflow: hidden;
 }
 
-.sl-main-title {
-    font-size: 20px;
-    font-weight: 700;
-    color: #0f172a;
-    letter-spacing: -0.01em;
-    margin: 0;
+.sl-bar-right {
+    flex: 0 0 auto;
 }
 
-.sl-sub-title {
-    font-size: 12px;
-    color: #64748b;
-    margin: 0;
-}
-
-/* 分段控件 (Segmented Control) */
-.sl-segmented-control {
+/* 期间步进器 */
+.sl-period-stepper {
     display: inline-flex;
-    background-color: #e2e8f0;
-    border-radius: 8px;
-    padding: 3px;
-    gap: 3px;
+    align-items: center;
+    height: 32px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    overflow: hidden;
+    flex: 0 0 auto;
 }
 
-.sl-segment-btn {
+.sl-step-btn {
+    width: 28px;
+    height: 30px;
     border: none;
     background: transparent;
-    padding: 5px 12px;
-    font-size: 12px;
-    font-weight: 600;
     color: #475569;
-    border-radius: 6px;
+    font-size: 16px;
+    line-height: 1;
     cursor: pointer;
-    transition: all 0.15s ease;
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.sl-step-btn:hover:not(:disabled) {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.sl-step-btn:disabled {
+    color: #cbd5e1;
+    cursor: not-allowed;
+}
+
+.sl-period-label {
+    min-width: 148px;
+    padding: 0 8px;
+    text-align: center;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    border-left: 1px solid #e2e8f0;
+    border-right: 1px solid #e2e8f0;
+    box-sizing: border-box;
+}
+
+/* 自定义区间：默认收起，展开后替换步进器位置 */
+.sl-custom-range {
+    display: none;
     align-items: center;
     gap: 6px;
 }
 
-.sl-segment-btn:hover {
-    color: #1e293b;
+.sl-period-bar.is-custom .sl-custom-range {
+    display: inline-flex;
 }
 
-.sl-segment-btn.active {
-    background-color: #ffffff;
-    color: #0284c7;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
+.sl-period-bar.is-custom .sl-period-stepper,
+.sl-period-bar.is-custom .sl-preset-seg {
+    display: none;
 }
 
-/* 控制栏与多维筛选卡片 */
-.sl-filter-card {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+.sl-date-separator {
+    font-size: 12px;
+    color: #94a3b8;
 }
 
-.sl-filter-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 12px 16px;
-    align-items: flex-end;
+/* 维度筛选字段 */
+.sl-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 0 0 auto;
 }
 
-.sl-filter-col-wide {
-    grid-column: span 2;
-}
-
-@media (max-width: 1024px) {
-    .sl-filter-col-wide {
-        grid-column: span 1;
-    }
-}
-
-.sl-filter-group {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-}
-
-.sl-filter-label {
-    font-size: 11px;
+.sl-field-label {
+    font-size: 12px;
     font-weight: 600;
-    color: #475569;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
+    color: #64748b;
+    white-space: nowrap;
 }
 
+.sl-field-search {
+    flex: 1 1 180px;
+    min-width: 150px;
+}
+
+.sl-field-search .sl-filter-input {
+    width: 100%;
+}
+
+/* 通用输入控件（弹窗日期框同样复用） */
 .sl-filter-input,
 .sl-filter-select {
-    height: 34px;
+    height: 30px;
+    padding: 0 9px;
     border: 1px solid #cbd5e1;
     border-radius: 6px;
-    padding: 0 10px;
+    background: #ffffff;
     font-size: 12.5px;
-    color: #1e293b;
-    background-color: #ffffff;
+    color: #0f172a;
     box-sizing: border-box;
-    width: 100%;
     outline: none;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.sl-filter-select {
+    max-width: 190px;
+    cursor: pointer;
+}
+
+.sl-filter-input:hover,
+.sl-filter-select:hover {
+    border-color: #94a3b8;
 }
 
 .sl-filter-input:focus,
 .sl-filter-select:focus {
-    border-color: #38bdf8;
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
-}
-
-/* 快捷期间胶囊选择器 */
-.sl-date-presets {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    margin-bottom: 6px;
-    flex-wrap: wrap;
-}
-
-.sl-preset-pill {
-    border: 1px solid #e2e8f0;
-    background: #f8fafc;
-    color: #64748b;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 4px;
-    cursor: pointer;
-    transition: all 0.12s ease;
-}
-
-.sl-preset-pill:hover {
-    background: #f1f5f9;
-    color: #334155;
-    border-color: #cbd5e1;
-}
-
-.sl-preset-pill.active {
-    background: #e0f2fe;
-    color: #0284c7;
-    border-color: #bae6fd;
-}
-
-.sl-date-inputs {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.sl-date-separator {
-    color: #94a3b8;
-    font-size: 12px;
-}
-
-/* 复选框与筛选操作 */
-.sl-filter-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding-top: 10px;
-    border-top: 1px solid #f1f5f9;
-    margin-top: 10px;
-    grid-column: 1 / -1;
-}
-
-.sl-filter-actions-left {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
 .sl-checkbox-label {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12.5px;
-    color: #334155;
+    font-size: 12px;
+    color: #475569;
     cursor: pointer;
-    user-select: none;
+    white-space: nowrap;
+    flex: 0 0 auto;
 }
 
 .sl-checkbox {
-    width: 15px;
-    height: 15px;
-    border-radius: 4px;
+    width: 14px;
+    height: 14px;
+    accent-color: #2563eb;
     cursor: pointer;
-    accent-color: #0284c7;
+    margin: 0;
 }
 
-.sl-action-btns {
-    display: inline-flex;
-    gap: 8px;
-}
-
-/* 按钮规范 */
+/* 按钮基座 */
 .sl-btn {
     height: 30px;
     padding: 0 12px;
-    font-size: 12px;
-    font-weight: 600;
     border-radius: 6px;
-    border: 1px solid transparent;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 12.5px;
+    font-weight: 600;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    transition: all 0.15s ease;
+    gap: 5px;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.sl-btn:hover {
+    border-color: #94a3b8;
+    background: #f8fafc;
 }
 
 .sl-btn-primary {
-    background-color: #0284c7;
+    background: #2563eb;
+    border-color: #2563eb;
     color: #ffffff;
 }
 
 .sl-btn-primary:hover {
-    background-color: #0369a1;
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
 }
 
 .sl-btn-outline {
-    background-color: #ffffff;
+    background: #ffffff;
     border-color: #cbd5e1;
     color: #334155;
 }
 
 .sl-btn-outline:hover {
-    background-color: #f8fafc;
+    background: #f8fafc;
     border-color: #94a3b8;
 }
 
-/* ============================================================
-   表格主控工具栏
-   ============================================================ */
-.sl-table-wrapper {
-    background: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-    overflow: hidden;
+.sl-btn-outline.active {
+    border-color: #2563eb;
+    color: #1d4ed8;
+    background: #eff6ff;
 }
 
-.sl-table-toolbar {
-    padding: 10px 14px 8px;
-    background-color: #f8fafc;
-    border-bottom: 1px solid #e2e8f0;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+.sl-btn-issue-action {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
 }
 
-.sl-toolbar-top-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-
-.sl-toolbar-controls-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.sl-toolbar-controls-right {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.sl-tree-btns {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
+.sl-btn-issue-action:hover {
+    background: #fee2e2;
+    border-color: #fca5a5;
 }
 
 .sl-tb-btn {
+    height: 30px;
+    padding: 0 10px;
     border: 1px solid #cbd5e1;
     background: #ffffff;
     border-radius: 6px;
-    height: 30px;
-    padding: 0 10px;
     font-size: 12px;
     font-weight: 600;
     color: #475569;
     cursor: pointer;
-    transition: all 0.12s ease;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .sl-tb-btn:hover {
-    background-color: #f1f5f9;
+    background: #f1f5f9;
     color: #0f172a;
     border-color: #94a3b8;
 }
 
-.sl-toolbar-bottom-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding-top: 6px;
-    border-top: 1px dashed #e2e8f0;
-}
-
-.sl-toolbar-mode-indicator {
-    font-size: 12px;
-    font-weight: 600;
-    color: #64748b;
-}
-
-.sl-toolbar-summary-info {
+/* 数据摘要文字 */
+.sl-data-summary {
     font-size: 12px;
     color: #64748b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
 }
 
-/* 表格滚动区 */
+/* ============================================================
+   表格卡片与滚动容器
+   ============================================================ */
+.sl-table-wrapper {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+    overflow: hidden;
+}
+
 .sl-table-scroll-container {
     width: 100%;
-    overflow-x: auto;
-    overflow-y: auto;
-    max-height: calc(100vh - 230px);
+    overflow: auto;
     position: relative;
+    background: #ffffff;
 }
 
+.sl-table-scroll-container::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+.sl-table-scroll-container::-webkit-scrollbar-track {
+    background: #f8fafc;
+}
+
+.sl-table-scroll-container::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 5px;
+    border: 2px solid #f8fafc;
+}
+
+.sl-table-scroll-container::-webkit-scrollbar-thumb:hover {
+    background: #94a3b8;
+}
+
+.sl-table-mount-point {
+    display: block;
+    width: 100%;
+}
+
+/* ============================================================
+   表格本体：固定布局 + 百分比列宽（动态自适应）
+   ============================================================ */
 .sl-table {
     width: 100%;
     border-collapse: separate;
     border-spacing: 0;
     table-layout: fixed;
-    font-size: 12.5px;
-    text-align: left;
+    background: #ffffff;
 }
 
 .sl-table-qty-mode {
-    min-width: 1260px;
+    min-width: 980px;
 }
 
 .sl-table-amount-mode {
-    min-width: 2180px;
+    /* 11 列（3 数量 + 4 金额 + 代码/名称/序号/操作）：1366 下按 1046px 恰好铺满，
+       零横向滚动、零遮挡。期末数量已并入「实物数量」模式，金额视角只看四柱金额。 */
+    min-width: 980px;
 }
 
-/* ============================================================
-   单行简洁高质感表头体系 (Clean Single-Line Header)
-   ============================================================ */
-.sl-thead {
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    background-color: #f8fafc;
-}
+/* 实物数量模式：10 列 */
+.sl-table-qty-mode .sl-cg-q-idx    { width: 4.2%; }
+.sl-table-qty-mode .sl-cg-q-code   { width: 11.2%; }
+.sl-table-qty-mode .sl-cg-q-name   { width: 19.5%; }
+.sl-table-qty-mode .sl-cg-q-uom    { width: 5.6%; }
+.sl-table-qty-mode .sl-cg-q-wh     { width: 10.8%; }
+.sl-table-qty-mode .sl-cg-q-open   { width: 10.3%; }
+.sl-table-qty-mode .sl-cg-q-in     { width: 10.3%; }
+.sl-table-qty-mode .sl-cg-q-out    { width: 10.3%; }
+.sl-table-qty-mode .sl-cg-q-close  { width: 11.0%; }
+.sl-table-qty-mode .sl-cg-q-action { width: 6.8%; }
 
-.sl-th {
-    padding: 9px 10px;
-    border-bottom: 1px solid #cbd5e1;
-    border-right: 1px solid #f1f5f9;
-    background-color: #f8fafc;
-    vertical-align: middle;
-    white-space: nowrap;
-    user-select: none;
-    box-sizing: border-box;
+/* 含金额模式：14 列 */
+.sl-table-amount-mode .sl-cg-a-idx     { width: 3.25%; }
+.sl-table-amount-mode .sl-cg-a-code    { width: 8.80%; }
+.sl-table-amount-mode .sl-cg-a-name    { width: 13.37%; }
+.sl-table-amount-mode .sl-cg-a-open-q  { width: 8.60%; }
+.sl-table-amount-mode .sl-cg-a-open-v  { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-in-q    { width: 8.60%; }
+.sl-table-amount-mode .sl-cg-a-in-v    { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-out-q   { width: 8.60%; }
+.sl-table-amount-mode .sl-cg-a-out-v   { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-close-v { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-action  { width: 7.46%; }
+
+/* 表头 */
+.sl-table .sl-thead .sl-th {
+    padding: 0 8px;
+    height: 36px;
     font-size: 12px;
     font-weight: 700;
     color: #334155;
-    line-height: 1.3;
-}
-
-/* 列分组底色强化 */
-.sl-col-group-opening { background-color: #f8fbff; }
-.sl-col-group-in { background-color: #f6fdf9; }
-.sl-col-group-out { background-color: #fffdf5; }
-.sl-col-group-closing { background-color: #f9faff; }
-
-/* 数量模式 Colgroup 列宽锁定 */
-.sl-cg-qty-idx { width: 44px; }
-.sl-cg-qty-code { width: 175px; }
-.sl-cg-qty-name { width: 220px; }
-.sl-cg-qty-spec { width: 130px; }
-.sl-cg-qty-uom { width: 65px; }
-.sl-cg-qty-wh { width: 180px; }
-.sl-cg-qty-open { width: 110px; }
-.sl-cg-qty-in { width: 110px; }
-.sl-cg-qty-out { width: 110px; }
-.sl-cg-qty-close { width: 110px; }
-.sl-cg-qty-action { width: 160px; }
-
-/* 弹窗 Colgroup 列宽锁定 (入库/出库独立分列 + 结存带单位) */
-.sl-cg-md-idx { width: 55px; }
-.sl-cg-md-time { width: 165px; }
-.sl-cg-md-type { width: 135px; }
-.sl-cg-md-no { width: 195px; }
-.sl-cg-md-wh { width: 175px; }
-.sl-cg-md-in { width: 125px; }
-.sl-cg-md-out { width: 125px; }
-.sl-cg-md-close { width: 145px; }
-
-/* 金额模式 Colgroup 列宽锁定 */
-.sl-cg-amt-idx { width: 44px; }
-.sl-cg-amt-code { width: 175px; }
-.sl-cg-amt-name { width: 220px; }
-.sl-cg-amt-spec { width: 130px; }
-.sl-cg-amt-uom { width: 65px; }
-.sl-cg-amt-wh { width: 180px; }
-.sl-cg-amt-open-qty { width: 95px; }
-.sl-cg-amt-open-rate { width: 95px; }
-.sl-cg-amt-open-val { width: 110px; }
-.sl-cg-amt-in-qty { width: 95px; }
-.sl-cg-amt-in-rate { width: 95px; }
-.sl-cg-amt-in-val { width: 110px; }
-.sl-cg-amt-out-qty { width: 95px; }
-.sl-cg-amt-out-rate { width: 95px; }
-.sl-cg-amt-out-val { width: 110px; }
-.sl-cg-amt-close-qty { width: 95px; }
-.sl-cg-amt-close-rate { width: 95px; }
-.sl-cg-amt-close-val { width: 115px; }
-.sl-cg-amt-action { width: 160px; }
-
-/* 冻结列 (Sticky Columns) */
-.sl-sticky-col-1 {
-    position: sticky;
-    left: 0;
-    z-index: 5;
-    background-color: #f8fafc;
-    width: 44px;
-    min-width: 44px;
-    max-width: 44px;
-    text-align: center;
-    border-right: 1px solid #e2e8f0;
-    box-sizing: border-box;
-}
-
-.sl-sticky-col-2 {
-    position: sticky;
-    left: 44px;
-    z-index: 5;
-    background-color: #f8fafc;
-    width: 175px;
-    min-width: 175px;
-    max-width: 175px;
-    border-right: 1px solid #e2e8f0;
-    box-sizing: border-box;
-}
-
-.sl-sticky-col-3 {
-    position: sticky;
-    left: 219px;
-    z-index: 5;
-    background-color: #f8fafc;
-    width: 220px;
-    min-width: 220px;
-    max-width: 220px;
+    background: #f8fafc;
+    border-bottom: 1px solid #cbd5e1;
     border-right: 1px solid #cbd5e1;
-    box-shadow: 3px 0 6px -2px rgba(0, 0, 0, 0.08);
-    box-sizing: border-box;
-}
-
-.sl-thead .sl-sticky-col-1,
-.sl-thead .sl-sticky-col-2,
-.sl-thead .sl-sticky-col-3 {
-    z-index: 12;
-    background-color: #f1f5f9;
-}
-
-/* ============================================================
-   物料组折叠汇总行：分类文字严格靠左放置
-   ============================================================ */
-.sl-group-header-row {
-    background-color: #f8fafc;
-    font-weight: 700;
-    cursor: pointer;
-    user-select: none;
-    transition: background-color 0.15s ease;
-    border-top: 1px solid #cbd5e1;
-    border-bottom: 1px solid #cbd5e1;
-    border-left: 3px solid #0284c7;
-}
-
-.sl-group-header-row.collapsed {
-    border-left-color: #94a3b8;
-}
-
-.sl-group-header-row:hover {
-    background-color: #f1f5f9;
-}
-
-.sl-group-header-row .sl-sticky-col-1 {
-    background-color: #f8fafc;
-}
-
-.sl-group-header-row:hover .sl-sticky-col-1 {
-    background-color: #f1f5f9;
-}
-
-.sl-group-cell-banner {
-    padding: 8px 12px;
-    font-size: 13px;
-    color: #0f172a;
     white-space: nowrap;
-    border-bottom: 1px solid #cbd5e1;
     box-sizing: border-box;
-    text-align: left;
-}
-
-.sl-group-banner-inner {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    justify-content: flex-start;
-    text-align: left;
-}
-
-.sl-group-toggle-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    background-color: #e0f2fe;
-    color: #0284c7;
-    font-size: 9px;
-    font-weight: 700;
-    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, color 0.15s ease;
-}
-
-.sl-group-header-row:hover .sl-group-toggle-icon {
-    background-color: #0284c7;
-    color: #ffffff;
-}
-
-.sl-group-header-row.collapsed .sl-group-toggle-icon {
-    transform: rotate(-90deg);
-    background-color: #f1f5f9;
-    color: #64748b;
-}
-
-.sl-group-name {
-    font-weight: 700;
-    color: #0f172a;
-    letter-spacing: -0.01em;
-}
-
-.sl-group-count-pill {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 10px;
-    background-color: #e0f2fe;
-    color: #0369a1;
-}
-
-.sl-group-subtotal-cell {
-    padding: 8px 10px;
-    font-size: 12.5px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-    white-space: nowrap;
-    border-bottom: 1px solid #cbd5e1;
-    box-sizing: border-box;
-}
-
-/* 子物料行折叠隐藏 */
-.sl-item-row {
-    cursor: pointer;
-    transition: background-color 0.15s ease;
-}
-
-.sl-item-row:hover {
-    background-color: #f1f5f9 !important;
-}
-
-.sl-item-row:hover .sl-sticky-col-1,
-.sl-item-row:hover .sl-sticky-col-2,
-.sl-item-row:hover .sl-sticky-col-3 {
-    background-color: #f1f5f9 !important;
-}
-
-.sl-item-row.is-collapsed {
-    display: none !important;
-}
-
-/* 单元格排版 */
-.sl-td {
-    padding: 7px 10px;
-    border-bottom: 1px solid #f1f5f9;
-    border-right: 1px solid #f8fafc;
-    color: #334155;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     vertical-align: middle;
-    box-sizing: border-box;
+    user-select: none;
 }
 
-.sl-item-row:hover .sl-td,
-.sl-row:hover .sl-td {
-    background-color: #f1f5f9;
-}
-
-.sl-item-row:hover .sl-sticky-col-1,
-.sl-item-row:hover .sl-sticky-col-2,
-.sl-item-row:hover .sl-sticky-col-3,
-.sl-row:hover .sl-sticky-col-1,
-.sl-row:hover .sl-sticky-col-2,
-.sl-row:hover .sl-sticky-col-3 {
-    background-color: #f1f5f9;
-}
-
-.sl-td-text {
+/* 单元格 */
+.stock-ledger-page-container .sl-table tbody td {
+    padding: 0 8px !important;
+    height: 38px !important;
+    font-size: 12.5px !important;
+    color: #1e293b;
+    border-bottom: 1px solid #e2e8f0;
+    border-right: 1px solid #e2e8f0;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 240px;
+    box-sizing: border-box;
+    vertical-align: middle;
 }
 
-.sl-code-link {
-    color: #0284c7;
+.sl-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+/* 对齐工具类 */
+.sl-table .sl-td-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.sl-table .sl-td-center {
+    text-align: center;
+}
+
+.sl-table .sl-td-money {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 列底色分组（期初 / 入库 / 出库 / 期末） */
+.sl-table .sl-col-opening { background-color: #fbfdff; }
+.sl-table .sl-col-in      { background-color: #fbfefb; }
+.sl-table .sl-col-out     { background-color: #fffdf8; }
+.sl-table .sl-col-closing { background-color: #fbfcff; }
+
+.sl-table .sl-thead .sl-col-opening { background-color: #f5f9fd; }
+.sl-table .sl-thead .sl-col-in      { background-color: #f4fbf6; }
+.sl-table .sl-thead .sl-col-out     { background-color: #fdfaf3; }
+.sl-table .sl-thead .sl-col-closing { background-color: #f6f8fd; }
+
+/* 名称 / 规格 合并列 */
+.sl-table .sl-col-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sl-table .sl-name-link {
+    color: #0f172a;
     font-weight: 600;
     text-decoration: none;
     cursor: pointer;
 }
 
-.sl-code-link:hover {
+.sl-table .sl-name-link:hover {
+    color: #1d4ed8;
     text-decoration: underline;
 }
 
-/* 金额与数量单元格 */
-.sl-td-num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-    font-weight: 500;
+.sl-table .sl-name-spec {
+    color: #94a3b8;
+    font-size: 11.5px;
 }
 
-.sl-td-money {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
+.sl-table .sl-code-link {
+    color: #2563eb;
     font-weight: 600;
-    color: #0f172a;
+    text-decoration: none;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
 }
 
-.sl-val-closing {
-    color: #4338ca;
-    font-weight: 700;
+.sl-table .sl-code-link:hover {
+    color: #1d4ed8;
+    text-decoration: underline;
 }
 
+/* 含金额模式：行高与字号单独收敛，保证两行金额等高、六位金额完整 */
+.stock-ledger-page-container .sl-table-amount-mode tbody td {
+    height: 48px !important;
+    font-size: 11.5px !important;
+}
+
+.stock-ledger-page-container .sl-table-amount-mode .sl-tfoot .sl-tf-td {
+    height: 48px !important;
+    font-size: 11.5px !important;
+}
+
+/* 表尾单元格：说明文字与合计不得溢出压到相邻列 */
+.stock-ledger-page-container .sl-table .sl-tf-td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 弹窗表尾「系统现存量与流水差额」提示行：必须整段换行显示，不能被表尾 nowrap 省略 */
+.stock-ledger-page-container .sl-table .sl-modal-tfoot-note .sl-tf-td {
+    font-size: 11.5px;
+    color: #b45309;
+    background: #fffbeb;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    height: auto !important;
+    padding: 6px 10px !important;
+    line-height: 1.5;
+}
+
+/* 操作列收紧内边距，保证行内按钮完整不裁切 */
+.stock-ledger-page-container .sl-table .sl-fz-r.sl-td-center {
+    padding-left: 4px !important;
+    padding-right: 4px !important;
+}
+
+/* 金额列内边距压到 5px，为「¥xxx,xxx.xx」留足宽度 */
+.stock-ledger-page-container .sl-table .sl-td-money {
+    padding-left: 5px !important;
+    padding-right: 5px !important;
+}
+
+/* 数值列收紧内边距，保证六位金额、五位数量与千分位完整显示 */
+.stock-ledger-page-container .sl-table .sl-td-num {
+    padding-left: 5px !important;
+    padding-right: 5px !important;
+}
+
+/* 含金额模式：金额单元格两行（金额 + 加权均价），行高统一 44px */
+.sl-table .sl-td-money {
+    line-height: 1.28;
+}
+
+.sl-table .sl-td-money > span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 1.35;
+}
+
+.sl-table .sl-money-val {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.sl-table .sl-money-rate {
+    font-size: 10.5px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 数值语义色 */
 .sl-val-in {
     color: #047857;
+    font-weight: 600;
 }
 
 .sl-val-out {
-    color: #b45309;
-}
-
-.sl-val-zero {
-    color: #94a3b8;
-    font-weight: 500;
-}
-
-/* 凭证与业务标签 */
-.sl-tag-badge {
-    display: inline-block;
-    padding: 2px 7px;
-    border-radius: 4px;
-    font-size: 11px;
+    color: #b91c1c;
     font-weight: 600;
+}
+
+.sl-val-closing {
+    color: #0f172a;
+    font-weight: 700;
+}
+
+.sl-zero {
+    color: #cbd5e1;
+}
+
+.sl-money {
+    font-variant-numeric: tabular-nums;
+}
+
+.sl-cell-rate {
+    margin-left: 6px;
+    font-size: 11px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 行悬停与整行可点击提示 */
+.sl-table tbody .sl-item-row {
+    cursor: pointer;
+    transition: background-color 0.1s ease;
+}
+
+.sl-table tbody .sl-item-row:hover td {
+    background-color: #f8fafc;
+}
+
+.sl-table tbody .sl-item-row.is-collapsed {
+    display: none;
+}
+
+/* 行操作按钮 */
+.sl-row-action-btn {
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid #fecaca;
+    border-radius: 5px;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.sl-row-action-btn:hover {
+    background: #fee2e2;
+    border-color: #fca5a5;
+}
+
+/* ============================================================
+   分类汇总行
+   ============================================================ */
+.sl-table .sl-group-row {
+    cursor: pointer;
+    background: #f8fafc;
+}
+
+.sl-table .sl-group-row:hover td {
+    background: #f1f5f9;
+}
+
+.sl-table .sl-group-row td {
+    background: #f8fafc;
+    border-top: 1px solid #cbd5e1;
+    border-bottom: 1px solid #cbd5e1;
+    font-weight: 700;
+    color: #0f172a;
+    height: 34px;
+}
+
+.sl-table .sl-group-row .sl-group-cell {
+    border-left: 3px solid #2563eb;
+    padding-left: 8px;
+}
+
+.sl-table .sl-group-row.collapsed .sl-group-cell {
+    border-left-color: #94a3b8;
+}
+
+.sl-table .sl-group-row .sl-group-filler {
+    background: #f8fafc;
+}
+
+.sl-group-toggle {
+    display: inline-block;
+    width: 12px;
+    font-size: 9px;
+    color: #2563eb;
+    transform: rotate(0deg);
+    transition: transform 0.15s ease;
+}
+
+.sl-table .sl-group-row.collapsed .sl-group-toggle {
+    transform: rotate(-90deg);
+}
+
+.sl-group-name {
+    margin-left: 2px;
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+.sl-group-count {
+    margin-left: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #64748b;
+}
+
+/* ============================================================
+   表尾合计
+   ============================================================ */
+.sl-table .sl-tfoot .sl-tf-td {
+    height: 40px;
+    padding: 0 8px;
+    background: #f8fafc;
+    border-top: 1px solid #cbd5e1;
+    border-right: 1px solid #e2e8f0;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0f172a;
+    white-space: nowrap;
+    box-sizing: border-box;
+    vertical-align: middle;
+}
+
+.sl-table .sl-tfoot .sl-col-opening { background-color: #f5f9fd; }
+.sl-table .sl-tfoot .sl-col-in      { background-color: #f4fbf6; }
+.sl-table .sl-tfoot .sl-col-out     { background-color: #fdfaf3; }
+.sl-table .sl-tfoot .sl-col-closing { background-color: #f6f8fd; }
+
+/* ============================================================
+   冻结列：左侧（# / 物料代码）与右侧（期末 / 操作）
+   偏移量由 JS 按实测列宽写入，列宽本身仍为百分比自适应
+   ============================================================ */
+.sl-table .sl-fz-l,
+.sl-table .sl-fz-r {
+    background-clip: padding-box;
+}
+
+.sl-table tbody td.sl-fz-l,
+.sl-table tbody td.sl-fz-r {
+    background-color: #ffffff;
+}
+
+.sl-table tbody .sl-item-row:hover td.sl-fz-l,
+.sl-table tbody .sl-item-row:hover td.sl-fz-r {
+    background-color: #f8fafc;
+}
+
+.sl-table .sl-group-row td.sl-fz-l,
+.sl-table .sl-group-row td.sl-fz-r {
+    background-color: #f8fafc;
+}
+
+.sl-table .sl-group-row:hover td.sl-fz-l,
+.sl-table .sl-group-row:hover td.sl-fz-r {
+    background-color: #f1f5f9;
+}
+
+.sl-table .sl-tfoot td.sl-fz-l,
+.sl-table .sl-tfoot td.sl-fz-r {
+    background-color: #f8fafc;
+}
+
+/* 冻结列层叠：必须高于同级普通单元格，否则横向滚动时会被相邻列覆盖 */
+.sl-table .sl-thead th[data-ashan-sticky-col="1"] { z-index: 26; }
+.sl-table .sl-tfoot td[data-ashan-sticky-col="1"] { z-index: 16; }
+.sl-table tbody td[data-ashan-sticky-col="1"] { z-index: 6; }
+
+/* 冻结边缘投影：仅在实际横向溢出时出现，避免无溢出时的多余阴影 */
+.sl-table-scroll-container.is-overflow-x .sl-table .sl-fz-r-edge {
+    box-shadow: -8px 0 8px -8px rgba(15, 23, 42, 0.22);
+}
+
+.sl-table-scroll-container.is-overflow-x.is-scrolled .sl-table .sl-fz-l-edge {
+    box-shadow: 8px 0 8px -8px rgba(15, 23, 42, 0.22);
+}
+
+/* ============================================================
+   四柱口径说明行
+   ============================================================ */
+.sl-ledger-identity {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding: 0 4px;
+    font-size: 12px;
+    color: #64748b;
+    min-height: 18px;
+}
+
+.sl-ledger-identity .sl-identity-eq {
+    font-variant-numeric: tabular-nums;
+}
+
+.sl-ledger-identity .sl-identity-eq b {
+    color: #0f172a;
+    font-weight: 700;
+}
+
+.sl-identity-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.sl-identity-tag.is-ok {
+    background: #f0fdf4;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+}
+
+.sl-identity-tag.is-warn {
+    background: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
+.sl-identity-note {
+    color: #94a3b8;
+}
+
+/* ============================================================
+   加载 / 空状态
+   ============================================================ */
+.sl-loading-state,
+.sl-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 56px 16px;
+    color: #64748b;
+    font-size: 12.5px;
+    text-align: center;
+}
+
+.sl-empty-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #334155;
+}
+
+.sl-empty-hint {
+    color: #94a3b8;
+}
+
+.sl-spinner {
+    width: 22px;
+    height: 22px;
+    border: 2px solid #e2e8f0;
+    border-top-color: #2563eb;
+    border-radius: 50%;
+    animation: sl-spin 0.7s linear infinite;
+}
+
+@keyframes sl-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* ============================================================
+   窄屏（低于 1366 基准）优雅降级：仅收紧内边距，不破坏结构
+   ============================================================ */
+@media (max-width: 1440px) {
+    .sl-period-label {
+        min-width: 132px;
+    }
+
+    .sl-field-search {
+        flex-basis: 150px;
+    }
+}
+
+@media (max-width: 1200px) {
+    .stock-ledger-page-container {
+        padding: 10px 14px 16px;
+    }
+
+    .sl-data-summary {
+        display: none;
+    }
+}
+
+/* ============================================================
+   弹窗内日期胶囊（保留原有视觉语义）
+   ============================================================ */
+.sl-date-presets {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sl-preset-pill {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 13px;
+    background: #ffffff;
+    color: #475569;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.12s ease;
+}
+
+.sl-preset-pill:hover {
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+.sl-preset-pill.active {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1d4ed8;
+}
+
+/* 标签徽标（弹窗与凭证预览共用） */
+.sl-tag-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
 }
 
 .sl-tag-receipt { background-color: #d1fae5; color: #047857; }
 .sl-tag-issue { background-color: #fee2e2; color: #b91c1c; }
 .sl-tag-transfer { background-color: #e0e7ff; color: #4338ca; }
 .sl-tag-reconcile { background-color: #fef3c7; color: #b45309; }
+.sl-tag-opening { background-color: #e0f2fe; color: #0369a1; }
+.sl-tag-closing-badge { background-color: #f1f5f9; color: #334155; }
 
-/* 底部冻结合计行 (Sticky Footer) */
-.sl-tfoot {
-    position: sticky;
-    bottom: 0;
-    z-index: 11;
-    background-color: #e2e8f0;
-}
+/* 弹窗内表格列宽（弹窗表格为固定 8 列，保留像素语义） */
+.sl-cg-md-idx   { width: 4.86%; }
+.sl-cg-md-no    { width: 17.37%; }
+.sl-cg-md-time  { width: 15.41%; }
+.sl-cg-md-type  { width: 11.20%; }
+.sl-cg-md-wh    { width: 12.23%; }
+.sl-cg-md-in    { width: 12.98%; }
+.sl-cg-md-out   { width: 12.98%; }
+.sl-cg-md-close { width: 12.98%; }
 
-.sl-tf-td {
-    padding: 8px 10px;
-    border-top: 2px solid #cbd5e1;
-    background-color: #e2e8f0;
-    font-size: 12px;
-    font-weight: 700;
-    color: #0f172a;
-    white-space: nowrap;
-    box-sizing: border-box;
-}
+.sl-cg-vp-idx  { width: 48px; }
+.sl-cg-vp-code { width: 135px; }
+.sl-cg-vp-name { width: 200px; }
+.sl-cg-vp-swh  { width: 175px; }
+.sl-cg-vp-twh  { width: 175px; }
+.sl-cg-vp-qty  { width: 140px; }
 
-.sl-tfoot .sl-sticky-col-1,
-.sl-tfoot .sl-sticky-col-2,
-.sl-tfoot .sl-sticky-col-3 {
-    z-index: 13;
-    background-color: #e2e8f0;
-}
-
-/* 行内下钻按钮 */
-.sl-row-action-btn {
-    border: 1px solid #cbd5e1;
-    background: #ffffff;
-    border-radius: 6px;
-    padding: 4px 10px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: #0284c7;
-    cursor: pointer;
-    transition: all 0.12s ease;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-}
-
-.sl-row-action-btn:hover {
-    background: #e0f2fe;
-    border-color: #38bdf8;
-}
-
+/* ============================================================
+   物料出入库全景穿透模态弹窗 (Fluid Modal Dialog - GPU Accelerated)
+   完全符合 AGENTS.md 弹性约束 min(94vw, 1200px) & 视口自适应哲学
+   ============================================================ */
 /* ============================================================
    物料出入库全景穿透模态弹窗 (Fluid Modal Dialog - GPU Accelerated)
    完全符合 AGENTS.md 弹性约束 min(94vw, 1200px) & 视口自适应哲学
@@ -1034,38 +1227,6 @@
     align-items: center;
     gap: 8px;
 }
-
-/* 空态与加载态 */
-.sl-empty-state,
-.sl-loading-state {
-    padding: 48px 20px;
-    text-align: center;
-    color: #64748b;
-    font-size: 13px;
-}
-
-.sl-empty-icon {
-    font-size: 32px;
-    margin-bottom: 8px;
-    color: #cbd5e1;
-}
-
-.sl-spinner {
-    display: inline-block;
-    width: 24px;
-    height: 24px;
-    border: 3px solid #e2e8f0;
-    border-top-color: #0284c7;
-    border-radius: 50%;
-    animation: sl-spin 0.8s linear infinite;
-    margin-bottom: 8px;
-}
-
-@keyframes sl-spin {
-    to { transform: rotate(360deg); }
-}
-
-/* 弹窗明细首行上期结转与尾行结余样式 */
 .sl-row-opening {
     background-color: #f8fbff !important;
     font-weight: 600;

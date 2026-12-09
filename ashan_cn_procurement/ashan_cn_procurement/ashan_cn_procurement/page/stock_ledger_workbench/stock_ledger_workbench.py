@@ -703,18 +703,30 @@ def get_item_quick_history(
     out_qty = 0.0
     out_val = 0.0
     movements = []
+    # 结存必须服务端自算（期初 + 累计实际发生量），
+    # 不能直接读 SLE.qty_after_transaction：ERPNext 该字段在取消/反冲、盘点调账后可能残留旧值，
+    # 会与页面自算的期初+入-出 互相矛盾（账证不符）。
+    running_qty = flt(op_qty, 2)
 
     for m in movements_raw:
         is_in = flt(m["actual_qty"]) > 0
         diff_val = flt(m["stock_value_difference"], 2)
         qty = flt(m["actual_qty"], 2)
 
-        if is_in:
+        # 数量按数量符号归类，金额按金额符号归类，两者必须独立判定：
+        # 只调金额的盘点调账 (actual_qty = 0, stock_value_difference ≠ 0) 若按数量符号归类，
+        # 会被误记成出库金额，导致弹窗期末金额与主表、与 Bin 全部对不上。
+        if qty > 0:
             in_qty += qty
-            in_val += diff_val
-        else:
+        elif qty < 0:
             out_qty += abs(qty)
+
+        if diff_val > 0:
+            in_val += diff_val
+        elif diff_val < 0:
             out_val += abs(diff_val)
+
+        running_qty = flt(running_qty + qty, 2)
 
         v_type = m["voucher_type"]
         v_label = VOUCHER_TYPE_LABELS.get(v_type)
@@ -725,10 +737,20 @@ def get_item_quick_history(
 
         rate = m["incoming_rate"] if is_in and flt(m["incoming_rate"]) > 0 else m["valuation_rate"]
 
+        # 记账时间规范化：DB 取回是 timedelta（如 0:16:14.685476），
+        # 直接截前 8 位会得到「0:16:14.」这种带尾巴且不补零的脏值。
+        _raw_time = str(m["posting_time"] or "").split(".")[0].split(":")
+        try:
+            posting_time = "{:02d}:{:02d}:{:02d}".format(
+                int(_raw_time[0]), int(_raw_time[1]), int(_raw_time[2])
+            )
+        except (ValueError, IndexError):
+            posting_time = str(m["posting_time"] or "")[:8]
+
         movements.append({
             "name": m["name"],
             "posting_date": str(m["posting_date"]),
-            "posting_time": str(m["posting_time"])[:8],
+            "posting_time": posting_time,
             "voucher_type": v_type,
             "voucher_type_label": v_label,
             "voucher_no": m["voucher_no"],
@@ -737,6 +759,7 @@ def get_item_quick_history(
             "is_in": is_in,
             "rate": flt(rate, 2),
             "stock_value_difference": diff_val,
+            "balance_qty": running_qty,
             "qty_after_transaction": flt(m["qty_after_transaction"], 2),
             "stock_value": flt(m["stock_value"], 2),
             "is_restricted": bool(m.get("is_restricted")),
@@ -747,12 +770,24 @@ def get_item_quick_history(
     cl_val = flt(op_val + in_val - out_val, 2)
     cl_rate = flt(cl_val / cl_qty, 2) if cl_qty > 0 else 0.0
 
+    # ERPNext 账面现存量（Bin）与本台账流水合计的差额：
+    # 非 0 说明系统存量与可追溯流水不一致（常见于取消反冲后未重算估值、盘点调账残留），
+    # 必须如实回传给前端提示会计复查，绝不静默掩盖。
+    bin_filters = {"item_code": item_code}
+    if warehouse and warehouse not in ("全部仓库", "All Warehouses", ""):
+        bin_filters["warehouse"] = warehouse
+    bin_rows = frappe.get_all("Bin", filters=bin_filters, fields=["warehouse", "actual_qty"])
+    bin_qty = flt(sum(flt(r.actual_qty) for r in bin_rows), 2)
+    bin_diff = flt(cl_qty - bin_qty, 2)
+
     return {
         "item_info": item_info,
         "opening": {"qty": op_qty, "rate": op_rate, "val": op_val},
         "current_in": {"qty": round(in_qty, 2), "val": round(in_val, 2)},
         "current_out": {"qty": round(out_qty, 2), "val": round(out_val, 2)},
         "closing": {"qty": cl_qty, "rate": cl_rate, "val": cl_val},
+        "bin_qty": bin_qty,
+        "bin_diff": bin_diff,
         "movements": movements,
         "has_restricted_access": user_can_restrict,
         "restricted_scope": restricted_scope,

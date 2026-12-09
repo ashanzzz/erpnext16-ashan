@@ -20,11 +20,12 @@
 8. `.agents/rules/12_table_and_ledger_standard.md`
 9. `.agents/rules/13_dialog_and_form_standard.md`
 10. `.agents/rules/14_module_ui_standard.md`
-11. `.agents/rules/20_backend_service_permission_standard.md`
-12. `.agents/rules/21_api_action_contract.md`
-13. `.agents/rules/30_current_code_reuse_catalog.md`
-14. `.agents/rules/change_conflict_prevention.md`
-15. `docs/ai/FEATURE_IMPLEMENTATION_CONTRACT_TEMPLATE.md`
+11. `.agents/rules/15_adaptive_viewport_ledger_ux_standard.md`
+12. `.agents/rules/20_backend_service_permission_standard.md`
+13. `.agents/rules/21_api_action_contract.md`
+14. `.agents/rules/30_current_code_reuse_catalog.md`
+15. `.agents/rules/change_conflict_prevention.md`
+16. `docs/ai/FEATURE_IMPLEMENTATION_CONTRACT_TEMPLATE.md`
 
 当历史 UI 示例、固定像素、旧组件习惯或旧实现方式与安全、权限、Frappe 生命周期、可访问性、数据完整性发生冲突时，以安全、权限、数据完整性和上述架构规范为准。
 
@@ -188,6 +189,17 @@
     - **修改前提**：只要当前账期员工信息未确认（未锁定），员工的所有信息均可随时修改；已确认则只读保护；
     - **两种修改方式**：(1) 点击该员工行（整行手型光标 `cursor: pointer`）直接弹出修改界面；(2) 点击最右侧操作列【编辑/修改】按钮同样弹出修改界面；左侧复选框列完全独立用于批量勾选；
     - **表头滚轮左右横向滚动**：所有表格的标题行（`thead`）与顶部辅助滚动条，滚轮自动将上下滚动转换为表格容器的平滑左右横向滚动，表体内容行保持上下滚动。
+
+15. **动态视口自适应列宽与台账工作台 UI/UX 标准 (Fluid Viewport Ledger Standard)**：
+    - **唯一视口基准 1366×768（13 寸笔记本）**：低于 1366 宽不承诺兼容，但不许破版——走横向滚动，绝不把金额列压成省略号；Desk 导航占 252px，1366 下页面容器按 **1046px** 做列宽预算；
+    - **列宽一律百分比 + `min-width` 兜底**：`<colgroup>` 百分比类之和 = 100%，表格声明 `min-width`；严禁写死 `px` 列宽，严禁给 `th` 挂公共引擎未登记的自造 `col-w-*` 类（`syncCanonicalColgroup()` 对未登记类兜底 120px 并强写 `!important`，会整表溢出、右侧列整列跑出视口——这是"表格右边显示不完全"的典型成因）；
+    - **列宽由实测文本宽度反推**：1366 基准下金额列 ≥ 100px（`¥317,742.03` 实测 87px + 内边距）、数量列 ≥ 82px、物料代码列 ≥ 92px、操作列 ≥ 76px；列数不够时先砍非关键列（仓库/单位并入名称副行），绝不砍数值列；
+    - **覆盖全局 `!important` 表格规则的唯一正确姿势**：`ashan_ui_kit.css` 对 `.ashan-domain-workbench table tbody td` 的 `padding/font-size/height` 带 `!important`，页面级重设 `--ashan-table-cell-*` 变量**实测不生效**；必须用「页面容器类 + 表格类」双类选择器同样加 `!important` 提高特异性；
+    - **截断自检必须查内部 `span`**：`td` 有 `overflow: hidden` 时其 `scrollWidth == clientWidth`，只比 td 会漏判省略号；验收必须断言「截断单元格数 == 0」；
+    - **冻结列**：左侧序号 + 物料代码（行身份），右侧期末结存/金额 + 操作（守恒落脚点与唯一动作入口）；冻结偏移由 JS 按列宽累加写入 `left/right` 并支持 `colSpan`，z-index 阶梯 `thead th 26 > tfoot td 16 > tbody td 6`；
+    - **期间选择器标准形态**：`‹ 2026年11月 ›` 步进 + 快捷胶囊 + 自定义折叠；标签与日期输入双向同步；**v16 的 `frappe.datetime.month_end()` 是零参函数**，传参被忽略会永远返回今天所在月末（"点上月看到两个月数据"的成因），取上月末必须写 `add_days(month_start(), -1)`；步进锚点必须是已选期间的 `from_date`；
+    - **守恒与密度**：余额型台账页脚必须有 `期初 ＋ 入库 － 出库 ＝ 期末` 等式条与平账徽标，权威值服务端计算；顶部三行 48px 信息条不许换行溢出；含金额模式行高 48px/字号 12px，单价副行无值时用 `&nbsp;` 占位保证等高；
+    - 完整细则与验收清单见 `.agents/rules/15_adaptive_viewport_ledger_ux_standard.md`，任何台账页交付前必须按其中「八、验收清单」实机跑完三档视口 × 两种数据模式。
 
 ---
 
