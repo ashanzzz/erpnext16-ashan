@@ -857,6 +857,8 @@ class PrintTemplateStudio {
         }
 
         cssEl.textContent = parts.join("\n");
+        // 列宽/字号变化后重新贴合（老 DOM 上执行无害，渲染完会在 _renderEditorCanvas 里再跑一次）
+        this._applyEditorTextFit();
     }
 
     _renderEditorCanvas() {
@@ -889,7 +891,8 @@ class PrintTemplateStudio {
         const colgroup = `<colgroup><col class="pts-ed-corner">${cols.map((_, idx) => `<col class="pts-ed-c${idx}">`).join("")}</colgroup>`;
         const colRuler = `<tr><th class="pts-corner-th" id="pts-select-all-th">全选</th>${cols.map((col, cIdx) => {
             const isSelCol = cIdx >= this.selection.c1 && cIdx <= this.selection.c2;
-            return `<th class="pts-col-ruler-th ${isSelCol ? "is-col-sel" : ""}" data-c="${cIdx}">${ptsColLetter(cIdx)} (${col.px})<span class="pts-col-resizer" data-c="${cIdx}"></span></th>`;
+            // 列宽标尺按设计宽度渲染（38/60/68…），文字本身比列宽更宽，交给全局「缩小字体填充」引擎等比缩字，绝不改列宽
+            return `<th class="pts-col-ruler-th ashan-fit-cell ${isSelCol ? "is-col-sel" : ""}" data-c="${cIdx}"><span class="ashan-fit-txt">${ptsColLetter(cIdx)} (${col.px})</span><span class="pts-col-resizer" data-c="${cIdx}"></span></th>`;
         }).join("")}</tr>`;
 
         const byRow = {};
@@ -919,7 +922,12 @@ class PrintTemplateStudio {
                 const rsAttr = cell.rs > 1 ? ` rowspan="${cell.rs}"` : "";
                 const csAttr = cell.cs > 1 ? ` colspan="${cell.cs}"` : "";
                 const cls = `pts-cell pts-c-${cell.r}-${cell.c} ${isSel ? "is-sel" : ""} ${isAnchor ? "is-anchor" : ""}`;
-                const txtHtml = esc(cell.text || "");
+                // 明细区占位符（{{明细.姓名}} 之类）比设计列宽更宽：编辑器里去掉 {{ }} 只显示绑定路径，
+                // 交给「缩小字体填充」引擎等比缩字；完整占位符保存在 title，打印仍用 schema 原文，输出零变化。
+                const rawCellText = String(cell.text || "");
+                const isTokenText = this._isTokenText(rawCellText);
+                const displayCellText = this._cellDisplayText(rawCellText);
+                const txtHtml = esc(displayCellText);
                 const wType = cell.widget_type || "text";
                 let inner = "";
                 if (wType === "qrcode") {
@@ -932,11 +940,13 @@ class PrintTemplateStudio {
                         ? `<img class="pts-ed-img-preview" src="${esc(cell.image_data)}" alt="图章">`
                         : `<span class="pts-ed-widget-badge">图片/公章</span>`;
                 } else {
-                    inner = cell.shrink_to_fit && !cell.wrap && !cell.vertical && cell.text
+                    inner = (isTokenText || (cell.shrink_to_fit && !cell.wrap && !cell.vertical && cell.text))
                         ? `<span class="ashan-fit-txt">${txtHtml}</span>`
                         : txtHtml;
                 }
-                return `<td class="${cls}" data-r="${cell.r}" data-c="${cell.c}" data-rs="${cell.rs}" data-cs="${cell.cs}"${rsAttr}${csAttr}>${inner}</td>`;
+                const cellTitleAttr = isTokenText ? ` title="${esc(rawCellText.trim())}"` : "";
+                const fitCls = isTokenText ? " ashan-fit-cell" : "";
+                return `<td class="${cls}${fitCls}" data-r="${cell.r}" data-c="${cell.c}" data-rs="${cell.rs}" data-cs="${cell.cs}"${rsAttr}${csAttr}${cellTitleAttr}>${inner}</td>`;
             }).join("");
             return `<tr class="pts-ed-r${rIdx}">${rowRuler}${tds}</tr>`;
         }).join("");
@@ -976,7 +986,27 @@ class PrintTemplateStudio {
             </div>
         `;
         this._el("#pts-editor-stage").html(stageHtml);
+        this._applyEditorTextFit();
         this._syncInspectorAndRibbon();
+    }
+
+    // 复用全局「缩小字体填充」引擎：只等比缩字号/横向压缩，绝不改列宽、不折行，因此打印 schema 与输出完全不受影响
+    _applyEditorTextFit() {
+        const stage = this._el("#pts-editor-stage")[0];
+        if (!stage || !window.AshanUI || typeof window.AshanUI.applyExcelShrinkToFit !== "function") return;
+        window.AshanUI.applyExcelShrinkToFit(stage);
+    }
+
+    _isTokenText(rawText) {
+        return /^\{\{[\s\S]+\}\}$/.test(String(rawText || "").trim());
+    }
+
+    // 编辑器展示用：{{明细.姓名}} → 明细.姓名（只影响画布显示，schema 原文与打印输出不变）
+    _cellDisplayText(rawText) {
+        const raw = String(rawText || "");
+        return this._isTokenText(raw)
+            ? raw.trim().replace(/^\{\{\s*|\s*\}\}$/g, "").trim()
+            : raw;
     }
 
     _refreshSelectionHighlight() {
@@ -2759,12 +2789,20 @@ class PrintTemplateStudio {
             if (!anchor) return;
             anchor.text = nextVal;
             const $cell = this._el(`td.pts-c-${anchor.r}-${anchor.c}`);
-            const escTxt = frappe.utils.escape_html(anchor.text);
-            if (anchor.shrink_to_fit && !anchor.wrap && !anchor.vertical && anchor.text) {
+            const cellIsToken = this._isTokenText(anchor.text);
+            const escTxt = frappe.utils.escape_html(this._cellDisplayText(anchor.text));
+            $cell.toggleClass("ashan-fit-cell", cellIsToken);
+            if (cellIsToken) {
+                $cell.attr("title", String(anchor.text).trim());
+            } else {
+                $cell.removeAttr("title");
+            }
+            if (cellIsToken || (anchor.shrink_to_fit && !anchor.wrap && !anchor.vertical && anchor.text)) {
                 $cell.html(`<span class="ashan-fit-txt">${escTxt}</span>`);
             } else {
                 $cell.html(escTxt);
             }
+            this._applyEditorTextFit();
             this._markDirty(true);
         });
 

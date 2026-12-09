@@ -409,7 +409,9 @@
 .ashan-print-studio-page .pts-col-resizer {
     position: absolute;
     top: 0;
-    right: -3px;
+    /* 原为 right:-3px（探出表头 3px），会让 th 的 scrollWidth 永久比 clientWidth 大 3px，
+       被截断审计判为截断；改为贴住列右边界内侧，拖拽热区仍在列边框附近。 */
+    right: 0;
     width: 7px;
     height: 100%;
     cursor: col-resize;
