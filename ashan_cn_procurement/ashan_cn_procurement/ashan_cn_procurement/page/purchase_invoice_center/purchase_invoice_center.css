@@ -36,6 +36,7 @@
     font-size: 12px;
 }
 
+.pic-link-pi,
 .pic-link-rr,
 .pic-link-tax-pdf {
     background: transparent;
@@ -50,6 +51,7 @@
     white-space: nowrap;
 }
 
+.pic-link-pi:hover,
 .pic-link-rr:hover,
 .pic-link-tax-pdf:hover {
     color: var(--ashan-color-blue-800, #1e40af);

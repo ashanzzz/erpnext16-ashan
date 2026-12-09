@@ -4545,7 +4545,7 @@ class ReimbursementPicker {
                                 <input type="checkbox" class="reim-pick-pi-chk" data-pi="${esc(r.pi_name)}" ${alreadyAdded ? 'disabled title="已在当前整算单内"' : checked} />
                             </td>
                             <td class="font-mono">${esc(r.pi_name)}</td>
-                            <td class="font-mono">${esc(r.bill_no || "-")}</td>
+                            <td class="font-mono">${esc(r.bill_no || (r.invoice_type === "无发票" ? "无发票" : "-"))}</td>
                             <td>${esc(r.supplier_name || r.supplier || "-")}${compHint}</td>
                             <td>${esc(r.invoice_type || "-")}</td>
                             <td>${esc(r.bill_date || r.posting_date || "-")}</td>
