@@ -363,11 +363,9 @@
 }
 
 .sl-table-amount-mode {
-    /* 12 列（4 数量 + 4 金额 + 代码/名称/序号/操作）在 1366 的可视 1046px 内
-       无法同时容纳「+12,345.00」数量与「¥1,234,567.89」金额，
-       因此设 min-width 让窄屏走横向滚动（左侧序号+代码、右侧期末+操作已冻结），
-       绝不再压缩数值列换空间。 */
-    min-width: 1188px;
+    /* 11 列（3 数量 + 4 金额 + 代码/名称/序号/操作）：1366 下按 1046px 恰好铺满，
+       零横向滚动、零遮挡。期末数量已并入「实物数量」模式，金额视角只看四柱金额。 */
+    min-width: 980px;
 }
 
 /* 实物数量模式：10 列 */
@@ -383,18 +381,17 @@
 .sl-table-qty-mode .sl-cg-q-action { width: 6.8%; }
 
 /* 含金额模式：14 列 */
-.sl-table-amount-mode .sl-cg-a-idx     { width: 2.86%; }
-.sl-table-amount-mode .sl-cg-a-code    { width: 8.08%; }
-.sl-table-amount-mode .sl-cg-a-name    { width: 16.84%; }
-.sl-table-amount-mode .sl-cg-a-open-q  { width: 7.24%; }
-.sl-table-amount-mode .sl-cg-a-open-v  { width: 9.09%; }
-.sl-table-amount-mode .sl-cg-a-in-q    { width: 7.24%; }
-.sl-table-amount-mode .sl-cg-a-in-v    { width: 9.09%; }
-.sl-table-amount-mode .sl-cg-a-out-q   { width: 7.24%; }
-.sl-table-amount-mode .sl-cg-a-out-v   { width: 9.09%; }
-.sl-table-amount-mode .sl-cg-a-close-q { width: 7.41%; }
-.sl-table-amount-mode .sl-cg-a-close-v { width: 9.09%; }
-.sl-table-amount-mode .sl-cg-a-action  { width: 6.73%; }
+.sl-table-amount-mode .sl-cg-a-idx     { width: 3.25%; }
+.sl-table-amount-mode .sl-cg-a-code    { width: 8.80%; }
+.sl-table-amount-mode .sl-cg-a-name    { width: 13.37%; }
+.sl-table-amount-mode .sl-cg-a-open-q  { width: 8.60%; }
+.sl-table-amount-mode .sl-cg-a-open-v  { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-in-q    { width: 8.60%; }
+.sl-table-amount-mode .sl-cg-a-in-v    { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-out-q   { width: 8.60%; }
+.sl-table-amount-mode .sl-cg-a-out-v   { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-close-v { width: 10.33%; }
+.sl-table-amount-mode .sl-cg-a-action  { width: 7.46%; }
 
 /* 表头 */
 .sl-table .sl-thead .sl-th {
@@ -535,10 +532,10 @@
     padding-right: 5px !important;
 }
 
-/* 数值列收紧内边距，保证六位金额与千分位完整显示 */
+/* 数值列收紧内边距，保证六位金额、五位数量与千分位完整显示 */
 .stock-ledger-page-container .sl-table .sl-td-num {
-    padding-left: 6px !important;
-    padding-right: 6px !important;
+    padding-left: 5px !important;
+    padding-right: 5px !important;
 }
 
 /* 含金额模式：金额单元格两行（金额 + 加权均价），行高统一 44px */
