@@ -142,11 +142,18 @@
       "domain": "reimbursement",
       "responsibility": "Reimbursement workbench, standard reimbursement documents and related purchasing/payment orchestration.",
       "canonical_files": [
-        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_picker_service.py"
+        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_fuel_grade.py"
       ],
       "owned_roots": [
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/reimbursement_picker/"
       ],
+      "reuse_searches": [
+        "reimbursement_fuel_grade",
+        "成品油 油号 升数 识别",
+        "normalize fuel line"
+      ],
+      "why_existing_cannot_extend": "成品油油号归一是纯标准库的确定性口径换算（汽油 89/92/95/98、柴油 0/-10/-20/-35，含全角归一与润滑油排除），必须在没有 Frappe / bench 运行时的环境里单独回归；并入 2700 行的 reimbursement_picker_service.py 会把 frappe import 带进测试，无法在 CI 与本地直接单测。",
       "reuse_keywords": [
         "reimbursement",
         "expense",
