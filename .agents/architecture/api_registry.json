@@ -758,6 +758,66 @@
       "permission_guard": "frappe.has_permission / frappe.only_for('System Manager')",
       "company_scope": "required",
       "reason": "List pending Reimbursement Requests for payment picker"
+    },
+    {
+      "endpoint": "ashan_cn_procurement.ashan_cn_procurement.page.purchase_invoice_center.purchase_invoice_center.get_monthly_purchase_invoices",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "assert_company_access + assert_doctype_permission('Purchase Invoice', 'read') + filter_rows_by_doctype_permission",
+      "company_scope": "required",
+      "reason": "Query monthly Purchase Invoices filtered by posting_date month, company, settlement status, purchase mode, payment mode, supplier, and search text."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.ashan_cn_procurement.page.purchase_invoice_center.purchase_invoice_center.export_monthly_purchase_invoices_excel",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "assert_company_access + assert_doctype_permission('Purchase Invoice', 'read') + filter_rows_by_doctype_permission",
+      "company_scope": "required",
+      "reason": "Export filtered monthly Purchase Invoices to Excel including Sheet1 columns and reconciliation columns."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.resolve_tax_invoices_for_settlement",
+      "domain": "reimbursement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "assert_company_access + assert_doctype_permission('Tax Invoice', 'read') + Purchase Invoice read & quota check",
+      "company_scope": "required",
+      "reason": "Resolve one or more Tax Invoices into Settlement Modal cards (new PI from tax invoice, or importing existing unsettled Purchase Invoice when linked PI still has remaining quota)."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.get_unsettled_purchase_invoices_for_picker",
+      "domain": "reimbursement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "assert_company_access + assert_doctype_permission('Purchase Invoice', 'read') + filter_rows_by_doctype_permission",
+      "company_scope": "required",
+      "reason": "List submitted Purchase Invoices with remaining unsettled quota and attached tax/PDF/supplier metadata for selection inside reimbursement-picker."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.get_purchase_invoice_cards_for_settlement",
+      "domain": "reimbursement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "assert_company_access + Purchase Invoice check_permission('read') + get_purchase_invoices_quota_map",
+      "company_scope": "required",
+      "reason": "Build pre-filled Settlement Modal cards from submitted Purchase Invoices with remaining quota and locked source remarks."
     }
   ]
 }
