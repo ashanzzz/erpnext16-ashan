@@ -9,6 +9,7 @@ from ashan_cn_procurement.parser.common import (
 	clean_date_str,
 	parse_remark_vehicle_vessel_tax
 )
+from ashan_cn_procurement.parser.pdf_table import extract_detail_rows, find_drawer
 from ashan_cn_procurement.services.tax_invoice_validation import (
 	build_vehicle_vessel_tax_items,
 )
@@ -62,109 +63,6 @@ def _extract_pdf_content(reader):
 		positioned_pages.append(chunks)
 
 	return normal_pages, layout_pages, positioned_pages
-
-
-def _column_text(chunks, x_min, x_max):
-	"""Read one visual table column from the text chunks in a detail row."""
-	values = [
-		chunk["text"].strip()
-		for chunk in sorted(chunks, key=lambda item: item["x"])
-		if x_min <= chunk["x"] < x_max and chunk["text"].strip()
-	]
-	return "".join(values)
-
-
-def _column_number(chunks, x_min, x_max):
-	"""Read a numeric table cell, returning None when its content is uncertain."""
-	value = _column_text(chunks, x_min, x_max).replace(",", "")
-	if not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
-		return None
-	return clean_decimal(value)
-
-
-def _extract_positioned_detail_items(positioned_pages, amount_without_tax, tax_amount, grand_total):
-	"""Extract PDF detail rows only when their row totals reconcile to the invoice."""
-	items = []
-
-	for chunks in positioned_pages:
-		anchors = sorted(
-			[
-				chunk for chunk in chunks
-				if chunk["x"] < 180 and chunk["text"].lstrip().startswith("*")
-			],
-			key=lambda item: item["y"],
-			reverse=True,
-		)
-		if not anchors:
-			continue
-
-		for index, anchor in enumerate(anchors):
-			next_y = anchors[index + 1]["y"] if index + 1 < len(anchors) else float("-inf")
-			lower_y = max(next_y + 3, anchor["y"] - 35)
-			data_y = anchor["y"] + 9
-			name_row_chunks = [
-				chunk for chunk in chunks
-				if lower_y < chunk["y"] <= anchor["y"] + 5
-			]
-			left_value_chunks = [
-				chunk for chunk in name_row_chunks
-				if abs(chunk["y"] - anchor["y"]) <= 5
-			]
-			right_value_chunks = [
-				chunk for chunk in chunks
-				if lower_y < chunk["y"] <= data_y + 5
-				and abs(chunk["y"] - data_y) <= 5
-			]
-			name_chunks = [
-				chunk for chunk in name_row_chunks
-				if chunk["x"] < 180 and abs(chunk["x"] - anchor["x"]) <= 10
-			]
-			item_name = "".join(
-				chunk["text"].strip()
-				for chunk in sorted(name_chunks, key=lambda item: (-item["y"], item["x"]))
-			)
-			unit = _column_text(left_value_chunks, 180, 230)
-			quantity = _column_number(left_value_chunks, 230, 293)
-			unit_price = _column_number(left_value_chunks, 293, 355)
-			amount = _column_number(right_value_chunks, 355, 435)
-			tax_rate_text = _column_text(right_value_chunks, 435, 500)
-			line_tax = _column_number(right_value_chunks, 500, 600)
-
-			if not item_name or amount is None or line_tax is None:
-				return []
-
-			items.append({
-				"line_type": "普通",
-				"item_name": item_name,
-				"spec_model": None,
-				"unit": unit or None,
-				"quantity": quantity,
-				"unit_price": unit_price,
-				"amount": amount,
-				"tax_rate_text": tax_rate_text,
-				"tax_amount": line_tax,
-				"line_total": round(amount + line_tax, 2),
-				"plate_number": None,
-				"vehicle_type": None,
-				"passage_start": None,
-				"passage_end": None,
-				"source_note": "PDF 版面逐行提取并通过金额自校验",
-			})
-
-	if not items:
-		return []
-
-	parsed_amount = round(sum(item["amount"] for item in items), 2)
-	parsed_tax = round(sum(item["tax_amount"] for item in items), 2)
-	parsed_total = round(sum(item["line_total"] for item in items), 2)
-	if (
-		abs(parsed_amount - amount_without_tax) > 0.05
-		or abs(parsed_tax - tax_amount) > 0.05
-		or abs(parsed_total - grand_total) > 0.05
-	):
-		return []
-
-	return items
 
 
 def parse_tax_invoice_pdf(pdf_bytes, filename=""):
@@ -344,12 +242,14 @@ def parse_tax_invoice_pdf(pdf_bytes, filename=""):
 		amt_without_tax = grand_tot
 		tax_amt = 0.0
 
-	# 5. 开票人与备注
-	for text in lookup_texts:
-		m_dr = re.search(r'开\s*票\s*人\s*[:：]\s*([^\s\n\r]+)', text)
-		if m_dr:
-			drawer = m_dr.group(1)
-			break
+	# 5. 开票人与备注：优先按坐标读「开票人」右侧单元格，避免把发票号码误当成开票人
+	drawer = find_drawer(positioned_pages)
+	if not drawer:
+		for text in lookup_texts:
+			m_dr = re.search(r'开\s*票\s*人\s*[:：]\s*([^\s\n\r]+)', text)
+			if m_dr and m_dr.group(1).strip() not in ("", inv_no):
+				drawer = m_dr.group(1).strip()
+				break
 
 	remark = ""
 	m_rem = re.search(r'备\s*注\s*[:：]?\s*([\s\S]*?)(?:开\s*票\s*人|$)', full_text)
@@ -374,23 +274,30 @@ def parse_tax_invoice_pdf(pdf_bytes, filename=""):
 	is_toll = "通行日期" in full_text or "车牌号" in full_text and ("客车" in full_text or "货车" in full_text)
 
 	if vehicle_vessel_tax > 0 or "保费" in full_text or "保险" in full_text:
-		items.append({
-			"line_type": "普通",
-			"item_name": "*金融服务*保费" if "保费" in full_text else "保险服务费",
-			"spec_model": None,
-			"unit": "次",
-			"quantity": 1.0,
-			"unit_price": amt_without_tax or grand_tot,
-			"amount": amt_without_tax,
-			"tax_rate_text": "6%" if abs(tax_amt - round(amt_without_tax * 0.06, 2)) < 0.1 else "",
-			"tax_amount": tax_amt,
-			"line_total": grand_tot,
-			"plate_number": remark_data.get("plate_number"),
-			"vehicle_type": None,
-			"passage_start": None,
-			"passage_end": None,
-			"source_note": None
-		})
+		# 保险发票同样是标准明细表：先按版面逐行取，取不到才退回单行合计
+		table_items = extract_detail_rows(
+			positioned_pages, amt_without_tax, tax_amt, grand_tot
+		)
+		if table_items:
+			items.extend(table_items)
+		else:
+			items.append({
+				"line_type": "普通",
+				"item_name": "*金融服务*保费" if "保费" in full_text else "保险服务费",
+				"spec_model": None,
+				"unit": "次",
+				"quantity": 1.0,
+				"unit_price": amt_without_tax or grand_tot,
+				"amount": amt_without_tax,
+				"tax_rate_text": "6%" if abs(tax_amt - round(amt_without_tax * 0.06, 2)) < 0.1 else "",
+				"tax_amount": tax_amt,
+				"line_total": grand_tot,
+				"plate_number": remark_data.get("plate_number"),
+				"vehicle_type": None,
+				"passage_start": None,
+				"passage_end": None,
+				"source_note": None
+			})
 		items.extend(build_vehicle_vessel_tax_items(remark_data))
 	elif is_toll:
 		plate_toll = remark_data.get("plate_number")
@@ -417,7 +324,7 @@ def parse_tax_invoice_pdf(pdf_bytes, filename=""):
 			"source_note": None
 		})
 	else:
-		items = _extract_positioned_detail_items(
+		items = extract_detail_rows(
 			positioned_pages, amt_without_tax, tax_amt, grand_tot
 		)
 		if not items:
@@ -481,7 +388,7 @@ def parse_tax_invoice_pdf(pdf_bytes, filename=""):
 		"items": items,
 		"parse_status": parse_status,
 		"parser_source": "PDF",
-		"parser_version": "1.1.0",
+		"parser_version": "1.2.0",
 		"parse_confidence": confidence,
 		"parse_warning": "; ".join(warnings) if warnings else "",
 		"source_xml_sha256": None,
