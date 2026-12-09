@@ -1692,6 +1692,14 @@ button.jz-hidden,
 .jz-employee-table col.jz-emp-col-performance { width: 124px; }
 .jz-employee-table col.jz-emp-col-post { width: 124px; }
 .jz-employee-table col.jz-emp-col-meal { width: 134px; }
+/* 工资调整与退休 5 列原先在 colgroup 里只有 <col> 没有宽度规则，
+   table-layout:fixed 下 auto 列会被压成 0px（内容完全不可见），这里补齐显式宽度。 */
+.jz-employee-table col.jz-emp-col-adj { width: 130px; }
+.jz-employee-table col.jz-emp-col-ret-age { width: 92px; }
+.jz-employee-table col.jz-emp-col-ret-orig-period { width: 110px; }
+.jz-employee-table col.jz-emp-col-ret-delay-age { width: 96px; }
+.jz-employee-table col.jz-emp-col-ret-delay-period { width: 110px; }
+.jz-employee-table col.jz-emp-col-ret-status { width: 100px; }
 .jz-employee-table col.jz-emp-col-social-security { width: 130px; }
 .jz-employee-table col.jz-emp-col-social-security-mode { width: 142px; }
 .jz-employee-table col.jz-emp-col-housing-fund { width: 130px; }
@@ -1699,7 +1707,7 @@ button.jz-hidden,
 .jz-employee-table col.jz-emp-col-housing-fund-policy { width: 176px; }
 .jz-employee-table col.jz-emp-col-deduction { width: 132px; }
 .jz-employee-table col.jz-emp-col-status { width: 100px; }
-.jz-employee-table col.jz-emp-col-action { width: 96px; }
+.jz-employee-table col.jz-emp-col-action { width: 106px; }
 
 .jz-employee-table th,
 .jz-employee-table td {
