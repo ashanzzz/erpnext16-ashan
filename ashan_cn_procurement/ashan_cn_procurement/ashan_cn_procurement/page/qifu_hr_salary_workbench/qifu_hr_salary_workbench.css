@@ -782,7 +782,7 @@
 .qifu-employee-master-table .qifu-col-alias { width: 130px; min-width: 130px; }
 .qifu-employee-master-table .qifu-col-identity-id { width: 178px; min-width: 178px; }
 .qifu-employee-master-table .qifu-col-organization { width: 132px; min-width: 132px; }
-.qifu-employee-master-table .qifu-col-identity-age { width: 62px; min-width: 62px; text-align: center; }
+.qifu-employee-master-table .qifu-col-identity-age { width: 92px; min-width: 92px; text-align: center; }
 .qifu-employee-master-table .qifu-col-identity-gender { width: 62px; min-width: 62px; text-align: center; }
 .qifu-employee-master-table .qifu-col-identity-type { width: 118px; min-width: 118px; }
 .qifu-employee-master-table .qifu-col-employment { width: 132px; min-width: 132px; }
