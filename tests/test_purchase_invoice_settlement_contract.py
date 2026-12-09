@@ -88,8 +88,21 @@ class TestPurchaseInvoiceSettlementContract(unittest.TestCase):
         py_tree = ast.parse(py_src)
         py_fns = {n.name for n in py_tree.body if isinstance(n, ast.FunctionDef)}
         self.assertTrue({"get_monthly_purchase_invoices", "export_monthly_purchase_invoices_excel"} <= py_fns)
-        for sheet1_col in ["序号", "发票号码", "发票日期", "发票类型", "发票项目", "金额", "税额", "合计", "购买方式", "支付方式"]:
+        for sheet1_col in ["序号", "采购发票号", "发票号码", "发票日期", "发票类型", "发票项目", "金额", "税额", "合计", "购买方式", "支付方式"]:
             self.assertIn(sheet1_col, py_src)
+
+        export_src = (
+            ROOT
+            / "ashan_cn_procurement"
+            / "ashan_cn_procurement"
+            / "business_center"
+            / "reports"
+            / "purchase_invoice_export.py"
+        ).read_text(encoding="utf-8")
+        ast.parse(export_src)
+        self.assertIn('"custom_invoice_type"', export_src)
+        self.assertNotIn('invoice.get("bill_no") or invoice.get("name")', export_src)
+        self.assertNotIn('else pi_name', py_src)
 
         for sb in (APP_ROOT / "ashan_cn_procurement" / "workspace_sidebar").glob("*.json"):
             sb_data = json.loads(sb.read_text(encoding="utf-8"))
@@ -97,6 +110,98 @@ class TestPurchaseInvoiceSettlementContract(unittest.TestCase):
             self.assertEqual(len(pi_items), 1, f"{sb.name} missing 采购发票 link")
             self.assertEqual(pi_items[0]["link_type"], "Page", sb.name)
             self.assertEqual(pi_items[0]["link_to"], "purchase-invoice-center", sb.name)
+
+    def test_invoice_type_and_no_invoice_separation_behavior(self):
+        """Verify 无发票 shows 无发票 with zero tax and never leaks FP docnames into 发票号码."""
+        import importlib.util
+        import sys
+        import types
+        from unittest.mock import patch
+
+        export_path = (
+            ROOT
+            / "ashan_cn_procurement"
+            / "ashan_cn_procurement"
+            / "business_center"
+            / "reports"
+            / "purchase_invoice_export.py"
+        )
+        bc_pkg = types.ModuleType("ashan_cn_procurement.business_center")
+        bc_pkg.__path__ = [str(export_path.parents[1])]
+        rep_pkg = types.ModuleType("ashan_cn_procurement.business_center.reports")
+        rep_pkg.__path__ = [str(export_path.parent)]
+        root_pkg = types.ModuleType("ashan_cn_procurement")
+        root_pkg.__path__ = [str(APP_ROOT)]
+        stub_req = types.ModuleType("ashan_cn_procurement.business_center.local_requests")
+        stub_req.Session = object
+        stub_wmill = types.ModuleType("ashan_cn_procurement.business_center.legacy_wmill")
+
+        with patch.dict(
+            sys.modules,
+            {
+                "ashan_cn_procurement": root_pkg,
+                "ashan_cn_procurement.business_center": bc_pkg,
+                "ashan_cn_procurement.business_center.reports": rep_pkg,
+                "ashan_cn_procurement.business_center.local_requests": stub_req,
+                "ashan_cn_procurement.business_center.legacy_wmill": stub_wmill,
+            },
+        ):
+            spec = importlib.util.spec_from_file_location(
+                "ashan_cn_procurement.business_center.reports.purchase_invoice_export",
+                export_path,
+            )
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+
+            self.assertEqual(mod._invoice_type({"custom_invoice_type": "无发票", "bill_no": ""}), "无发票")
+            self.assertEqual(
+                mod._invoice_type({
+                    "tax_invoice_type": "电子发票（增值税专用发票）",
+                    "custom_invoice_type": "普通发票",
+                    "bill_no": "26127000000544923827",
+                }),
+                "专用发票",
+            )
+            self.assertEqual(
+                mod._invoice_type({
+                    "tax_invoice_type": "电子发票",
+                    "custom_invoice_type": "专用发票",
+                    "bill_no": "26122000001432314121",
+                }),
+                "专用发票",
+            )
+
+            mapped_no_inv = mod._map_row(
+                {
+                    "name": "FP-00095",
+                    "posting_date": "2026-11-09",
+                    "bill_date": "2026-11-09",
+                    "bill_no": "",
+                    "custom_invoice_type": "无发票",
+                    "supplier": "其他供应商",
+                    "grand_total": 272.74,
+                    "items": [{"item_name": "运费"}],
+                },
+                4,
+                {},
+            )
+            self.assertEqual(mapped_no_inv["D"], "无发票")
+            self.assertEqual(mapped_no_inv["F"], "无发票")
+            self.assertEqual(mapped_no_inv["H"], 272.74)
+            self.assertEqual(mapped_no_inv["I"], 0.0)
+            self.assertEqual(mapped_no_inv["invoice_name"], "FP-00095")
+
+        pic_src = (
+            APP_ROOT / "ashan_cn_procurement" / "page" / "purchase_invoice_center" / "purchase_invoice_center.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("def _resolve_pi_invoice_type(", pic_src)
+        self.assertIn("def _resolve_invoice_no_display(", pic_src)
+        js_src = (
+            APP_ROOT / "ashan_cn_procurement" / "page" / "purchase_invoice_center" / "purchase_invoice_center.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn(">采购发票号</th>", js_src)
+        self.assertIn(">发票号码</th>", js_src)
 
 
 if __name__ == "__main__":

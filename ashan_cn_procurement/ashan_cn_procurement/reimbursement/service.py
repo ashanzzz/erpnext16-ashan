@@ -315,7 +315,10 @@ def get_purchase_invoices_quota_map(
             "company": pi.company,
             "supplier": pi.supplier,
             "docstatus": int(pi.docstatus or 0),
-            "custom_invoice_type": getattr(pi, "custom_invoice_type", None) or "普通发票",
+            "custom_invoice_type": (
+                getattr(pi, "custom_invoice_type", None)
+                or ("无发票" if not (pi.bill_no or "").strip() else "普通发票")
+            ),
             "grand_total": grand_total,
             "outstanding_amount": outstanding_amount,
             "occupied_amount": occupied_amount,
@@ -1384,6 +1387,42 @@ def _strip_html_plain(text: str | None) -> str:
     return " ".join(cleaned.split()).strip()
 
 
+def _resolve_linked_tax_invoice_and_type(pi_doc, company: str) -> tuple[str, str]:
+    """Resolve matching Tax Invoice name and authoritative normalized invoice type for a Purchase Invoice."""
+    from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
+        _invoice_type as _normalize_pi_invoice_type,
+        _is_reimbursement_bill_no,
+    )
+
+    ti_row = None
+    if frappe.db.table_exists("Tax Invoice"):
+        ti_row = frappe.db.get_value(
+            "Tax Invoice",
+            {"matched_purchase_invoice": pi_doc.name},
+            ["name", "invoice_type"],
+            as_dict=True,
+        )
+        if not ti_row and is_real_invoice_no(pi_doc.bill_no):
+            ti_row = frappe.db.get_value(
+                "Tax Invoice",
+                {"invoice_no": (pi_doc.bill_no or "").strip(), "company": company},
+                ["name", "invoice_type"],
+                as_dict=True,
+            )
+
+    ti_name = (ti_row.get("name") if ti_row else "") or ""
+    bill_no = (pi_doc.bill_no or "").strip()
+    inv_type = _normalize_pi_invoice_type({
+        "tax_invoice_type": ti_row.get("invoice_type") if ti_row else "",
+        "custom_invoice_type": getattr(pi_doc, "custom_invoice_type", None) or "",
+        "bill_no": bill_no,
+        "supplier": getattr(pi_doc, "supplier", None) or "",
+    })
+    if not inv_type:
+        inv_type = "无发票" if (_is_reimbursement_bill_no(bill_no) or not bill_no) else "专用发票"
+    return ti_name, inv_type
+
+
 def ensure_reimbursement_request_for_purchase_invoices(
     company: str,
     pi_amounts: dict[str, float],
@@ -1495,28 +1534,14 @@ def ensure_reimbursement_request_for_purchase_invoices(
             requested_amounts={pi_doc.name: claim_amt},
         )
         pii_by_name = {it.name: it for it in pi_doc.items}
-        ti_name = ""
-        if frappe.db.table_exists("Tax Invoice"):
-            ti_name = (
-                frappe.db.get_value("Tax Invoice", {"matched_purchase_invoice": pi_doc.name}, "name")
-                or (
-                    frappe.db.get_value(
-                        "Tax Invoice",
-                        {"invoice_no": (pi_doc.bill_no or "").strip(), "company": company},
-                        "name",
-                    )
-                    if is_real_invoice_no(pi_doc.bill_no)
-                    else ""
-                )
-                or ""
-            )
+        ti_name, resolved_inv_type = _resolve_linked_tax_invoice_and_type(pi_doc, company)
 
         for cand in candidates:
             row_data = dict(cand["row"])
             pii = pii_by_name.get(cand["source_pi_item"])
             row_data["description"] = _strip_html_plain(row_data.get("description"))
             if rii_meta.has_field("invoice_type"):
-                row_data["invoice_type"] = getattr(pi_doc, "custom_invoice_type", None) or "专用发票"
+                row_data["invoice_type"] = resolved_inv_type
             if rii_meta.has_field("invoice_date"):
                 row_data["invoice_date"] = str(pi_doc.bill_date or eff_date)[:10]
             if rii_meta.has_field("source_tax_invoice") and ti_name:
@@ -1591,6 +1616,42 @@ def _strip_html_plain(text: str | None) -> str:
     return " ".join(cleaned.split()).strip()
 
 
+def _resolve_linked_tax_invoice_and_type(pi_doc, company: str) -> tuple[str, str]:
+    """Resolve matching Tax Invoice name and authoritative normalized invoice type for a Purchase Invoice."""
+    from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
+        _invoice_type as _normalize_pi_invoice_type,
+        _is_reimbursement_bill_no,
+    )
+
+    ti_row = None
+    if frappe.db.table_exists("Tax Invoice"):
+        ti_row = frappe.db.get_value(
+            "Tax Invoice",
+            {"matched_purchase_invoice": pi_doc.name},
+            ["name", "invoice_type"],
+            as_dict=True,
+        )
+        if not ti_row and is_real_invoice_no(pi_doc.bill_no):
+            ti_row = frappe.db.get_value(
+                "Tax Invoice",
+                {"invoice_no": (pi_doc.bill_no or "").strip(), "company": company},
+                ["name", "invoice_type"],
+                as_dict=True,
+            )
+
+    ti_name = (ti_row.get("name") if ti_row else "") or ""
+    bill_no = (pi_doc.bill_no or "").strip()
+    inv_type = _normalize_pi_invoice_type({
+        "tax_invoice_type": ti_row.get("invoice_type") if ti_row else "",
+        "custom_invoice_type": getattr(pi_doc, "custom_invoice_type", None) or "",
+        "bill_no": bill_no,
+        "supplier": getattr(pi_doc, "supplier", None) or "",
+    })
+    if not inv_type:
+        inv_type = "无发票" if (_is_reimbursement_bill_no(bill_no) or not bill_no) else "专用发票"
+    return ti_name, inv_type
+
+
 def ensure_reimbursement_request_for_purchase_invoices(
     company: str,
     pi_amounts: dict[str, float],
@@ -1702,28 +1763,14 @@ def ensure_reimbursement_request_for_purchase_invoices(
             requested_amounts={pi_doc.name: claim_amt},
         )
         pii_by_name = {it.name: it for it in pi_doc.items}
-        ti_name = ""
-        if frappe.db.table_exists("Tax Invoice"):
-            ti_name = (
-                frappe.db.get_value("Tax Invoice", {"matched_purchase_invoice": pi_doc.name}, "name")
-                or (
-                    frappe.db.get_value(
-                        "Tax Invoice",
-                        {"invoice_no": (pi_doc.bill_no or "").strip(), "company": company},
-                        "name",
-                    )
-                    if is_real_invoice_no(pi_doc.bill_no)
-                    else ""
-                )
-                or ""
-            )
+        ti_name, resolved_inv_type = _resolve_linked_tax_invoice_and_type(pi_doc, company)
 
         for cand in candidates:
             row_data = dict(cand["row"])
             pii = pii_by_name.get(cand["source_pi_item"])
             row_data["description"] = _strip_html_plain(row_data.get("description"))
             if rii_meta.has_field("invoice_type"):
-                row_data["invoice_type"] = getattr(pi_doc, "custom_invoice_type", None) or "专用发票"
+                row_data["invoice_type"] = resolved_inv_type
             if rii_meta.has_field("invoice_date"):
                 row_data["invoice_date"] = str(pi_doc.bill_date or eff_date)[:10]
             if rii_meta.has_field("source_tax_invoice") and ti_name:

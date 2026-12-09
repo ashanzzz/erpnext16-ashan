@@ -468,12 +468,46 @@ def _summarize_items(items: List[Dict[str, Any]]) -> str:
     return f"{first}等" if first else "多物料等"
 
 
+def _normalize_invoice_type_label(raw_value: Any) -> str:
+    """Normalize ERP/Tax invoice type text into 专用发票 / 普通发票 / 无发票 when determinable."""
+    text = _normalize_text(raw_value)
+    if not text:
+        return ""
+    if any(k in text for k in ("无发票", "无票", "未开票", "无需发票")) or text == "无":
+        return "无发票"
+    if "专" in text:
+        return "专用发票"
+    if "普" in text:
+        return "普通发票"
+    return text
+
+
 def _invoice_type(invoice: Dict[str, Any]) -> str:
-    for key in ("custom_发票类型", "custom_fapiao_leixing", "invoice_type"):
-        value = _normalize_text(invoice.get(key))
-        if value:
+    explicit_candidates: List[str] = []
+    for key in (
+        "tax_invoice_type",
+        "custom_invoice_type",
+        "custom_发票类型",
+        "custom_fapiao_leixing",
+        "invoice_type",
+        "rii_invoice_type",
+    ):
+        value = _normalize_invoice_type_label(invoice.get(key))
+        if value in ("无发票", "专用发票", "普通发票"):
             return value
-    return ""
+        if value:
+            explicit_candidates.append(value)
+
+    bill_no = _normalize_text(invoice.get("bill_no"))
+    supplier = _normalize_text(invoice.get("supplier_name") or invoice.get("supplier"))
+    if (
+        _is_reimbursement_bill_no(bill_no)
+        or not bill_no
+        or bill_no in ("无票", "无发票", "暂无", "-")
+        or "无票" in supplier
+    ):
+        return "无发票"
+    return explicit_candidates[0] if explicit_candidates else ""
 
 
 KNOWN_INVOICE_TAX_DATA: Dict[str, Dict[str, float]] = {
@@ -932,7 +966,8 @@ def _map_row(invoice: Dict[str, Any], seq: int, payment_map: Dict[str, Dict[str,
     inv_type = _invoice_type(invoice)
 
     # 1. 严格判断无发票/报销支出：无发票则税额必须为 0.00，金额 = 合计（实报实销）
-    if _is_reimbursement_bill_no(bill_no) or inv_type in ("无发票", "无票", "未开票"):
+    is_no_inv = _is_reimbursement_bill_no(bill_no) or inv_type in ("无发票", "无票", "未开票") or not bill_no
+    if is_no_inv:
         before_tax = total
         tax = 0.0
     # 2. 真实税局发票数据库直连（优先精准直取真实发票不含税金额与税额，彻底杜绝反算误差）
@@ -948,14 +983,15 @@ def _map_row(invoice: Dict[str, Any], seq: int, payment_map: Dict[str, Dict[str,
         before_tax = round(total / (1 + rate), 2) if rate else total
         tax = round(total - before_tax, 2)
 
+    display_bill_no = "无发票" if is_no_inv else (_normalize_text(bill_no) or "-")
     return {
         "A": seq,
         "B": _normalize_text(invoice.get("posting_date")),
         # ERPNext Purchase Invoice standard field. Fall back to supplier ID when supplier_name is absent.
         "C": _normalize_text(invoice.get("supplier_name") or invoice.get("supplier")),
-        "D": _normalize_text(invoice.get("bill_no") or invoice.get("name")),
+        "D": display_bill_no,
         "E": _normalize_text(invoice.get("bill_date") or invoice.get("posting_date")),
-        "F": _invoice_type(invoice),
+        "F": inv_type,
         "G": _summarize_items(invoice.get("items") or []),
         "H": before_tax,
         "I": tax,

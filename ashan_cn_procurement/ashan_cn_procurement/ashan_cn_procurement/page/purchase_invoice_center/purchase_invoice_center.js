@@ -123,7 +123,7 @@ class PurchaseInvoiceCenter {
                         </div>
                     </div>
                     <div class="picker-filter-group pic-filter-search-group">
-                        <input type="text" class="picker-filter-input pic-search-input" id="pic-filter-search" placeholder="发票号 / 供应商 / 发票项目 / 整算单号..." />
+                        <input type="text" class="picker-filter-input pic-search-input" id="pic-filter-search" placeholder="采购发票号 / 发票号码 / 发票类型 / 供应商 / 发票项目 / 整算单号..." />
                     </div>
                     <div class="picker-filter-group pic-filter-actions">
                         <button type="button" class="picker-btn-secondary" id="pic-btn-reset">重置</button>
@@ -147,7 +147,7 @@ class PurchaseInvoiceCenter {
                             <thead id="pic-table-head"></thead>
                             <tbody id="tbody-monthly-pi">
                                 <tr>
-                                    <td colspan="17" class="picker-empty-box ashan-empty-cell">正在加载采购发票台账...</td>
+                                    <td colspan="18" class="picker-empty-box ashan-empty-cell">正在加载采购发票台账...</td>
                                 </tr>
                             </tbody>
                             <tfoot id="pic-table-foot"></tfoot>
@@ -201,13 +201,13 @@ class PurchaseInvoiceCenter {
             }),
             getRowKey: (row) => String(row.pi_name || ""),
             getHeaderSpec: () => ({
-                key: "purchase_invoice_center_v1",
+                key: "purchase_invoice_center_v2",
                 html: self.build_header_html(),
             }),
             buildRowHtml: (row) => self.build_row_html(row),
             getEmptySpec: () => ({
                 key: "pic_empty",
-                html: '<tr><td colspan="17" class="picker-empty-box ashan-empty-cell">本月暂无符合条件的采购发票</td></tr>',
+                html: '<tr><td colspan="18" class="picker-empty-box ashan-empty-cell">本月暂无符合条件的采购发票</td></tr>',
             }),
             getFooterSpec: (rows) => self.build_footer_spec(rows),
         });
@@ -319,6 +319,12 @@ class PurchaseInvoiceCenter {
             if ($(this).prop("checked")) self.selected_pis.add(piName);
             else self.selected_pis.delete(piName);
             self.sync_selection_ui();
+        });
+
+        $tbody.on("click", ".pic-link-pi", function (e) {
+            e.stopPropagation();
+            const piName = $(this).attr("data-pi") || "";
+            if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
         });
 
         $tbody.on("click", ".pic-link-rr", function (e) {
@@ -439,7 +445,8 @@ class PurchaseInvoiceCenter {
             <tr>
                 <th class="picker-col-sticky-2 col-w-check"><input type="checkbox" id="pic-check-all" title="全选当前待整算发票" /></th>
                 <th class="picker-col-sticky-1 col-w-seq">#</th>
-                <th class="picker-col-company-sticky col-w-invoice-no pic-col-invno">发票号码</th>
+                <th class="picker-col-company-sticky col-w-docname pic-col-invno">采购发票号</th>
+                <th class="col-w-invoice-no">发票号码</th>
                 <th class="col-w-status">整算状态</th>
                 <th class="col-w-date">发票日期</th>
                 <th class="col-w-date">单据日期</th>
@@ -466,9 +473,18 @@ class PurchaseInvoiceCenter {
         const statusCls = row.has_submitted_rr
             ? "ashan-status-green"
             : (row.is_settled ? "ashan-status-amber" : "ashan-status-amber");
-        const billNoHtml = row.invoice_pdf
-            ? `<button type="button" class="pic-link-tax-pdf font-mono" data-pdf="${esc(row.invoice_pdf)}" data-title="发票原件 · ${esc(row.bill_no)}" title="点击预览发票PDF原件">${esc(row.bill_no)}</button>`
-            : `<span class="font-mono">${esc(row.bill_no)}</span>`;
+        const piNoHtml = `<button type="button" class="pic-link-pi font-mono" data-pi="${esc(row.pi_name)}" title="点击打开采购发票详情">${esc(row.pi_name)}</button>`;
+        let billNoHtml;
+        if (row.invoice_pdf) {
+            billNoHtml = `<button type="button" class="pic-link-tax-pdf font-mono" data-pdf="${esc(row.invoice_pdf)}" data-title="发票原件 · ${esc(row.bill_no)}" title="点击预览发票PDF原件">${esc(row.bill_no)}</button>`;
+        } else if (row.bill_no === "无发票" || row.bill_no === "-") {
+            billNoHtml = `<span class="pic-muted-text">${esc(row.bill_no)}</span>`;
+        } else {
+            billNoHtml = `<span class="font-mono">${esc(row.bill_no)}</span>`;
+        }
+        const invTypeHtml = row.invoice_type === "无发票"
+            ? '<span class="pic-muted-text">无发票</span>'
+            : esc(row.invoice_type || "-");
         const rrLinksHtml = (row.linked_rr_names || []).length
             ? row.linked_rr_names.map((rr) => `<button type="button" class="pic-link-rr font-mono" data-rr="${esc(rr)}">${esc(rr)}</button>`).join(" ")
             : '<span class="pic-muted-text">-</span>';
@@ -488,13 +504,14 @@ class PurchaseInvoiceCenter {
             <tr class="pic-data-row" data-pi="${esc(row.pi_name)}">
                 <td class="picker-col-sticky-2 col-w-check ashan-cell-center">${chkHtml}</td>
                 <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">${row.seq}</td>
-                <td class="picker-col-company-sticky col-w-invoice-no pic-col-invno">${billNoHtml}</td>
+                <td class="picker-col-company-sticky col-w-docname pic-col-invno">${piNoHtml}</td>
+                <td class="col-w-invoice-no">${billNoHtml}</td>
                 <td class="col-w-status ashan-cell-center"><span class="ashan-status-badge ${statusCls}">${esc(row.settlement_status_label)}</span></td>
                 <td class="col-w-date ashan-cell-center">${esc(row.bill_date || "-")}</td>
                 <td class="col-w-date ashan-cell-center">${esc(row.posting_date || "-")}</td>
                 <td class="col-w-company-short ashan-cell-center">${compHtml}</td>
                 <td class="col-w-supplier"><div class="ashan-compact-cell-primary">${esc(row.supplier_name || "-")}</div></td>
-                <td class="col-w-tax-inv-type ashan-cell-center">${esc(row.invoice_type || "-")}</td>
+                <td class="col-w-tax-inv-type ashan-cell-center">${invTypeHtml}</td>
                 <td class="col-w-fluid"><div class="ashan-compact-cell-primary">${esc(row.item_summary || "-")}</div></td>
                 <td class="col-w-money ashan-money-cell">${this.fmtMoney(row.amount)}</td>
                 <td class="col-w-tax-amount ashan-money-cell">${this.fmtMoney(row.tax_amount)}</td>
@@ -519,8 +536,8 @@ class PurchaseInvoiceCenter {
                 <tr>
                     <td class="picker-col-sticky-2 col-w-check ashan-cell-center"></td>
                     <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">—</td>
-                    <td class="picker-col-company-sticky col-w-invoice-no pic-col-invno ashan-fw-700">合计 · 共 ${rows.length} 张</td>
-                    <td colspan="7"></td>
+                    <td class="picker-col-company-sticky col-w-docname pic-col-invno ashan-fw-700">合计 · 共 ${rows.length} 张</td>
+                    <td colspan="8"></td>
                     <td class="ashan-money-cell">${this.fmtMoney(t.amount)}</td>
                     <td class="ashan-money-cell">${this.fmtMoney(t.tax_amount)}</td>
                     <td class="ashan-money-cell ashan-fw-700">${this.fmtMoney(t.grand_total)}</td>
@@ -577,6 +594,7 @@ class PurchaseInvoiceCenter {
         const bodyRowsHtml = rows.map((r) => `
             <tr>
                 <td class="c">${r.seq}</td>
+                <td class="mono">${esc(r.pi_name)}</td>
                 <td class="mono">${esc(r.bill_no)}</td>
                 <td class="c">${esc(r.bill_date || "-")}</td>
                 <td class="c">${esc(r.invoice_type || "-")}</td>
@@ -606,17 +624,18 @@ class PurchaseInvoiceCenter {
   th { background: #f1f5f9; font-weight: 700; text-align: center; }
   tfoot td { background: #f8fafc; font-weight: 700; }
   .pw-seq { width: 4%; }
-  .pw-invno { width: 13%; }
-  .pw-date { width: 8%; }
+  .pw-pino { width: 9%; }
+  .pw-invno { width: 12%; }
+  .pw-date { width: 7%; }
   .pw-type { width: 7%; }
-  .pw-supp { width: 15%; }
-  .pw-item { width: 15%; }
+  .pw-supp { width: 13%; }
+  .pw-item { width: 13%; }
   .pw-amt { width: 7%; }
   .pw-tax { width: 6%; }
-  .pw-total { width: 8%; }
+  .pw-total { width: 7%; }
   .pw-pmode { width: 5%; }
-  .pw-pay { width: 5%; }
-  .pw-rr { width: 7%; }
+  .pw-pay { width: 4%; }
+  .pw-rr { width: 6%; }
   .c { text-align: center; }
   .n { text-align: right; font-variant-numeric: tabular-nums; }
   .b { font-weight: 700; }
@@ -633,6 +652,7 @@ class PurchaseInvoiceCenter {
     <thead>
       <tr>
         <th class="pw-seq">序号</th>
+        <th class="pw-pino">采购发票号</th>
         <th class="pw-invno">发票号码</th>
         <th class="pw-date">发票日期</th>
         <th class="pw-type">发票类型</th>
@@ -649,7 +669,7 @@ class PurchaseInvoiceCenter {
     <tbody>${bodyRowsHtml}</tbody>
     <tfoot>
       <tr>
-        <td colspan="6" class="c">合计（共 ${rows.length} 张）</td>
+        <td colspan="7" class="c">合计（共 ${rows.length} 张）</td>
         <td class="n">${flt(t.amount || 0).toFixed(2)}</td>
         <td class="n">${flt(t.tax_amount || 0).toFixed(2)}</td>
         <td class="n">${flt(t.grand_total || 0).toFixed(2)}</td>

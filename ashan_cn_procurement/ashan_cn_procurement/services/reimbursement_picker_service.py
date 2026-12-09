@@ -1795,11 +1795,16 @@ def _build_reimbursement_excel_print_payload(
 
 def _assemble_reimbursement_detail_dict(rr) -> dict:
     """Assemble full Reimbursement Request payload for edit drawer and Excel print."""
+    from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
+        _invoice_type as _normalize_pi_invoice_type,
+        _is_reimbursement_bill_no,
+    )
     source_pi_types = {}
     source_pi_docstatuses = {}
+    source_pi_bills = {}
     source_pi_names = list({item.source_pi for item in rr.invoice_items if getattr(item, "source_pi", None)})
     if source_pi_names:
-        pi_fields = ["name", "docstatus"]
+        pi_fields = ["name", "docstatus", "bill_no", "supplier"]
         if _meta_has("Purchase Invoice", "custom_invoice_type"):
             pi_fields.append("custom_invoice_type")
         for row in frappe.get_all(
@@ -1808,6 +1813,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             fields=pi_fields,
         ):
             source_pi_docstatuses[row.name] = cint(row.docstatus or 0)
+            source_pi_bills[row.name] = (row.bill_no or "").strip()
             if getattr(row, "custom_invoice_type", None):
                 source_pi_types[row.name] = row.custom_invoice_type
 
@@ -1824,12 +1830,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
         )
         inv_key = f"{effective_source_pi or 'NEW'}___{item.invoice_no or 'NOINV'}___{item.supplier or 'NOSUPP'}"
         if inv_key not in invoices_map:
-            inv_no_str = (item.invoice_no or "").strip()
-            resolved_inv_type = (
-                getattr(item, "invoice_type", None)
-                or source_pi_types.get(raw_source_pi)
-                or ("无发票" if inv_no_str in ("", "0", "无发票", "无票") else "专用发票")
-            )
+            inv_no_str = (item.invoice_no or "").strip() or source_pi_bills.get(raw_source_pi, "")
             ti_meta = None
             if (
                 inv_no_str not in ("", "0", "无发票", "无票")
@@ -1839,11 +1840,23 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
                 ti_row = frappe.db.get_value(
                     "Tax Invoice",
                     {"invoice_no": inv_no_str, "company": rr.company},
-                    ["name", "tax_amount", "payable_total", "invoice_grand_total", "business_status", "invoice_pdf", "seller_name", "seller_tax_id"],
+                    ["name", "invoice_type", "tax_amount", "payable_total", "invoice_grand_total", "business_status", "invoice_pdf", "seller_name", "seller_tax_id"],
                     as_dict=True,
                 )
                 if ti_row and ti_row.business_status in ("待录入", "已录入"):
                     ti_meta = ti_row
+            resolved_inv_type = _normalize_pi_invoice_type({
+                "tax_invoice_type": ti_meta.get("invoice_type") if ti_meta else "",
+                "custom_invoice_type": source_pi_types.get(raw_source_pi) or getattr(item, "invoice_type", None) or "",
+                "bill_no": inv_no_str,
+                "supplier": item.supplier,
+            })
+            if not resolved_inv_type:
+                resolved_inv_type = (
+                    "无发票"
+                    if (inv_no_str in ("", "0", "无发票", "无票") or _is_reimbursement_bill_no(inv_no_str))
+                    else "专用发票"
+                )
             ti_seller_name = (ti_meta.seller_name or "").strip() if ti_meta else ""
             ti_matched = _find_exact_supplier(ti_seller_name) if ti_seller_name else None
             supp_display = OTHER_SUPPLIER if (item.supplier or "").strip() == LEGACY_OTHER_SUPPLIER else (item.supplier or "")
@@ -2954,15 +2967,29 @@ def get_unsettled_purchase_invoices_for_picker(
     quota_map = get_purchase_invoices_quota_map(pi_names)
 
     # Batch load matching Tax Invoice info when available
+    from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
+        _invoice_type as _normalize_pi_invoice_type,
+        _is_reimbursement_bill_no,
+    )
     bill_nos = list({(r.get("bill_no") or "").strip() for r in raw_rows if is_real_invoice_no(r.get("bill_no"))})
     ti_by_bill = {}
-    if bill_nos and frappe.db.table_exists("Tax Invoice") and frappe.has_permission("Tax Invoice", "read"):
+    ti_by_pi = {}
+    if (bill_nos or pi_names) and frappe.db.table_exists("Tax Invoice") and frappe.has_permission("Tax Invoice", "read"):
+        ti_or_filters = []
+        if bill_nos:
+            ti_or_filters.append(["invoice_no", "in", bill_nos])
+        if pi_names:
+            ti_or_filters.append(["matched_purchase_invoice", "in", pi_names])
         for ti in frappe.get_all(
             "Tax Invoice",
-            filters={"company": company, "invoice_no": ["in", bill_nos]},
-            fields=["name", "invoice_no", "tax_amount", "amount_without_tax", "payable_total", "invoice_pdf"],
+            filters={"company": company},
+            or_filters=ti_or_filters,
+            fields=["name", "invoice_no", "matched_purchase_invoice", "invoice_type", "tax_amount", "amount_without_tax", "payable_total", "invoice_pdf"],
         ):
-            ti_by_bill[(ti.invoice_no or "").strip()] = ti
+            if ti.get("matched_purchase_invoice"):
+                ti_by_pi[ti["matched_purchase_invoice"]] = ti
+            if ti.get("invoice_no"):
+                ti_by_bill[(ti.invoice_no or "").strip()] = ti
 
     rows = []
     for r in raw_rows:
@@ -2971,7 +2998,19 @@ def get_unsettled_purchase_invoices_for_picker(
         if snap.get("is_overclaimed") or available <= 0.01:
             continue
         bill_no = (r.get("bill_no") or "").strip()
-        ti = ti_by_bill.get(bill_no)
+        ti = ti_by_pi.get(r["pi_name"]) or (ti_by_bill.get(bill_no) if bill_no else None)
+        resolved_type = _normalize_pi_invoice_type({
+            "tax_invoice_type": ti.get("invoice_type") if ti else "",
+            "custom_invoice_type": r.get("invoice_type") or "",
+            "bill_no": bill_no,
+            "supplier": r.get("supplier"),
+            "supplier_name": r.get("supplier_name"),
+        })
+        display_bill_no = (
+            "无发票"
+            if (resolved_type in ("无发票", "无票", "未开票") or _is_reimbursement_bill_no(bill_no) or not bill_no)
+            else bill_no
+        )
         occupancies = snap.get("occupancies") or []
         net_amt = flt(ti.amount_without_tax, 2) if ti and flt(ti.amount_without_tax) > 0 else flt(r.get("net_total"), 2)
         tax_amt = flt(ti.tax_amount, 2) if ti else flt(r.get("total_taxes_and_charges"), 2)
@@ -2980,10 +3019,10 @@ def get_unsettled_purchase_invoices_for_picker(
             "company": r["company"],
             "supplier": r["supplier"],
             "supplier_name": r["supplier_name"] or r["supplier"],
-            "bill_no": bill_no,
+            "bill_no": display_bill_no,
             "bill_date": str(r["bill_date"] or r["posting_date"] or ""),
             "posting_date": str(r["posting_date"] or ""),
-            "invoice_type": r["invoice_type"],
+            "invoice_type": resolved_type or r["invoice_type"],
             "item_summary": (r["item_summary"] or r["custom_doc_details"] or "-"),
             "net_total": net_amt,
             "tax_amount": tax_amt,

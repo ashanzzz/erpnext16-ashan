@@ -78,17 +78,45 @@ def _resolve_month_bounds(period_month: str | None = None, end_month: str | None
     return start_ym, end_ym, start_date, end_date, start_ym != end_ym
 
 
+def _resolve_pi_invoice_type(
+    pi_doc: dict[str, Any],
+    tax_inv: dict[str, Any] | None = None,
+    rii_inv_type: str = "",
+) -> str:
+    """Resolve authoritative normalized invoice type across Tax Invoice, Purchase Invoice, and RR Item."""
+    bill_no = str(pi_doc.get("bill_no") or "").strip()
+    return _export_invoice_type({
+        "tax_invoice_type": tax_inv.get("invoice_type") if tax_inv else "",
+        "custom_invoice_type": pi_doc.get("invoice_type") or pi_doc.get("custom_invoice_type") or "",
+        "rii_invoice_type": rii_inv_type,
+        "bill_no": bill_no,
+        "supplier": pi_doc.get("supplier"),
+        "supplier_name": pi_doc.get("supplier_name"),
+    })
+
+
+def _resolve_invoice_no_display(bill_no: Any, inv_type: str, has_tax_inv: bool = False) -> str:
+    """Separate real invoice numbers / 无发票 from ERP Purchase Invoice docnames."""
+    clean = str(bill_no or "").strip()
+    if inv_type in ("无发票", "无票", "未开票") or _is_reimbursement_bill_no(clean) or clean in ("无票", "无发票", "暂无"):
+        return "无发票"
+    if clean:
+        return clean
+    return "-" if (has_tax_inv or inv_type in ("专用发票", "普通发票")) else "无发票"
+
+
 def _resolve_invoice_amounts(
     pi_doc: dict[str, Any],
     items: list[dict[str, Any]],
     tax_inv: dict[str, Any] | None,
+    resolved_inv_type: str = "",
 ) -> tuple[float, float, float]:
     """Resolve net amount, tax amount, and grand total cleanly from authoritative records."""
     bill_no = str(pi_doc.get("bill_no") or "").strip()
-    inv_type = _export_invoice_type({"custom_invoice_type": pi_doc.get("invoice_type"), "bill_no": bill_no, "supplier": pi_doc.get("supplier")})
+    inv_type = resolved_inv_type or _resolve_pi_invoice_type(pi_doc, tax_inv)
     grand_total = round(flt(pi_doc.get("grand_total") or pi_doc.get("net_total")), 2)
 
-    if _is_reimbursement_bill_no(bill_no) or inv_type in ("无发票", "无票", "未开票"):
+    if _is_reimbursement_bill_no(bill_no) or inv_type in ("无发票", "无票", "未开票") or (not bill_no and not tax_inv):
         return grand_total, 0.0, grand_total
 
     if tax_inv and (flt(tax_inv.get("amount_without_tax")) > 0 or flt(tax_inv.get("tax_amount")) > 0):
@@ -232,7 +260,9 @@ def get_monthly_purchase_invoices(
     rr_map: dict[str, list[dict[str, Any]]] = {}
     if frappe.db.table_exists("Reimbursement Request"):
         has_payee = _meta_has("Reimbursement Request", "reimbursement_payee")
+        has_rii_inv_type = _meta_has("Reimbursement Invoice Item", "invoice_type")
         payee_col = "COALESCE(rr.reimbursement_payee, '') AS reimbursement_payee" if has_payee else "'' AS reimbursement_payee"
+        rii_type_col = "COALESCE(rii.invoice_type, '') AS rii_invoice_type" if has_rii_inv_type else "'' AS rii_invoice_type"
         linked_rr_rows = frappe.db.sql(
             f"""
             SELECT DISTINCT
@@ -242,7 +272,8 @@ def get_monthly_purchase_invoices(
                 rr.title,
                 rr.posting_date AS rr_posting_date,
                 COALESCE(rr.custom_biz_mode, '') AS custom_biz_mode,
-                {payee_col}
+                {payee_col},
+                {rii_type_col}
             FROM `tabReimbursement Invoice Item` rii
             INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
             WHERE rr.docstatus < 2
@@ -286,20 +317,30 @@ def get_monthly_purchase_invoices(
         elif pref["pe_name"] and pref["pe_name"] not in info["missing_mode_entries"]:
             info["missing_mode_entries"].append(pref["pe_name"])
 
-    # Batch load matching Tax Invoices (exact invoice_no + company)
+    # Batch load matching Tax Invoices (matched_purchase_invoice first, then exact invoice_no + company)
     bill_nos = list({str(r.get("bill_no") or "").strip() for r in pi_rows if is_real_invoice_no(r.get("bill_no"))})
     ti_map: dict[tuple[str, str], dict[str, Any]] = {}
-    if bill_nos and frappe.db.table_exists("Tax Invoice") and frappe.has_permission("Tax Invoice", "read"):
+    ti_by_pi: dict[str, dict[str, Any]] = {}
+    if (bill_nos or pi_names) and frappe.db.table_exists("Tax Invoice") and frappe.has_permission("Tax Invoice", "read"):
+        ti_or_filters = []
+        if bill_nos:
+            ti_or_filters.append(["invoice_no", "in", bill_nos])
+        if pi_names:
+            ti_or_filters.append(["matched_purchase_invoice", "in", pi_names])
         for ti in frappe.get_all(
             "Tax Invoice",
-            filters={"company": ["in", target_companies], "invoice_no": ["in", bill_nos]},
+            filters={"company": ["in", target_companies]},
+            or_filters=ti_or_filters,
             fields=[
-                "name", "company", "invoice_no", "invoice_type", "issue_date",
+                "name", "company", "invoice_no", "matched_purchase_invoice", "invoice_type", "issue_date",
                 "amount_without_tax", "tax_amount", "invoice_grand_total", "payable_total",
                 "display_summary", "invoice_pdf",
             ],
         ):
-            ti_map[(ti.company, str(ti.invoice_no or "").strip())] = ti
+            if ti.get("matched_purchase_invoice"):
+                ti_by_pi[ti["matched_purchase_invoice"]] = ti
+            if ti.get("invoice_no"):
+                ti_map[(ti.company, str(ti.invoice_no or "").strip())] = ti
 
     # Assemble enriched records
     scope_val = str(settlement_scope or "settled").strip().lower()
@@ -322,20 +363,20 @@ def get_monthly_purchase_invoices(
         pi_name = pi["pi_name"]
         bill_no = str(pi.get("bill_no") or "").strip()
         pi_items = items_by_pi.get(pi_name) or []
-        ti = ti_map.get((pi["company"], bill_no))
+        ti = ti_by_pi.get(pi_name) or (ti_map.get((pi["company"], bill_no)) if bill_no else None)
         linked_rrs = rr_map.get(pi_name) or []
         snap = quota_map.get(pi_name) or {}
 
         is_settled = len(linked_rrs) > 0
         has_submitted_rr = any(cint(x.get("docstatus")) == 1 for x in linked_rrs)
-        net_amt, tax_amt, grand_total = _resolve_invoice_amounts(pi, pi_items, ti)
+        rii_inv_type = next(
+            (str(r.get("rii_invoice_type") or "").strip() for r in linked_rrs if str(r.get("rii_invoice_type") or "").strip()),
+            "",
+        )
+        inv_type_raw = _resolve_pi_invoice_type(pi, ti, rii_inv_type)
+        display_bill_no = _resolve_invoice_no_display(bill_no, inv_type_raw, bool(ti))
+        net_amt, tax_amt, grand_total = _resolve_invoice_amounts(pi, pi_items, ti, inv_type_raw)
         available_amt = flt(snap.get("available_amount", pi.get("outstanding_amount")), 2) if not snap.get("is_overclaimed") else 0.0
-
-        inv_type_raw = _export_invoice_type({
-            "custom_invoice_type": pi.get("invoice_type") or (ti.get("invoice_type") if ti else ""),
-            "bill_no": bill_no,
-            "supplier": pi.get("supplier"),
-        })
         item_summary = _summarize_items(pi_items) or (ti.get("display_summary") if ti else "") or "-"
 
         # Derive authoritative 购买方式 (Reimbursement / Cash / Wire from RR -> fallback PI mode)
@@ -373,7 +414,7 @@ def get_monthly_purchase_invoices(
             "company": pi["company"],
             "posting_date": str(pi["posting_date"] or ""),
             "bill_date": str(pi.get("bill_date") or (ti.get("issue_date") if ti else "") or pi["posting_date"] or ""),
-            "bill_no": bill_no or ("无票" if inv_type_raw == "无发票" else pi_name),
+            "bill_no": display_bill_no,
             "invoice_type": inv_type_raw,
             "supplier": pi["supplier"],
             "supplier_name": supp_display,
@@ -419,6 +460,7 @@ def get_monthly_purchase_invoices(
             haystack = " ".join([
                 str(row["pi_name"] or ""),
                 str(row["bill_no"] or ""),
+                str(row["invoice_type"] or ""),
                 str(row["supplier_name"] or ""),
                 str(row["item_summary"] or ""),
                 " ".join(row["linked_rr_names"] or []),
@@ -474,7 +516,7 @@ _ALIGN_RIGHT = Alignment(horizontal="right", vertical="center")
 EXPORT_HEADERS = [
     "序号", "发票号码", "发票日期", "发票类型", "发票项目",
     "金额", "税额", "合计", "购买方式", "支付方式",
-    "所属公司", "单据日期", "供应商", "关联整算单号", "ERP采购发票号",
+    "所属公司", "单据日期", "供应商", "关联整算单号", "采购发票号",
 ]
 
 
@@ -573,6 +615,8 @@ def export_monthly_purchase_invoices_excel(
                     c.number_format = "yyyy-mm-dd"
             elif c_idx in (1, 4, 9, 10, 11, 15):
                 c.alignment = _ALIGN_CENTER
+                if c_idx == 15:
+                    c.number_format = "@"
             elif c_idx == 2:
                 c.alignment = _ALIGN_LEFT
                 c.number_format = "@"
@@ -598,7 +642,7 @@ def export_monthly_purchase_invoices_excel(
             c.alignment = _ALIGN_RIGHT
             c.number_format = "¥#,##0.00"
 
-    col_widths = [7, 22, 12, 12, 28, 14, 12, 15, 10, 11, 24, 12, 26, 22, 20]
+    col_widths = [7, 24, 12, 11, 28, 14, 12, 15, 10, 11, 24, 12, 26, 22, 16]
     for c_idx, w in enumerate(col_widths, 1):
         ws.column_dimensions[get_column_letter(c_idx)].width = w
 
