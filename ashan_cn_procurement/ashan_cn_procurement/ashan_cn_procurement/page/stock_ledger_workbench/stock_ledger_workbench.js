@@ -25,7 +25,9 @@ class StockLedgerWorkbench {
         this.$body = $(wrapper).find('.layout-main-section');
 
         // 初始状态：默认纯数量核算（仓储视角）
-        this.display_mode = 'qty'; // 'qty' (默认纯实物数量) | 'amount' (含金额)
+        this.display_mode = 'qty'; // 'qty' | 'amount'
+        this.period_preset = 'this_month';
+        this.custom_range_open = false;
 
         this.filters = {
             company: '',
@@ -56,7 +58,7 @@ class StockLedgerWorkbench {
 
         this.summary_data = { items: [], groups: [], kpis: {}, count: 0 };
         this.collapsed_groups = new Set();
-        this.active_preset = 'this_month';
+        this.available_warehouses = [];
 
         this.init();
     }
@@ -70,18 +72,76 @@ class StockLedgerWorkbench {
     }
 
     on_show() {
-        const tbl = this.$body.find('.sl-table-scroll-container table')[0];
-        if (tbl && window.AshanUI?.keyedTable) {
-            AshanUI.keyedTable.syncStickyOffsets(tbl);
-        }
         this.adjust_table_height();
+        this.sync_freeze_offsets();
     }
 
+    // ============================================================
+    // 期间模型：单一口径 from/to 为唯一事实来源，预设与步进只负责改它
+    // ============================================================
     init_default_dates() {
+        const r = this.resolve_period('this_month');
+        this.filters.from_date = r.from;
+        this.filters.to_date = r.to;
+    }
+
+    month_label(date_str) {
+        if (!date_str) return '-';
+        const y = date_str.slice(0, 4);
+        const m = parseInt(date_str.slice(5, 7), 10);
+        return `${y}年${m}月`;
+    }
+
+    month_first_day(date_str) {
+        return `${String(date_str).slice(0, 7)}-01`;
+    }
+
+    month_last_day(date_str) {
+        // 月末 = 下月首日 - 1 天。禁止使用 frappe.datetime.month_end()：
+        // v16 的 month_end() 是零参函数，会忽略传入日期并返回"今天所在月"的月末。
+        const next_first = frappe.datetime.add_months(this.month_first_day(date_str), 1);
+        return frappe.datetime.add_days(next_first, -1);
+    }
+
+    resolve_period(preset, anchor_date) {
         const today = frappe.datetime.get_today();
-        const firstDay = frappe.datetime.month_start();
-        this.filters.from_date = firstDay;
-        this.filters.to_date = today;
+        // 'month' 的锚点必须是"当前已选期间"，否则步进后标签会退回本月
+        const anchor = anchor_date || (preset === 'month' ? (this.filters.from_date || today) : today);
+
+        if (preset === 'month') {
+            const from = this.month_first_day(anchor);
+            const last = this.month_last_day(anchor);
+            const is_current = last >= today;
+            return {
+                from,
+                to: is_current ? today : last,
+                label: this.month_label(from) + (is_current ? ' · 至今' : ''),
+            };
+        }
+        if (preset === 'this_month') {
+            return this.resolve_period('month', today);
+        }
+        if (preset === 'last_month') {
+            const prev = frappe.datetime.add_months(frappe.datetime.month_start(), -1);
+            return this.resolve_period('month', prev);
+        }
+        if (preset === 'this_quarter') {
+            const from = frappe.datetime.quarter_start();
+            const q = Math.floor(parseInt(from.slice(5, 7), 10) / 3) + 1;
+            return { from, to: today, label: `${from.slice(0, 4)}年第${q}季度` };
+        }
+        if (preset === 'this_year') {
+            const from = frappe.datetime.year_start();
+            return { from, to: today, label: `${from.slice(0, 4)}年` };
+        }
+        if (preset === 'last_30_days') {
+            return { from: frappe.datetime.add_days(today, -30), to: today, label: '近 30 天' };
+        }
+        return {
+            from: this.filters.from_date || today,
+            to: this.filters.to_date || today,
+            label: `${this.filters.from_date || '-'} ~ ${this.filters.to_date || '-'}`,
+        };
     }
 
     format_money(val) {
@@ -97,141 +157,150 @@ class StockLedgerWorkbench {
         return num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
-    format_num_styled(val) {
-        const num = parseFloat(val) || 0.0;
-        const str = num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        if (Math.abs(num) < 0.0001) {
-            return `<span class="sl-val-zero">${str}</span>`;
-        }
-        return str;
+    // 统一零值表达：一律输出浅灰 "-"，不再混用 0.00 与 "-"
+    cell_qty(val, direction) {
+        const n = parseFloat(val) || 0.0;
+        if (Math.abs(n) < 0.005) return '<span class="sl-zero">-</span>';
+        if (direction === 'in') return `<span class="sl-val-in">+${this.format_num(Math.abs(n))}</span>`;
+        if (direction === 'out') return `<span class="sl-val-out">-${this.format_num(Math.abs(n))}</span>`;
+        if (direction === 'balance') return `<span class="sl-val-closing">${this.format_num(n)}</span>`;
+        return this.format_num(n);
     }
 
+    cell_money(val, direction) {
+        const n = parseFloat(val) || 0.0;
+        if (Math.abs(n) < 0.005) return '<span class="sl-zero">-</span>';
+        const text = `¥${this.format_num(Math.abs(n))}`;
+        if (direction === 'in') return `<span class="sl-money-val sl-val-in">${text}</span>`;
+        if (direction === 'out') return `<span class="sl-money-val sl-val-out">${text}</span>`;
+        if (direction === 'balance') return `<span class="sl-money-val sl-val-closing">${text}</span>`;
+        return `<span class="sl-money-val">${text}</span>`;
+    }
+
+    // ============================================================
+    // 页面骨架：KPI 行 -> 期间行 -> 维度筛选行 -> 功能行 -> 表格
+    // ============================================================
     build_shell() {
         this.$body.empty();
 
         const html = `
             <div class="stock-ledger-page-container">
-                <!-- 顶部标题栏 (纯净明快) -->
-                <div class="sl-header-bar">
-                    <div class="sl-title-group">
-                        <h1 class="sl-main-title">库存收发流水台账</h1>
-                        <p class="sl-sub-title"></p>
+                <!-- KPI 指标行 -->
+                <div class="ashan-kpi-grid sl-kpi-grid">
+                    <div class="ashan-kpi-card">
+                        <div class="ashan-kpi-label">在册物料</div>
+                        <div class="ashan-kpi-val sl-kpi-v-sku">-</div>
+                        <div class="ashan-kpi-sub sl-kpi-v-sku-sub">当前筛选口径</div>
+                    </div>
+                    <div class="ashan-kpi-card">
+                        <div class="ashan-kpi-label">本期入库</div>
+                        <div class="ashan-kpi-val sl-kpi-v-in">-</div>
+                        <div class="ashan-kpi-sub sl-kpi-v-in-sub">有入库发生的物料</div>
+                    </div>
+                    <div class="ashan-kpi-card">
+                        <div class="ashan-kpi-label">本期出库</div>
+                        <div class="ashan-kpi-val sl-kpi-v-out">-</div>
+                        <div class="ashan-kpi-sub sl-kpi-v-out-sub">有出库发生的物料</div>
+                    </div>
+                    <div class="ashan-kpi-card">
+                        <div class="ashan-kpi-label">期末零库存</div>
+                        <div class="ashan-kpi-val sl-kpi-v-zero">-</div>
+                        <div class="ashan-kpi-sub sl-kpi-v-zero-sub">结存为 0 的物料</div>
                     </div>
                 </div>
 
-                <!-- 顶部控制与多维筛选卡片 -->
-                <div class="sl-filter-card">
-                    <div class="sl-filter-grid">
-                        <!-- 期间筛选 -->
-                        <div class="sl-filter-group sl-filter-col-wide">
-                            <div class="sl-filter-label">业务期间 / 时间范围</div>
-                            <div class="sl-date-presets">
-                                <button type="button" class="sl-preset-pill active" data-preset="this_month">本月</button>
-                                <button type="button" class="sl-preset-pill" data-preset="last_month">上月</button>
-                                <button type="button" class="sl-preset-pill" data-preset="this_quarter">本季度</button>
-                                <button type="button" class="sl-preset-pill" data-preset="this_year">今年</button>
-                                <button type="button" class="sl-preset-pill" data-preset="last_30_days">最近30天</button>
-                            </div>
-                            <div class="sl-date-inputs">
-                                <input type="date" class="sl-filter-input sl-input-from-date" value="${this.filters.from_date}">
-                                <span class="sl-date-separator">至</span>
-                                <input type="date" class="sl-filter-input sl-input-to-date" value="${this.filters.to_date}">
-                            </div>
+                <!-- 期间行：步进器 + 快捷胶囊 + 自定义区间 -->
+                <div class="picker-filter-bar sl-period-bar">
+                    <div class="sl-bar-left">
+                        <div class="sl-period-stepper">
+                            <button type="button" class="sl-step-btn sl-step-prev" title="上一期间">‹</button>
+                            <span class="sl-period-label">-</span>
+                            <button type="button" class="sl-step-btn sl-step-next" title="下一期间">›</button>
                         </div>
+                        <div class="ashan-segmented-control sl-preset-seg">
+                            <button type="button" class="ashan-segment-btn" data-preset="this_month">本月</button>
+                            <button type="button" class="ashan-segment-btn" data-preset="last_month">上月</button>
+                            <button type="button" class="ashan-segment-btn" data-preset="this_quarter">本季</button>
+                            <button type="button" class="ashan-segment-btn" data-preset="this_year">今年</button>
+                            <button type="button" class="ashan-segment-btn" data-preset="last_30_days">近30天</button>
+                        </div>
+                    </div>
+                    <div class="sl-bar-right">
+                        <div class="sl-custom-range">
+                            <input type="date" class="sl-filter-input sl-input-from-date">
+                            <span class="sl-date-separator">至</span>
+                            <input type="date" class="sl-filter-input sl-input-to-date">
+                        </div>
+                        <button type="button" class="sl-btn sl-btn-outline sl-toggle-custom-btn">自定义</button>
+                        <button type="button" class="sl-btn sl-btn-primary sl-query-btn">查询</button>
+                    </div>
+                </div>
 
-                        <!-- 公司选择 -->
-                        <div class="sl-filter-group">
-                            <div class="sl-filter-label">所属公司</div>
+                <!-- 维度筛选行 -->
+                <div class="picker-filter-bar sl-filter-bar">
+                    <div class="sl-bar-left">
+                        <div class="sl-field">
+                            <span class="sl-field-label">公司</span>
                             <select class="sl-filter-select sl-select-company"></select>
                         </div>
-
-                        <!-- 仓库选择 -->
-                        <div class="sl-filter-group">
-                            <div class="sl-filter-label">所属仓库</div>
+                        <div class="sl-field">
+                            <span class="sl-field-label">仓库</span>
                             <select class="sl-filter-select sl-select-warehouse">
                                 <option value="全部仓库">全部仓库</option>
                             </select>
                         </div>
-
-                        <!-- 物料分类 -->
-                        <div class="sl-filter-group">
-                            <div class="sl-filter-label">物料类型 / 分类</div>
+                        <div class="sl-field">
+                            <span class="sl-field-label">物料类型</span>
                             <select class="sl-filter-select sl-select-group">
                                 <option value="全部物料类型">全部物料类型</option>
                             </select>
                         </div>
-
-                        <!-- 关键字搜索 -->
-                        <div class="sl-filter-group">
-                            <div class="sl-filter-label">关键字检索</div>
-                            <input type="text" class="sl-filter-input sl-input-search" placeholder="物料编码 / 名称 / 规格 / 单号 (按 Enter 立即搜索)">
+                        <div class="sl-field sl-field-search">
+                            <span class="sl-field-label">关键字</span>
+                            <input type="text" class="sl-filter-input sl-input-search" placeholder="物料编码 / 名称 / 规格">
                         </div>
+                        <label class="sl-checkbox-label">
+                            <input type="checkbox" class="sl-checkbox sl-check-zero-stock">
+                            <span>含零库存</span>
+                        </label>
                     </div>
-
-                    <div class="sl-filter-actions">
-                        <div class="sl-filter-actions-left">
-                            <label class="sl-checkbox-label">
-                                <input type="checkbox" class="sl-checkbox sl-check-zero-stock">
-                                <span>包含零库存与无发生额物料</span>
-                            </label>
-                        </div>
-                        <div class="sl-action-btns">
-                            <button type="button" class="sl-btn sl-btn-primary sl-query-btn">
-                                <span>立即查询</span>
-                            </button>
-                        </div>
+                    <div class="sl-bar-right">
+                        <button type="button" class="sl-btn sl-btn-outline sl-refresh-btn" title="按当前筛选重新汇总">刷新</button>
                     </div>
                 </div>
 
-                <!-- 大宽表主体容器 (纯净高性能收发存汇总台账) -->
-                <div class="sl-table-wrapper">
-                    <!-- 表格主控工具栏 (上方为操作控制，下方为当前模式指示) -->
-                    <div class="sl-table-toolbar">
-                        <div class="sl-toolbar-top-row">
-                            <div class="sl-toolbar-controls-left">
-                                <!-- 显示口径分段控件：实物数量核算 vs 含金额 -->
-                                <div class="sl-segmented-control sl-mode-segmented" role="tablist">
-                                    <button type="button" class="sl-segment-btn active" data-mode="qty" title="默认仅查看实物收发存数量，表格紧凑清晰">
-                                        <span>实物数量核算</span>
-                                    </button>
-                                    <button type="button" class="sl-segment-btn" data-mode="amount" title="包含加权均价与资产金额">
-                                        <span>含金额</span>
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div class="sl-toolbar-controls-right">
-                                <div class="sl-tree-btns">
-                                    <button type="button" class="sl-tb-btn sl-expand-all-btn">全部展开</button>
-                                    <button type="button" class="sl-tb-btn sl-collapse-all-btn">全部折叠</button>
-                                </div>
-                                <button type="button" class="sl-btn sl-btn-outline sl-refresh-btn" title="刷新数据">
-                                    <span>刷新</span>
-                                </button>
-                                <button type="button" class="sl-btn sl-btn-primary sl-export-btn" title="导出当前表格至 Excel">
-                                    <span>导出 Excel</span>
-                                </button>
-                            </div>
+                <!-- 功能行 -->
+                <div class="picker-action-bar sl-action-bar">
+                    <div class="sl-bar-left">
+                        <div class="ashan-segmented-control sl-mode-seg">
+                            <button type="button" class="ashan-segment-btn active" data-mode="qty" title="仅核算实物收发数量">实物数量</button>
+                            <button type="button" class="ashan-segment-btn" data-mode="amount" title="核算加权均价与金额">含金额</button>
                         </div>
-
-                        <!-- 下方模式指示器与数据统计 -->
-                        <div class="sl-toolbar-bottom-row">
-                            <span class="sl-toolbar-mode-indicator">当前模式：实物数量核算 (仅数量)</span>
-                            <span class="sl-toolbar-summary-info">收发存汇总 · 共 0 种物料</span>
-                        </div>
+                        <span class="sl-data-summary">正在加载…</span>
                     </div>
+                    <div class="sl-bar-right">
+                        <button type="button" class="sl-tb-btn sl-expand-all-btn">全部展开</button>
+                        <button type="button" class="sl-tb-btn sl-collapse-all-btn">全部折叠</button>
+                        <button type="button" class="sl-btn sl-btn-primary sl-export-btn" title="导出当前口径表格">导出</button>
+                    </div>
+                </div>
 
+                <!-- 数据表格卡片 -->
+                <div class="sl-table-wrapper">
                     <div class="sl-table-scroll-container">
                         <div class="sl-table-mount-point">
                             <div class="sl-loading-state">
                                 <div class="sl-spinner"></div>
-                                <div>正在加载库存核算数据...</div>
+                                <div>正在加载库存核算数据…</div>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- 物料出入库全景穿透模态弹窗 (Fluid High-Performance Modal Dialog) -->
+                <!-- 四柱口径说明行 -->
+                <div class="sl-ledger-identity"></div>
+
+                <!-- 物料出入库全景穿透模态弹窗 -->
                 <div class="sl-modal-backdrop"></div>
                 <div class="sl-modal-wrapper">
                     <div class="sl-modal-dialog">
@@ -246,7 +315,7 @@ class StockLedgerWorkbench {
                             <button type="button" class="sl-modal-close-btn" title="关闭弹窗 (Esc)">✕</button>
                         </div>
 
-                        <!-- 弹窗内置期间与条件快捷切换栏 (提高性能与交互深度) -->
+                        <!-- 弹窗内置期间与条件快捷切换栏 -->
                         <div class="sl-modal-filter-strip">
                             <div class="sl-modal-filter-left">
                                 <span class="sl-modal-filter-lbl">核算期间:</span>
@@ -278,7 +347,7 @@ class StockLedgerWorkbench {
                             </div>
                         </div>
 
-                        <!-- 4 维微型实物库存结转看板 (纯数量视角 · 随期间动态局部重算) -->
+                        <!-- 4 维微型实物库存结转看板 -->
                         <div class="sl-modal-summary-strip">
                             <div class="sl-modal-kpi sl-kpi-opening">
                                 <div class="sl-modal-kpi-label">期初结存 (上期结转)</div>
@@ -325,6 +394,7 @@ class StockLedgerWorkbench {
         `;
 
         this.$body.html(html);
+        this.render_period_label();
         this.bind_events();
     }
 
@@ -332,59 +402,73 @@ class StockLedgerWorkbench {
         const me = this;
 
         // 1. 显示口径切换 (实物数量 vs 含金额)
-        this.$body.find('.sl-mode-segmented .sl-segment-btn').on('click', function () {
+        this.$body.find('.sl-mode-seg .ashan-segment-btn').on('click', function () {
             const mode = $(this).attr('data-mode');
             if (mode === me.display_mode) return;
-            me.$body.find('.sl-mode-segmented .sl-segment-btn').removeClass('active');
+            me.$body.find('.sl-mode-seg .ashan-segment-btn').removeClass('active');
             $(this).addClass('active');
             me.display_mode = mode;
-
-            me.update_toolbar_state();
             me.render_summary_table(me.summary_data);
+            me.render_kpi(me.summary_data);
         });
 
-        // 2. 主页面期间快捷选项
-        this.$body.find('.sl-filter-card .sl-preset-pill').on('click', function () {
-            me.$body.find('.sl-filter-card .sl-preset-pill').removeClass('active');
-            $(this).addClass('active');
+        // 2. 期间快捷胶囊
+        this.$body.find('.sl-preset-seg .ashan-segment-btn').on('click', function () {
             const preset = $(this).attr('data-preset');
-            me.active_preset = preset;
-            me.apply_date_preset(preset);
+            me.apply_preset(preset);
         });
 
-        // 3. 主页面自定义日期输入失焦
+        // 3. 期间步进器（上一月 / 下一月）
+        this.$body.find('.sl-step-prev').on('click', () => me.step_month(-1));
+        this.$body.find('.sl-step-next').on('click', () => me.step_month(1));
+
+        // 4. 自定义区间展开/收起
+        this.$body.find('.sl-toggle-custom-btn').on('click', function () {
+            me.custom_range_open = !me.custom_range_open;
+            me.$body.find('.sl-period-bar').toggleClass('is-custom', me.custom_range_open);
+            $(this).toggleClass('active', me.custom_range_open);
+            if (me.custom_range_open) {
+                me.$body.find('.sl-input-from-date').val(me.filters.from_date);
+                me.$body.find('.sl-input-to-date').val(me.filters.to_date);
+            }
+        });
+
+        // 5. 自定义日期变更
         this.$body.find('.sl-input-from-date, .sl-input-to-date').on('change', function () {
-            me.$body.find('.sl-filter-card .sl-preset-pill').removeClass('active');
-            me.filters.from_date = me.$body.find('.sl-input-from-date').val();
-            me.filters.to_date = me.$body.find('.sl-input-to-date').val();
+            const from = me.$body.find('.sl-input-from-date').val();
+            const to = me.$body.find('.sl-input-to-date').val();
+            if (!from || !to) return;
+            if (from > to) {
+                frappe.show_alert({ message: '起始日期不能晚于结束日期', indicator: 'orange' }, 4);
+                return;
+            }
+            me.apply_period(from, to, 'custom');
         });
 
-        // 4. 公司切换联动仓库
+        // 6. 公司切换联动仓库
         this.$body.find('.sl-select-company').on('change', function () {
             me.filters.company = $(this).val();
             me.reload_warehouses_for_company();
         });
 
-        // 5. 仓库切换
+        // 7. 仓库 / 物料类型
         this.$body.find('.sl-select-warehouse').on('change', function () {
             me.filters.warehouse = $(this).val();
         });
-
-        // 6. 物料分类切换
         this.$body.find('.sl-select-group').on('change', function () {
             me.filters.item_group = $(this).val();
         });
 
-        // 7. 搜索输入防抖与 Enter 立即触发
+        // 8. 关键字防抖与 Enter
         let searchTimeout = null;
         this.$body.find('.sl-input-search').on('input', function () {
             clearTimeout(searchTimeout);
+            const val = $(this).val();
             searchTimeout = setTimeout(() => {
-                me.filters.search_text = $(this).val();
+                me.filters.search_text = val;
                 me.fetch_data();
-            }, 300);
+            }, 320);
         });
-
         this.$body.find('.sl-input-search').on('keydown', function (e) {
             if (e.key === 'Enter') {
                 clearTimeout(searchTimeout);
@@ -393,170 +477,156 @@ class StockLedgerWorkbench {
             }
         });
 
-        // 8. 零库存复选框
+        // 9. 零库存开关
         this.$body.find('.sl-check-zero-stock').on('change', function () {
             me.filters.show_zero_stock = $(this).is(':checked') ? 1 : 0;
             me.fetch_data();
         });
 
-        // 9. 全部展开 / 全部折叠
-        this.$body.find('.sl-expand-all-btn').on('click', function () {
-            me.expand_all_groups();
-        });
-
-        this.$body.find('.sl-collapse-all-btn').on('click', function () {
-            me.collapse_all_groups();
-        });
-
-        // 10. 立即查询与刷新按钮
-        this.$body.find('.sl-query-btn, .sl-refresh-btn').on('click', function () {
-            me.fetch_data();
-        });
-
-        // 11. 导出 Excel
-        this.$body.find('.sl-export-btn').on('click', function () {
-            me.export_table_data();
-        });
+        // 10. 展开 / 折叠 / 查询 / 刷新 / 导出
+        this.$body.find('.sl-expand-all-btn').on('click', () => me.expand_all_groups());
+        this.$body.find('.sl-collapse-all-btn').on('click', () => me.collapse_all_groups());
+        this.$body.find('.sl-query-btn, .sl-refresh-btn').on('click', () => me.fetch_data());
+        this.$body.find('.sl-export-btn').on('click', () => me.export_table_data());
 
         // ============================================================
-        // 弹窗内部交互事件绑定
+        // 弹窗内部交互
         // ============================================================
-        // 弹窗内快捷期间点击
         this.$body.find('.sl-modal-presets .sl-preset-pill').on('click', function () {
             me.$body.find('.sl-modal-presets .sl-preset-pill').removeClass('active');
             $(this).addClass('active');
-            const mpreset = $(this).attr('data-mpreset');
-            me.apply_modal_date_preset(mpreset);
+            me.apply_modal_date_preset($(this).attr('data-mpreset'));
         });
 
-        // 弹窗自定义日期修改
         this.$body.find('.sl-modal-from-date, .sl-modal-to-date').on('change', function () {
             me.$body.find('.sl-modal-presets .sl-preset-pill').removeClass('active');
             me.modal_context.from_date = me.$body.find('.sl-modal-from-date').val();
             me.modal_context.to_date = me.$body.find('.sl-modal-to-date').val();
         });
 
-        // 弹窗仓库切换
         this.$body.find('.sl-modal-warehouse-select').on('change', function () {
             me.modal_context.warehouse = $(this).val();
         });
 
-        // 弹窗内查询按钮
-        this.$body.find('.sl-modal-refresh-btn').on('click', function () {
-            me.fetch_modal_history();
-        });
+        this.$body.find('.sl-modal-refresh-btn').on('click', () => me.fetch_modal_history());
+        this.$body.find('.sl-modal-export-btn').on('click', () => me.export_modal_ledger_csv());
 
-        // 弹窗内导出流水 CSV
-        this.$body.find('.sl-modal-export-btn').on('click', function () {
-            me.export_modal_ledger_csv();
-        });
-
-        // 弹窗内快捷出库 (顶部工具栏 + 底部Footer快捷按钮)
-        this.$body.find('.sl-modal-quick-issue-btn, .sl-modal-footer-issue-btn').on('click', function () {
+        this.$body.find('.sl-modal-quick-issue-btn, .sl-modal-footer-issue-btn').on('click', () => {
             const raw = me.modal_context.raw_data || {};
             const cl = raw.closing || {};
             const info = me.modal_context.item_info || {};
-            me.open_quick_issue_dialog(me.modal_context.item_code, me.modal_context.item_name, me.modal_context.warehouse, cl.qty || 0, info.stock_uom || '');
+            me.open_quick_issue_dialog(
+                me.modal_context.item_code,
+                me.modal_context.item_name,
+                me.modal_context.warehouse,
+                cl.qty || 0,
+                info.stock_uom || ''
+            );
         });
 
-        // 弹窗关闭事件与全局 Esc
-        this.$body.find('.sl-modal-close-btn, .sl-modal-close-action-btn').on('click', function () {
-            me.close_detail_modal();
-        });
+        this.$body.find('.sl-modal-close-btn, .sl-modal-close-action-btn').on('click', () => me.close_detail_modal());
 
-        // 凭证单号快速预览弹窗 (通用事件委托，支持在模态弹窗及主列表任意位置穿透)
+        // 凭证单号快速预览
         this.$body.off('click', '.sl-trigger-voucher-preview').on('click', '.sl-trigger-voucher-preview', function (e) {
             e.preventDefault();
             e.stopPropagation();
-            const vtype = $(this).attr('data-vtype');
-            const vno = $(this).attr('data-vno');
-            me.open_voucher_quick_dialog(vtype, vno);
+            me.open_voucher_quick_dialog($(this).attr('data-vtype'), $(this).attr('data-vno'));
         });
 
-        // 全局通用事件委托：点击物料行任意单元格 (实物模式 / 含金额模式下物料编码、名称、明细流水按钮或行内任意位置) 穿透弹出全景流水明细弹窗
+        // 行点击穿透全景流水
         this.$body.off('click', '.sl-item-row').on('click', '.sl-item-row', function (e) {
-            // 若点击的是快捷出库按钮或内部元素，则不触发行点击
-            if ($(e.target).closest('.sl-trigger-quick-issue, .sl-btn-issue-action').length) {
+            if ($(e.target).closest('.sl-trigger-quick-issue, .sl-btn-issue-action, .sl-row-action-btn').length) {
                 return;
             }
-            const code = $(this).attr('data-code') || $(this).find('.sl-trigger-modal').attr('data-code');
-            const name = $(this).attr('data-name') || $(this).find('.sl-trigger-modal').attr('data-name');
-            if (code) {
-                me.open_detail_modal(code, name);
-            }
+            const code = $(this).attr('data-code');
+            const name = $(this).attr('data-name');
+            if (code) me.open_detail_modal(code, name);
         });
 
-        // 全局通用事件委托：显式点击 .sl-trigger-modal
+        // 显式点击物料编码 / 名称链接
         this.$body.off('click', '.sl-trigger-modal').on('click', '.sl-trigger-modal', function (e) {
             e.preventDefault();
             e.stopPropagation();
             const code = $(this).attr('data-code') || $(this).closest('[data-code]').attr('data-code');
             const name = $(this).attr('data-name') || $(this).closest('[data-name]').attr('data-name');
-            if (code) {
-                me.open_detail_modal(code, name);
-            }
+            if (code) me.open_detail_modal(code, name);
         });
 
-        // 全局通用事件委托：点击行内快捷出库
+        // 行内快捷出库
         this.$body.off('click', '.sl-trigger-quick-issue').on('click', '.sl-trigger-quick-issue', function (e) {
             e.preventDefault();
             e.stopPropagation();
-            const code = $(this).attr('data-code');
-            const name = $(this).attr('data-name');
-            const wh = $(this).attr('data-wh');
-            const stock = parseFloat($(this).attr('data-stock')) || 0;
-            const uom = $(this).attr('data-uom') || '';
-            me.open_quick_issue_dialog(code, name, wh, stock, uom);
+            me.open_quick_issue_dialog(
+                $(this).attr('data-code'),
+                $(this).attr('data-name'),
+                $(this).attr('data-wh'),
+                parseFloat($(this).attr('data-stock')) || 0,
+                $(this).attr('data-uom') || ''
+            );
         });
 
         $(document).off('keydown.stock_ledger').on('keydown.stock_ledger', function (e) {
-            if (e.key === 'Escape') {
-                me.close_detail_modal();
-            }
+            if (e.key === 'Escape') me.close_detail_modal();
         });
 
-        // 视口高度自适应 (表头鼠标滚轮转横向漫游由 AshanUI.keyedTable.bindWheelScroll 统一承载)
-        $(window).on('resize.stock_ledger', () => {
-            this.adjust_table_height();
+        // 视口变化：重算表格高度与冻结列偏移
+        $(window).off('resize.stock_ledger').on('resize.stock_ledger', () => {
+            me.adjust_table_height();
+            me.sync_freeze_offsets();
         });
     }
 
-    update_toolbar_state() {
-        const modeLabel = this.display_mode === 'qty' ? '当前模式：实物数量核算 (仅数量)' : '当前模式：含金额核算 (含加权均价与金额)';
-        this.$body.find('.sl-toolbar-mode-indicator').text(modeLabel);
-        const count = this.summary_data.count || 0;
-        const groupsCount = (this.summary_data.groups || []).length;
-        this.$body.find('.sl-toolbar-summary-info').text(`收发存汇总 · 共 ${count} 种物料 · ${groupsCount} 个物料分类`);
+    // ============================================================
+    // 期间应用
+    // ============================================================
+    apply_preset(preset) {
+        const r = this.resolve_period(preset);
+        this.custom_range_open = false;
+        this.apply_period(r.from, r.to, preset);
     }
 
-    apply_date_preset(preset) {
-        const today = frappe.datetime.get_today();
-        let fromDate = today;
-        let toDate = today;
+    step_month(delta) {
+        const base = this.filters.from_date || frappe.datetime.month_start();
+        const target = frappe.datetime.add_months(this.month_first_day(base), delta);
+        const r = this.resolve_period('month', target);
+        this.apply_period(r.from, r.to, 'month');
+    }
 
-        if (preset === 'this_month') {
-            fromDate = frappe.datetime.month_start();
-            toDate = today;
-        } else if (preset === 'last_month') {
-            const lastMonthStart = frappe.datetime.add_months(frappe.datetime.month_start(), -1);
-            fromDate = lastMonthStart;
-            toDate = frappe.datetime.month_end(lastMonthStart);
-        } else if (preset === 'this_quarter') {
-            fromDate = frappe.datetime.quarter_start();
-            toDate = today;
-        } else if (preset === 'this_year') {
-            fromDate = frappe.datetime.year_start();
-            toDate = today;
-        } else if (preset === 'last_30_days') {
-            fromDate = frappe.datetime.add_days(today, -30);
-            toDate = today;
-        }
-
-        this.filters.from_date = fromDate;
-        this.filters.to_date = toDate;
-        this.$body.find('.sl-input-from-date').val(fromDate);
-        this.$body.find('.sl-input-to-date').val(toDate);
+    apply_period(from, to, preset) {
+        this.filters.from_date = from;
+        this.filters.to_date = to;
+        this.period_preset = preset || 'custom';
+        this.$body.find('.sl-input-from-date').val(from);
+        this.$body.find('.sl-input-to-date').val(to);
+        this.render_period_label();
         this.fetch_data();
+    }
+
+    render_period_label() {
+        const r = this.resolve_period(this.period_preset);
+        this.$body.find('.sl-period-label').text(r.label);
+        this.$body.find('.sl-input-from-date').val(this.filters.from_date);
+        this.$body.find('.sl-input-to-date').val(this.filters.to_date);
+
+        // 下一期间到达本月即锁定，避免出现"未来月份无数据"的无效查询
+        const this_month_first = frappe.datetime.month_start();
+        const at_current = (this.filters.from_date || '') >= this_month_first;
+        this.$body.find('.sl-step-next').prop('disabled', at_current);
+
+        // 预设高亮完全由 from/to 反推，杜绝胶囊与日期输入不同步
+        const presets = ['this_month', 'last_month', 'this_quarter', 'this_year', 'last_30_days'];
+        let matched = '';
+        presets.forEach((p) => {
+            const rp = this.resolve_period(p);
+            if (rp.from === this.filters.from_date && rp.to === this.filters.to_date) matched = p;
+        });
+        this.$body.find('.sl-preset-seg .ashan-segment-btn').each(function () {
+            $(this).removeClass('active').toggleClass('active', $(this).attr('data-preset') === matched);
+        });
+
+        const show_custom = this.custom_range_open || (!matched && this.period_preset === 'custom');
+        this.$body.find('.sl-period-bar').toggleClass('is-custom', show_custom);
+        this.$body.find('.sl-toggle-custom-btn').toggleClass('active', show_custom);
     }
 
     apply_modal_date_preset(mpreset) {
@@ -585,21 +655,109 @@ class StockLedgerWorkbench {
         this.fetch_modal_history();
     }
 
+    // ============================================================
+    // 视口高度与冻结列偏移（动态宽度：列宽百分比自适应，偏移按实测宽度计算）
+    // ============================================================
     adjust_table_height() {
-        const container = this.$body.find('.sl-table-scroll-container');
-        if (!container.length) return;
-        container.css('max-height', '');
-        if (window.AshanUI?.keyedTable) {
-            AshanUI.keyedTable.scheduleViewportHeight(container[0], 24, 340);
-        } else {
-            const rect = container[0].getBoundingClientRect();
-            const availableHeight = window.innerHeight - rect.top - 24;
-            if (availableHeight > 340) {
-                container.css('height', availableHeight + 'px');
+        const el = this.$body.find('.sl-table-scroll-container')[0];
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const available = Math.floor(window.innerHeight - rect.top - 24);
+        el.style.height = `${Math.max(320, available)}px`;
+    }
+
+    sync_freeze_offsets() {
+        const table = this.$body.find('.sl-table-mount-point table')[0];
+        if (!table || !table.tHead || !table.tHead.rows.length) return;
+        const headCells = Array.from(table.tHead.rows[0].cells);
+        if (!headCells.length) return;
+
+        const widths = headCells.map((th) => th.getBoundingClientRect().width);
+        const leftOffsets = new Array(headCells.length).fill(null);
+        const rightOffsets = new Array(headCells.length).fill(null);
+
+        let acc = 0;
+        headCells.forEach((th, i) => {
+            if (th.classList.contains('sl-fz-l')) {
+                leftOffsets[i] = acc;
+                acc += widths[i];
             }
+        });
+        acc = 0;
+        for (let i = headCells.length - 1; i >= 0; i -= 1) {
+            if (headCells[i].classList.contains('sl-fz-r')) {
+                rightOffsets[i] = acc;
+                acc += widths[i];
+            }
+        }
+
+        let lastLeftIdx = -1;
+        let firstRightIdx = -1;
+        headCells.forEach((th, i) => {
+            if (th.classList.contains('sl-fz-l')) lastLeftIdx = i;
+            if (firstRightIdx === -1 && th.classList.contains('sl-fz-r')) firstRightIdx = i;
+        });
+
+        const apply = (rows) => {
+            Array.from(rows || []).forEach((row) => {
+                let col = 0;
+                Array.from(row.cells || []).forEach((cell) => {
+                    const span = cell.colSpan || 1;
+                    const first = col;
+                    const last = col + span - 1;
+                    let frozen = false;
+                    let edgeLeft = false;
+                    let edgeRight = false;
+                    if (leftOffsets[first] !== null && leftOffsets[first] !== undefined) {
+                        cell.style.left = `${Math.round(leftOffsets[first])}px`;
+                        cell.style.right = '';
+                        frozen = true;
+                        edgeLeft = last >= lastLeftIdx;
+                    } else if (rightOffsets[last] !== null && rightOffsets[last] !== undefined) {
+                        cell.style.right = `${Math.round(rightOffsets[last])}px`;
+                        cell.style.left = '';
+                        frozen = true;
+                        edgeRight = first === firstRightIdx;
+                    } else {
+                        cell.style.left = '';
+                        cell.style.right = '';
+                    }
+                    cell.classList.toggle('sl-fz-l-edge', edgeLeft);
+                    cell.classList.toggle('sl-fz-r-edge', edgeRight);
+                    if (frozen) {
+                        cell.setAttribute('data-ashan-sticky-col', '1');
+                    } else {
+                        cell.removeAttribute('data-ashan-sticky-col');
+                    }
+                    col = last + 1;
+                });
+            });
+        };
+
+        apply(table.tHead.rows);
+        Array.from(table.tBodies || []).forEach((tb) => apply(tb.rows));
+        if (table.tFoot) apply(table.tFoot.rows);
+
+        const sc = table.closest('.sl-table-scroll-container');
+        if (sc) {
+            const overflowing = sc.scrollWidth > sc.clientWidth + 1;
+            sc.classList.toggle('is-overflow-x', overflowing);
+            sc.classList.toggle('is-scrolled', sc.scrollLeft > 1);
         }
     }
 
+    bind_scroll_hints() {
+        const sc = this.$body.find('.sl-table-scroll-container')[0];
+        if (!sc) return;
+        $(sc).off('scroll.stock_ledger').on('scroll.stock_ledger', function () {
+            sc.classList.toggle('is-scrolled', sc.scrollLeft > 1);
+        });
+        this.sync_freeze_offsets();
+    }
+
+    // ============================================================
+    // 元数据与数据加载
+    // ============================================================
     load_meta_filters() {
         const me = this;
         return frappe.call({
@@ -613,7 +771,7 @@ class StockLedgerWorkbench {
 
                 const $compSelect = me.$body.find('.sl-select-company');
                 $compSelect.empty();
-                (m.companies || []).forEach(c => {
+                (m.companies || []).forEach((c) => {
                     $compSelect.append($('<option>').val(c).text(c));
                 });
                 $compSelect.val(m.selected_company);
@@ -623,7 +781,7 @@ class StockLedgerWorkbench {
                 const $grpSelect = me.$body.find('.sl-select-group');
                 $grpSelect.empty();
                 $grpSelect.append($('<option>').val('全部物料类型').text('全部物料类型'));
-                (m.item_groups || []).forEach(ig => {
+                (m.item_groups || []).forEach((ig) => {
                     if (ig !== 'All Item Groups') {
                         $grpSelect.append($('<option>').val(ig).text(ig));
                     }
@@ -646,20 +804,21 @@ class StockLedgerWorkbench {
     }
 
     render_warehouse_options(warehouses) {
-        this.available_warehouses = (warehouses || []).map(w => (typeof w === 'string' ? w : w.name));
+        this.available_warehouses = (warehouses || []).map((w) => (typeof w === 'string' ? w : w.name));
+
         const $whSelect = this.$body.find('.sl-select-warehouse');
         $whSelect.empty();
         $whSelect.append($('<option>').val('全部仓库').text('全部仓库'));
-        warehouses.forEach(w => {
+        warehouses.forEach((w) => {
             $whSelect.append($('<option>').val(w.name).text(w.warehouse_name || w.name));
         });
         this.filters.warehouse = '全部仓库';
+        $whSelect.val('全部仓库');
 
-        // 同步至弹窗内部仓库筛选
         const $modalWhSelect = this.$body.find('.sl-modal-warehouse-select');
         $modalWhSelect.empty();
         $modalWhSelect.append($('<option>').val('全部仓库').text('全部仓库'));
-        warehouses.forEach(w => {
+        warehouses.forEach((w) => {
             $modalWhSelect.append($('<option>').val(w.name).text(w.warehouse_name || w.name));
         });
     }
@@ -670,7 +829,7 @@ class StockLedgerWorkbench {
         $mount.html(`
             <div class="sl-loading-state">
                 <div class="sl-spinner"></div>
-                <div>正在汇总收发存结转数据...</div>
+                <div>正在汇总收发存结转数据…</div>
             </div>
         `);
 
@@ -692,11 +851,15 @@ class StockLedgerWorkbench {
                 }
                 const data = r.message || { items: [], groups: [], kpis: {}, count: 0 };
                 me.summary_data = data;
+                me.render_kpi(data);
                 me.render_summary_table(data);
-                me.update_toolbar_state();
-                me.adjust_table_height();
             }
         });
+    }
+
+    // KPI 查询必须限定在主页 KPI 网格内，避免与弹窗同名类互相污染
+    $kpi(suffix) {
+        return this.$body.find(`.sl-kpi-grid .sl-kpi-${suffix}`);
     }
 
     render_summary_table(data) {
@@ -708,7 +871,83 @@ class StockLedgerWorkbench {
     }
 
     // ============================================================
-    // 纯实物数量模式表格渲染 (单行单杠标准表头 + 分类文字靠左放置)
+    // KPI 指标行：数量视角看"物料数"，金额视角看"金额四柱"
+    // ============================================================
+    render_kpi(data) {
+        const k = data.kpis || {};
+        const items = data.items || [];
+        const groups = data.groups || [];
+        const num = (v) => parseFloat(v) || 0;
+
+        const inCount = items.filter((it) => num(it.in_qty) > 0).length;
+        const outCount = items.filter((it) => num(it.out_qty) > 0).length;
+        const zeroCount = items.filter((it) => Math.abs(num(it.closing_qty)) < 0.005).length;
+        const uomCount = new Set(items.map((it) => it.stock_uom).filter(Boolean)).size;
+
+        if (this.display_mode === 'qty') {
+            this.$kpi('v-sku').text(`${items.length} 种`);
+            this.$kpi('v-sku-sub').text(`${groups.length} 个物料分类 · ${uomCount} 类计量单位`);
+            this.$kpi('v-in').text(`${inCount} 种`);
+            this.$kpi('v-in-sub').text(inCount ? '本期有入库发生的物料' : '本期无入库发生');
+            this.$kpi('v-out').text(`${outCount} 种`);
+            this.$kpi('v-out-sub').text(outCount ? '本期有出库发生的物料' : '本期无出库发生');
+            this.$kpi('v-zero').text(`${zeroCount} 种`);
+            this.$kpi('v-zero-sub').text(zeroCount ? '期末结存为 0 的物料' : '无零库存物料');
+        } else {
+            const closing = num(k.total_closing_val);
+            const opening = num(k.total_opening_val);
+            const delta = closing - opening;
+            const delta_text = `${delta > 0 ? '+' : ''}${this.format_money(delta)}`;
+            this.$kpi('v-sku').text(this.format_money(opening));
+            this.$kpi('v-sku-sub').text(`期初结存金额 · ${items.length} 种物料`);
+            this.$kpi('v-in').text(this.format_money(num(k.total_in_val)));
+            this.$kpi('v-in-sub').text(`${inCount} 种物料本期入库`);
+            this.$kpi('v-out').text(this.format_money(num(k.total_out_val)));
+            this.$kpi('v-out-sub').text(`${outCount} 种物料本期出库`);
+            this.$kpi('v-zero').text(this.format_money(closing));
+            this.$kpi('v-zero-sub').text(`期末结存金额 · 较期初 ${delta_text}`);
+
+            this.$body.find('.ashan-kpi-card:nth-child(1) .ashan-kpi-label').text('期初结存金额');
+            this.$body.find('.ashan-kpi-card:nth-child(2) .ashan-kpi-label').text('本期入库金额');
+            this.$body.find('.ashan-kpi-card:nth-child(3) .ashan-kpi-label').text('本期出库金额');
+            this.$body.find('.ashan-kpi-card:nth-child(4) .ashan-kpi-label').text('期末结存金额');
+        }
+
+        if (this.display_mode === 'qty') {
+            this.$body.find('.ashan-kpi-card:nth-child(1) .ashan-kpi-label').text('在册物料');
+            this.$body.find('.ashan-kpi-card:nth-child(2) .ashan-kpi-label').text('本期入库');
+            this.$body.find('.ashan-kpi-card:nth-child(3) .ashan-kpi-label').text('本期出库');
+            this.$body.find('.ashan-kpi-card:nth-child(4) .ashan-kpi-label').text('期末零库存');
+        }
+
+        const preset = this.resolve_period(this.period_preset);
+        this.$body.find('.sl-data-summary').text(
+            `${preset.label} · 共 ${items.length} 种物料 · ${groups.length} 个分类`
+        );
+    }
+
+    // ============================================================
+    // 空状态：必须说明公司与账期上下文
+    // ============================================================
+    render_empty($mount, data) {
+        const preset = this.resolve_period(this.period_preset);
+        const parts = [];
+        parts.push(this.filters.company || '当前公司');
+        parts.push(preset.label);
+        if (this.filters.warehouse && this.filters.warehouse !== '全部仓库') parts.push(this.filters.warehouse);
+        if (this.filters.item_group && this.filters.item_group !== '全部物料类型') parts.push(this.filters.item_group);
+        if (this.filters.search_text) parts.push(`关键字「${this.filters.search_text}」`);
+        const has_zero = Number(this.filters.show_zero_stock) === 1;
+        $mount.html(`
+            <div class="sl-empty-state">
+                <div class="sl-empty-title">${frappe.utils.escape_html(parts.join(' · '))} 无收发存记录</div>
+                <div class="sl-empty-hint">可尝试调整期间、仓库、物料类型或关键字${has_zero ? '' : '，或勾选「含零库存」查看全部在册物料'}。</div>
+            </div>
+        `);
+    }
+
+    // ============================================================
+    // 实物数量模式表格（10 列 · 名称与规格合并 · 期末与操作右侧冻结）
     // ============================================================
     render_summary_table_qty(data) {
         const me = this;
@@ -716,178 +955,118 @@ class StockLedgerWorkbench {
         const groups = data.groups || [];
         const items = data.items || [];
 
-        if (!items || items.length === 0) {
-            $mount.html(`
-                <div class="sl-empty-state">
-                    <div class="sl-empty-icon">▤</div>
-                    <div>在当前筛选条件下未发现符合条件的物料收发记录。</div>
-                </div>
-            `);
+        if (!items.length) {
+            this.render_empty($mount, data);
+            this.$body.find('.sl-ledger-identity').empty();
             return;
         }
 
-        let tot_open_qty = 0;
-        let tot_in_qty = 0;
-        let tot_out_qty = 0;
-        let tot_close_qty = 0;
-
+        let tot_open = 0, tot_in = 0, tot_out = 0, tot_close = 0;
         let tableBodyHtml = '';
         let globalIdx = 1;
 
-        groups.forEach(grp => {
+        groups.forEach((grp) => {
             const sub = grp.subtotals;
-            tot_open_qty += sub.opening_qty;
-            tot_in_qty += sub.in_qty;
-            tot_out_qty += sub.out_qty;
-            tot_close_qty += sub.closing_qty;
+            tot_open += sub.opening_qty;
+            tot_in += sub.in_qty;
+            tot_out += sub.out_qty;
+            tot_close += sub.closing_qty;
 
-            const isGroupCollapsed = me.collapsed_groups.has(grp.group_name);
-            const collapsedClass = isGroupCollapsed ? 'collapsed' : '';
-            const childRowHiddenClass = isGroupCollapsed ? 'is-collapsed' : '';
-
-            // 分类文字严格靠左放置
+            const isCollapsed = me.collapsed_groups.has(grp.group_name);
             tableBodyHtml += `
-                <tr class="sl-group-header-row ${collapsedClass}" data-group-name="${frappe.utils.escape_html(grp.group_name)}" title="点击展开或折叠该分类物料">
-                    <td class="sl-group-cell-banner sl-sticky-col-1" colspan="6">
-                        <div class="sl-group-banner-inner">
-                            <span class="sl-group-toggle-icon">▼</span>
-                            <span class="sl-group-name">${frappe.utils.escape_html(grp.group_name)}</span>
-                            <span class="sl-group-count-pill">${sub.item_count} 种物料${isGroupCollapsed ? ' (已折叠)' : ''}</span>
-                        </div>
+                <tr class="sl-group-row ${isCollapsed ? 'collapsed' : ''}" data-group-name="${frappe.utils.escape_html(grp.group_name)}" title="点击展开或折叠该物料分类">
+                    <td class="sl-group-cell sl-fz-l" colspan="2">
+                        <span class="sl-group-toggle">▼</span>
+                        <span class="sl-group-name">${frappe.utils.escape_html(grp.group_name)}</span>
+                        <span class="sl-group-count">${sub.item_count} 种</span>
                     </td>
-
-                    <!-- 期初小计 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-opening">${me.format_num_styled(sub.opening_qty)}</td>
-
-                    <!-- 入库小计 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-in sl-val-in">${sub.in_qty > 0 ? '+' + me.format_num(sub.in_qty) : '-'}</td>
-
-                    <!-- 出库小计 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-out sl-val-out">${sub.out_qty > 0 ? '-' + me.format_num(sub.out_qty) : '-'}</td>
-
-                    <!-- 期末小计 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-closing sl-val-closing">${me.format_num(sub.closing_qty)}</td>
-
-                    <td class="sl-group-subtotal-cell text-center">-</td>
+                    <td class="sl-group-filler" colspan="3"></td>
+                    <td class="sl-td-num sl-col-opening">${me.cell_qty(sub.opening_qty)}</td>
+                    <td class="sl-td-num sl-col-in">${me.cell_qty(sub.in_qty, 'in')}</td>
+                    <td class="sl-td-num sl-col-out">${me.cell_qty(sub.out_qty, 'out')}</td>
+                    <td class="sl-td-num sl-col-closing sl-fz-r">${me.cell_qty(sub.closing_qty, 'balance')}</td>
+                    <td class="sl-td-center sl-fz-r sl-zero">-</td>
                 </tr>
             `;
 
-            grp.items.forEach(item => {
+            grp.items.forEach((item) => {
+                const spec = item.spec ? `<span class="sl-name-spec" title="规格型号：${frappe.utils.escape_html(item.spec)}"> · ${frappe.utils.escape_html(item.spec)}</span>` : '';
                 tableBodyHtml += `
-                    <tr class="sl-item-row ${childRowHiddenClass}" data-parent-group="${frappe.utils.escape_html(grp.group_name)}" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">
-                        <td class="sl-td sl-sticky-col-1">${globalIdx++}</td>
-                        <td class="sl-td sl-sticky-col-2" title="${frappe.utils.escape_html(item.item_code)}">
-                            <a href="javascript:void(0)" class="sl-code-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">
-                                ${frappe.utils.escape_html(item.item_code)}
-                            </a>
+                    <tr class="sl-item-row ${isCollapsed ? 'is-collapsed' : ''}" data-parent-group="${frappe.utils.escape_html(grp.group_name)}" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" title="点击查看该物料出入库流水明细">
+                        <td class="sl-td-num sl-fz-l">${globalIdx++}</td>
+                        <td class="sl-fz-l" title="${frappe.utils.escape_html(item.item_code)}">
+                            <a href="javascript:void(0)" class="sl-code-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">${frappe.utils.escape_html(item.item_code)}</a>
                         </td>
-                        <td class="sl-td sl-sticky-col-3" title="${frappe.utils.escape_html(item.item_name)}">
-                            <div class="sl-td-text">
-                                <a href="javascript:void(0)" class="sl-code-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">
-                                    ${frappe.utils.escape_html(item.item_name)}
-                                </a>
-                            </div>
+                        <td class="sl-col-name">
+                            <a href="javascript:void(0)" class="sl-name-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" title="${frappe.utils.escape_html(item.item_name)}">${frappe.utils.escape_html(item.item_name)}</a>
+                            ${spec}
                         </td>
-                        <td class="sl-td" title="${frappe.utils.escape_html(item.spec)}">
-                            <div class="sl-td-text">${frappe.utils.escape_html(item.spec || '-')}</div>
-                        </td>
-                        <td class="sl-td">${frappe.utils.escape_html(item.stock_uom || '-')}</td>
-                        <td class="sl-td" title="${frappe.utils.escape_html(item.warehouse)}">${frappe.utils.escape_html(item.warehouse || '-')}</td>
-
-                        <!-- 期初数量 -->
-                        <td class="sl-td sl-td-num sl-col-group-opening">${me.format_num_styled(item.opening_qty)}</td>
-
-                        <!-- 本期入库 -->
-                        <td class="sl-td sl-td-num sl-col-group-in sl-val-in">${item.in_qty > 0 ? '+' + me.format_num(item.in_qty) : '-'}</td>
-
-                        <!-- 本期出库 -->
-                        <td class="sl-td sl-td-num sl-col-group-out sl-val-out">${item.out_qty > 0 ? '-' + me.format_num(item.out_qty) : '-'}</td>
-
-                        <!-- 期末结存 -->
-                        <td class="sl-td sl-td-num sl-col-group-closing sl-val-closing">${me.format_num(item.closing_qty)}</td>
-
-                        <!-- 操作列：明细流水 + 快捷出库 -->
-                        <td class="sl-td text-center">
-                            <div class="sl-row-actions-flex">
-                                <button type="button" class="sl-row-action-btn sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" title="查看该物料全景出入库流水明细">
-                                    <span>明细流水</span>
-                                </button>
-                                <button type="button" class="sl-row-action-btn sl-btn-issue-action sl-trigger-quick-issue" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" data-wh="${frappe.utils.escape_html(item.warehouse)}" data-stock="${item.closing_qty}" data-uom="${frappe.utils.escape_html(item.stock_uom)}" title="为此物料快速发起出库单">
-                                    <span>快捷出库</span>
-                                </button>
-                            </div>
+                        <td class="sl-td-center">${frappe.utils.escape_html(item.stock_uom || '-')}</td>
+                        <td class="sl-col-wh" title="${frappe.utils.escape_html(item.warehouse)}">${frappe.utils.escape_html(item.warehouse || '-')}</td>
+                        <td class="sl-td-num sl-col-opening">${me.cell_qty(item.opening_qty)}</td>
+                        <td class="sl-td-num sl-col-in">${me.cell_qty(item.in_qty, 'in')}</td>
+                        <td class="sl-td-num sl-col-out">${me.cell_qty(item.out_qty, 'out')}</td>
+                        <td class="sl-td-num sl-col-closing sl-fz-r">${me.cell_qty(item.closing_qty, 'balance')}</td>
+                        <td class="sl-td-center sl-fz-r">
+                            <button type="button" class="sl-row-action-btn sl-trigger-quick-issue" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" data-wh="${frappe.utils.escape_html(item.warehouse)}" data-stock="${item.closing_qty}" data-uom="${frappe.utils.escape_html(item.stock_uom)}" title="为此物料快速发起出库单">出库</button>
                         </td>
                     </tr>
                 `;
             });
         });
 
-        // 单行单杠标准表头
         const tableHtml = `
             <table class="sl-table sl-table-qty-mode">
                 <colgroup>
-                    <col class="sl-cg-qty-idx">
-                    <col class="sl-cg-qty-code">
-                    <col class="sl-cg-qty-name">
-                    <col class="sl-cg-qty-spec">
-                    <col class="sl-cg-qty-uom">
-                    <col class="sl-cg-qty-wh">
-                    <col class="sl-cg-qty-open">
-                    <col class="sl-cg-qty-in">
-                    <col class="sl-cg-qty-out">
-                    <col class="sl-cg-qty-close">
-                    <col class="sl-cg-qty-action">
+                    <col class="sl-cg-q-idx">
+                    <col class="sl-cg-q-code">
+                    <col class="sl-cg-q-name">
+                    <col class="sl-cg-q-uom">
+                    <col class="sl-cg-q-wh">
+                    <col class="sl-cg-q-open">
+                    <col class="sl-cg-q-in">
+                    <col class="sl-cg-q-out">
+                    <col class="sl-cg-q-close">
+                    <col class="sl-cg-q-action">
                 </colgroup>
                 <thead class="sl-thead">
                     <tr>
-                        <th class="sl-th sl-sticky-col-1">#</th>
-                        <th class="sl-th sl-sticky-col-2">物料代码</th>
-                        <th class="sl-th sl-sticky-col-3">物料名称</th>
-                        <th class="sl-th">规格型号</th>
-                        <th class="sl-th">单位</th>
-                        <th class="sl-th">所属仓库</th>
-                        <th class="sl-th sl-col-group-opening text-right">期初数量</th>
-                        <th class="sl-th sl-col-group-in text-right">本期入库</th>
-                        <th class="sl-th sl-col-group-out text-right">本期出库</th>
-                        <th class="sl-th sl-col-group-closing text-right">期末结存</th>
-                        <th class="sl-th text-center">操作</th>
+                        <th class="sl-th sl-td-num sl-fz-l">#</th>
+                        <th class="sl-th sl-fz-l">物料代码</th>
+                        <th class="sl-th sl-col-name">物料名称 / 规格</th>
+                        <th class="sl-th sl-td-center">单位</th>
+                        <th class="sl-th sl-col-wh">所属仓库</th>
+                        <th class="sl-th sl-td-num sl-col-opening">期初结存</th>
+                        <th class="sl-th sl-td-num sl-col-in">本期入库</th>
+                        <th class="sl-th sl-td-num sl-col-out">本期出库</th>
+                        <th class="sl-th sl-td-num sl-col-closing sl-fz-r">期末结存</th>
+                        <th class="sl-th sl-td-center sl-fz-r">操作</th>
                     </tr>
                 </thead>
-                <tbody>
-                    ${tableBodyHtml}
-                </tbody>
+                <tbody>${tableBodyHtml}</tbody>
                 <tfoot class="sl-tfoot">
                     <tr>
-                        <td class="sl-tf-td sl-sticky-col-1" colspan="6">
-                            <div class="sl-group-banner-inner">
-                                <strong>∑ 全库汇总</strong>
-                                <span class="sl-group-count-pill">${groups.length} 个分类 · ${items.length} 种物料</span>
-                            </div>
-                        </td>
-                        <td class="sl-tf-td sl-td-num sl-col-group-opening">${me.format_num_styled(tot_open_qty)}</td>
-                        <td class="sl-tf-td sl-td-num sl-col-group-in sl-val-in">${me.format_num(tot_in_qty)}</td>
-                        <td class="sl-tf-td sl-td-num sl-col-group-out sl-val-out">${me.format_num(tot_out_qty)}</td>
-                        <td class="sl-tf-td sl-td-num sl-col-group-closing sl-val-closing">${me.format_num(tot_close_qty)}</td>
-                        <td class="sl-tf-td text-center">-</td>
+                        <td class="sl-tf-td sl-td-num sl-fz-l">Σ</td>
+                        <td class="sl-tf-td sl-fz-l"></td>
+                        <td class="sl-tf-td" title="全库汇总 · ${groups.length} 个物料分类 · ${items.length} 种物料">${groups.length} 分类 · ${items.length} 种物料</td>
+                        <td class="sl-tf-td"></td>
+                        <td class="sl-tf-td"></td>
+                        <td class="sl-tf-td sl-td-num sl-col-opening">${me.cell_qty(tot_open)}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-in">${me.cell_qty(tot_in, 'in')}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-out">${me.cell_qty(tot_out, 'out')}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-closing sl-fz-r">${me.cell_qty(tot_close, 'balance')}</td>
+                        <td class="sl-tf-td sl-td-center sl-fz-r sl-zero">-</td>
                     </tr>
                 </tfoot>
             </table>
         `;
 
         $mount.html(tableHtml);
-        const qtyTable = $mount.find('table')[0];
-        const scrollContainer = $mount.closest('.sl-table-scroll-container')[0] || $mount[0];
-        if (qtyTable && window.AshanUI?.keyedTable) {
-            AshanUI.keyedTable.resetSort(qtyTable);
-            AshanUI.keyedTable.syncStickyOffsets(qtyTable);
-            AshanUI.keyedTable.bindWheelScroll(scrollContainer, qtyTable.tHead);
-            AshanUI.keyedTable.scheduleViewportHeight(scrollContainer, 24, 340);
-        }
-        this.bind_table_interactions($mount);
+        this.after_table_render(tot_open, tot_in, tot_out, tot_close, 'qty', data);
     }
 
     // ============================================================
-    // 含金额核算模式表格渲染 (单行单杠标准表头)
+    // 含金额模式表格（14 列 · 单价并入金额单元格副行 · 期末与操作右侧冻结）
     // ============================================================
     render_summary_table_amount(data) {
         const me = this;
@@ -895,125 +1074,82 @@ class StockLedgerWorkbench {
         const groups = data.groups || [];
         const items = data.items || [];
 
-        if (!items || items.length === 0) {
-            $mount.html(`
-                <div class="sl-empty-state">
-                    <div class="sl-empty-icon">▤</div>
-                    <div>在当前筛选条件下未发现符合条件的物料收发记录。</div>
-                </div>
-            `);
+        if (!items.length) {
+            this.render_empty($mount, data);
+            this.$body.find('.sl-ledger-identity').empty();
             return;
         }
 
-        let tot_open_qty = 0, tot_open_val = 0;
-        let tot_in_qty = 0, tot_in_val = 0;
-        let tot_out_qty = 0, tot_out_val = 0;
-        let tot_close_qty = 0, tot_close_val = 0;
-
+        let tot_open_q = 0, tot_open_v = 0, tot_in_q = 0, tot_in_v = 0;
+        let tot_out_q = 0, tot_out_v = 0, tot_close_q = 0, tot_close_v = 0;
         let tableBodyHtml = '';
         let globalIdx = 1;
 
-        groups.forEach(grp => {
+        // 金额单元格：主行金额，副行加权均价（单价并入金额单元格，13 列精简为 12 列）
+        const money_stack = (val, rate, direction) => {
+            const v = parseFloat(val) || 0;
+            const r = parseFloat(rate) || 0;
+            if (Math.abs(v) < 0.005) return `<span class="sl-zero">-</span>`;
+            const cls = direction === 'in' ? 'sl-val-in' : (direction === 'out' ? 'sl-val-out' : (direction === 'balance' ? 'sl-val-closing' : ''));
+            const valHtml = `<span class="sl-money-val ${cls}">¥${me.format_num(v)}</span>`;
+            // 副行始终占位，保证含金额模式所有行等高，不出现行高抖动
+            const rateHtml = `<span class="sl-money-rate">${r ? '@¥' + me.format_num(r) : '&nbsp;'}</span>`;
+            return valHtml + rateHtml;
+        };
+
+        groups.forEach((grp) => {
             const sub = grp.subtotals;
-            tot_open_qty += sub.opening_qty;
-            tot_open_val += sub.opening_val;
-            tot_in_qty += sub.in_qty;
-            tot_in_val += sub.in_val;
-            tot_out_qty += sub.out_qty;
-            tot_out_val += sub.out_val;
-            tot_close_qty += sub.closing_qty;
-            tot_close_val += sub.closing_val;
+            tot_open_q += sub.opening_qty; tot_open_v += sub.opening_val;
+            tot_in_q += sub.in_qty; tot_in_v += sub.in_val;
+            tot_out_q += sub.out_qty; tot_out_v += sub.out_val;
+            tot_close_q += sub.closing_qty; tot_close_v += sub.closing_val;
 
-            const isGroupCollapsed = me.collapsed_groups.has(grp.group_name);
-            const collapsedClass = isGroupCollapsed ? 'collapsed' : '';
-            const childRowHiddenClass = isGroupCollapsed ? 'is-collapsed' : '';
-
+            const isCollapsed = me.collapsed_groups.has(grp.group_name);
             tableBodyHtml += `
-                <tr class="sl-group-header-row ${collapsedClass}" data-group-name="${frappe.utils.escape_html(grp.group_name)}" title="点击展开或折叠该分类物料">
-                    <td class="sl-group-cell-banner sl-sticky-col-1" colspan="6">
-                        <div class="sl-group-banner-inner">
-                            <span class="sl-group-toggle-icon">▼</span>
-                            <span class="sl-group-name">${frappe.utils.escape_html(grp.group_name)}</span>
-                            <span class="sl-group-count-pill">${sub.item_count} 种物料${isGroupCollapsed ? ' (已折叠)' : ''}</span>
-                        </div>
+                <tr class="sl-group-row ${isCollapsed ? 'collapsed' : ''}" data-group-name="${frappe.utils.escape_html(grp.group_name)}" title="点击展开或折叠该物料分类">
+                    <td class="sl-group-cell sl-fz-l" colspan="3">
+                        <span class="sl-group-toggle">▼</span>
+                        <span class="sl-group-name">${frappe.utils.escape_html(grp.group_name)}</span>
+                        <span class="sl-group-count">${sub.item_count} 种</span>
                     </td>
-
-                    <!-- 期初 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-opening">${me.format_num_styled(sub.opening_qty)}</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-opening">-</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-opening sl-td-money">${me.format_money(sub.opening_val)}</td>
-
-                    <!-- 入库 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-in sl-val-in">${sub.in_qty > 0 ? '+' + me.format_num(sub.in_qty) : '-'}</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-in">-</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-in sl-td-money sl-val-in">${sub.in_val > 0 ? me.format_money(sub.in_val) : '-'}</td>
-
-                    <!-- 出库 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-out sl-val-out">${sub.out_qty > 0 ? '-' + me.format_num(sub.out_qty) : '-'}</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-out">-</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-out sl-td-money sl-val-out">${sub.out_val > 0 ? me.format_money(sub.out_val) : '-'}</td>
-
-                    <!-- 期末 -->
-                    <td class="sl-group-subtotal-cell sl-col-group-closing sl-val-closing">${me.format_num(sub.closing_qty)}</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-closing">-</td>
-                    <td class="sl-group-subtotal-cell sl-col-group-closing sl-td-money sl-val-closing">${me.format_money(sub.closing_val)}</td>
-
-                    <td class="sl-group-subtotal-cell text-center">-</td>
+                    <td class="sl-td-num sl-col-opening">${me.cell_qty(sub.opening_qty)}</td>
+                    <td class="sl-td-num sl-col-opening sl-td-money">${me.cell_money(sub.opening_val)}</td>
+                    <td class="sl-td-num sl-col-in">${me.cell_qty(sub.in_qty, 'in')}</td>
+                    <td class="sl-td-num sl-col-in sl-td-money">${me.cell_money(sub.in_val, 'in')}</td>
+                    <td class="sl-td-num sl-col-out">${me.cell_qty(sub.out_qty, 'out')}</td>
+                    <td class="sl-td-num sl-col-out sl-td-money">${me.cell_money(sub.out_val, 'out')}</td>
+                    <td class="sl-td-num sl-col-closing sl-td-money sl-fz-r">${me.cell_money(sub.closing_val, 'balance')}</td>
+                    <td class="sl-td-center sl-fz-r sl-zero">-</td>
                 </tr>
             `;
 
-            grp.items.forEach(item => {
+            grp.items.forEach((item) => {
+                const specBits = [];
+                // 规格与物料名称完全相同时不重复展示（存在 description == item_name 的物料）
+                if (item.spec && String(item.spec).trim() !== String(item.item_name).trim()) {
+                    specBits.push(frappe.utils.escape_html(item.spec));
+                }
+                if (item.stock_uom) specBits.push(frappe.utils.escape_html(item.stock_uom));
+                const spec = specBits.length ? `<span class="sl-name-spec"> · ${specBits.join(' · ')}</span>` : '';
                 tableBodyHtml += `
-                    <tr class="sl-item-row ${childRowHiddenClass}" data-parent-group="${frappe.utils.escape_html(grp.group_name)}" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">
-                        <td class="sl-td sl-sticky-col-1">${globalIdx++}</td>
-                        <td class="sl-td sl-sticky-col-2" title="${frappe.utils.escape_html(item.item_code)}">
-                            <a href="javascript:void(0)" class="sl-code-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">
-                                ${frappe.utils.escape_html(item.item_code)}
-                            </a>
+                    <tr class="sl-item-row ${isCollapsed ? 'is-collapsed' : ''}" data-parent-group="${frappe.utils.escape_html(grp.group_name)}" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" title="点击查看该物料出入库流水明细">
+                        <td class="sl-td-num sl-fz-l">${globalIdx++}</td>
+                        <td class="sl-fz-l" title="${frappe.utils.escape_html(item.item_code)}">
+                            <a href="javascript:void(0)" class="sl-code-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">${frappe.utils.escape_html(item.item_code)}</a>
                         </td>
-                        <td class="sl-td sl-sticky-col-3" title="${frappe.utils.escape_html(item.item_name)}">
-                            <div class="sl-td-text">
-                                <a href="javascript:void(0)" class="sl-code-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}">
-                                    ${frappe.utils.escape_html(item.item_name)}
-                                </a>
-                            </div>
+                        <td class="sl-col-name">
+                            <a href="javascript:void(0)" class="sl-name-link sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" title="${frappe.utils.escape_html(item.item_name)}">${frappe.utils.escape_html(item.item_name)}</a>
+                            ${spec}
                         </td>
-                        <td class="sl-td" title="${frappe.utils.escape_html(item.spec)}">
-                            <div class="sl-td-text">${frappe.utils.escape_html(item.spec || '-')}</div>
-                        </td>
-                        <td class="sl-td">${frappe.utils.escape_html(item.stock_uom || '-')}</td>
-                        <td class="sl-td" title="${frappe.utils.escape_html(item.warehouse)}">${frappe.utils.escape_html(item.warehouse || '-')}</td>
-
-                        <!-- 期初结存 -->
-                        <td class="sl-td sl-td-num sl-col-group-opening">${me.format_num_styled(item.opening_qty)}</td>
-                        <td class="sl-td sl-td-num sl-col-group-opening">${item.opening_rate ? me.format_money(item.opening_rate) : '-'}</td>
-                        <td class="sl-td sl-td-money sl-col-group-opening">${me.format_money(item.opening_val)}</td>
-
-                        <!-- 本期入库 -->
-                        <td class="sl-td sl-td-num sl-col-group-in sl-val-in">${item.in_qty > 0 ? '+' + me.format_num(item.in_qty) : '-'}</td>
-                        <td class="sl-td sl-td-num sl-col-group-in">${item.in_rate ? me.format_money(item.in_rate) : '-'}</td>
-                        <td class="sl-td sl-td-money sl-col-group-in sl-val-in">${item.in_val > 0 ? me.format_money(item.in_val) : '-'}</td>
-
-                        <!-- 本期出库 -->
-                        <td class="sl-td sl-td-num sl-col-group-out sl-val-out">${item.out_qty > 0 ? '-' + me.format_num(item.out_qty) : '-'}</td>
-                        <td class="sl-td sl-td-num sl-col-group-out">${item.out_rate ? me.format_money(item.out_rate) : '-'}</td>
-                        <td class="sl-td sl-td-money sl-col-group-out sl-val-out">${item.out_val > 0 ? me.format_money(item.out_val) : '-'}</td>
-
-                        <!-- 期末结存 -->
-                        <td class="sl-td sl-td-num sl-col-group-closing sl-val-closing">${me.format_num(item.closing_qty)}</td>
-                        <td class="sl-td sl-td-num sl-col-group-closing">${item.closing_rate ? me.format_money(item.closing_rate) : '-'}</td>
-                        <td class="sl-td sl-td-money sl-col-group-closing sl-val-closing">${me.format_money(item.closing_val)}</td>
-
-                        <!-- 操作列：明细流水 + 快捷出库 -->
-                        <td class="sl-td text-center">
-                            <div class="sl-row-actions-flex">
-                                <button type="button" class="sl-row-action-btn sl-trigger-modal" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" title="查看该物料全景出入库流水明细">
-                                    <span>明细流水</span>
-                                </button>
-                                <button type="button" class="sl-row-action-btn sl-btn-issue-action sl-trigger-quick-issue" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" data-wh="${frappe.utils.escape_html(item.warehouse)}" data-stock="${item.closing_qty}" data-uom="${frappe.utils.escape_html(item.stock_uom)}" title="为此物料快速发起出库单">
-                                    <span>快捷出库</span>
-                                </button>
-                            </div>
+                        <td class="sl-td-num sl-col-opening">${me.cell_qty(item.opening_qty)}</td>
+                        <td class="sl-td-num sl-col-opening sl-td-money">${money_stack(item.opening_val, item.opening_rate)}</td>
+                        <td class="sl-td-num sl-col-in">${me.cell_qty(item.in_qty, 'in')}</td>
+                        <td class="sl-td-num sl-col-in sl-td-money">${money_stack(item.in_val, item.in_rate, 'in')}</td>
+                        <td class="sl-td-num sl-col-out">${me.cell_qty(item.out_qty, 'out')}</td>
+                        <td class="sl-td-num sl-col-out sl-td-money">${money_stack(item.out_val, item.out_rate, 'out')}</td>
+                        <td class="sl-td-num sl-col-closing sl-td-money sl-fz-r">${money_stack(item.closing_val, item.closing_rate, 'balance')}</td>
+                        <td class="sl-td-center sl-fz-r">
+                            <button type="button" class="sl-row-action-btn sl-trigger-quick-issue" data-code="${frappe.utils.escape_html(item.item_code)}" data-name="${frappe.utils.escape_html(item.item_name)}" data-wh="${frappe.utils.escape_html(item.warehouse)}" data-stock="${item.closing_qty}" data-uom="${frappe.utils.escape_html(item.stock_uom)}" title="为此物料快速发起出库单">出库</button>
                         </td>
                     </tr>
                 `;
@@ -1023,165 +1159,161 @@ class StockLedgerWorkbench {
         const tableHtml = `
             <table class="sl-table sl-table-amount-mode">
                 <colgroup>
-                    <col class="sl-cg-amt-idx">
-                    <col class="sl-cg-amt-code">
-                    <col class="sl-cg-amt-name">
-                    <col class="sl-cg-amt-spec">
-                    <col class="sl-cg-amt-uom">
-                    <col class="sl-cg-amt-wh">
-                    <col class="sl-cg-amt-open-qty">
-                    <col class="sl-cg-amt-open-rate">
-                    <col class="sl-cg-amt-open-val">
-                    <col class="sl-cg-amt-in-qty">
-                    <col class="sl-cg-amt-in-rate">
-                    <col class="sl-cg-amt-in-val">
-                    <col class="sl-cg-amt-out-qty">
-                    <col class="sl-cg-amt-out-rate">
-                    <col class="sl-cg-amt-out-val">
-                    <col class="sl-cg-amt-close-qty">
-                    <col class="sl-cg-amt-close-rate">
-                    <col class="sl-cg-amt-close-val">
-                    <col class="sl-cg-amt-action">
+                    <col class="sl-cg-a-idx">
+                    <col class="sl-cg-a-code">
+                    <col class="sl-cg-a-name">
+                    <col class="sl-cg-a-open-q">
+                    <col class="sl-cg-a-open-v">
+                    <col class="sl-cg-a-in-q">
+                    <col class="sl-cg-a-in-v">
+                    <col class="sl-cg-a-out-q">
+                    <col class="sl-cg-a-out-v">
+                    <col class="sl-cg-a-close-v">
+                    <col class="sl-cg-a-action">
                 </colgroup>
                 <thead class="sl-thead">
                     <tr>
-                        <th class="sl-th sl-sticky-col-1">#</th>
-                        <th class="sl-th sl-sticky-col-2">物料代码</th>
-                        <th class="sl-th sl-sticky-col-3">物料名称</th>
-                        <th class="sl-th">规格型号</th>
-                        <th class="sl-th">单位</th>
-                        <th class="sl-th">所属仓库</th>
-
-                        <!-- 期初 (上月结转) -->
-                        <th class="sl-th sl-col-group-opening text-right">期初数量</th>
-                        <th class="sl-th sl-col-group-opening text-right">期初单价</th>
-                        <th class="sl-th sl-col-group-opening text-right">期初金额</th>
-
-                        <!-- 本期入库 -->
-                        <th class="sl-th sl-col-group-in text-right">本期入库</th>
-                        <th class="sl-th sl-col-group-in text-right">入库均价</th>
-                        <th class="sl-th sl-col-group-in text-right">入库金额</th>
-
-                        <!-- 本期出库 -->
-                        <th class="sl-th sl-col-group-out text-right">本期出库</th>
-                        <th class="sl-th sl-col-group-out text-right">出库均价</th>
-                        <th class="sl-th sl-col-group-out text-right">出库金额</th>
-
-                        <!-- 期末结存 -->
-                        <th class="sl-th sl-col-group-closing text-right">期末结存</th>
-                        <th class="sl-th sl-col-group-closing text-right">期末单价</th>
-                        <th class="sl-th sl-col-group-closing text-right">期末金额</th>
-
-                        <th class="sl-th text-center">操作</th>
+                        <th class="sl-th sl-td-num sl-fz-l">#</th>
+                        <th class="sl-th sl-fz-l">物料代码</th>
+                        <th class="sl-th sl-col-name">物料名称 / 规格</th>
+                        <th class="sl-th sl-td-num sl-col-opening">期初数量</th>
+                        <th class="sl-th sl-td-num sl-col-opening">期初金额</th>
+                        <th class="sl-th sl-td-num sl-col-in">入库数量</th>
+                        <th class="sl-th sl-td-num sl-col-in">入库金额</th>
+                        <th class="sl-th sl-td-num sl-col-out">出库数量</th>
+                        <th class="sl-th sl-td-num sl-col-out">出库金额</th>
+                        <th class="sl-th sl-td-num sl-col-closing sl-fz-r">期末金额</th>
+                        <th class="sl-th sl-td-center sl-fz-r">操作</th>
                     </tr>
                 </thead>
-                <tbody>
-                    ${tableBodyHtml}
-                </tbody>
+                <tbody>${tableBodyHtml}</tbody>
                 <tfoot class="sl-tfoot">
                     <tr>
-                        <td class="sl-tf-td sl-sticky-col-1" colspan="6">
-                            <div class="sl-group-banner-inner">
-                                <strong>∑ 全库汇总</strong>
-                                <span class="sl-group-count-pill">${groups.length} 个分类 · ${items.length} 种物料</span>
-                            </div>
-                        </td>
-
-                        <!-- 期初合计 -->
-                        <td class="sl-tf-td sl-td-num sl-col-group-opening">${me.format_num_styled(tot_open_qty)}</td>
-                        <td class="sl-tf-td sl-td-num">-</td>
-                        <td class="sl-tf-td sl-td-money sl-col-group-opening">${me.format_money(tot_open_val)}</td>
-
-                        <!-- 入库合计 -->
-                        <td class="sl-tf-td sl-td-num sl-col-group-in sl-val-in">${me.format_num(tot_in_qty)}</td>
-                        <td class="sl-tf-td sl-td-num">-</td>
-                        <td class="sl-tf-td sl-td-money sl-col-group-in sl-val-in">${me.format_money(tot_in_val)}</td>
-
-                        <!-- 出库合计 -->
-                        <td class="sl-tf-td sl-td-num sl-col-group-out sl-val-out">${me.format_num(tot_out_qty)}</td>
-                        <td class="sl-tf-td sl-td-num">-</td>
-                        <td class="sl-tf-td sl-td-money sl-col-group-out sl-val-out">${me.format_money(tot_out_val)}</td>
-
-                        <!-- 期末合计 -->
-                        <td class="sl-tf-td sl-td-num sl-col-group-closing sl-val-closing">${me.format_num(tot_close_qty)}</td>
-                        <td class="sl-tf-td sl-td-num">-</td>
-                        <td class="sl-tf-td sl-td-money sl-col-group-closing sl-val-closing">${me.format_money(tot_close_val)}</td>
-
-                        <td class="sl-tf-td text-center">-</td>
+                        <td class="sl-tf-td sl-td-num sl-fz-l">Σ</td>
+                        <td class="sl-tf-td sl-fz-l"></td>
+                        <td class="sl-tf-td" title="全库汇总 · ${groups.length} 个物料分类 · ${items.length} 种物料">${groups.length} 分类 · ${items.length} 种物料</td>
+                        <td class="sl-tf-td sl-td-num sl-col-opening">${me.cell_qty(tot_open_q)}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-opening sl-td-money">${me.cell_money(tot_open_v)}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-in">${me.cell_qty(tot_in_q, 'in')}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-in sl-td-money">${me.cell_money(tot_in_v, 'in')}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-out">${me.cell_qty(tot_out_q, 'out')}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-out sl-td-money">${me.cell_money(tot_out_v, 'out')}</td>
+                        <td class="sl-tf-td sl-td-num sl-col-closing sl-td-money sl-fz-r">${me.cell_money(tot_close_v, 'balance')}</td>
+                        <td class="sl-tf-td sl-td-center sl-fz-r sl-zero">-</td>
                     </tr>
                 </tfoot>
             </table>
         `;
 
         $mount.html(tableHtml);
-        const qtyTable = $mount.find('table')[0];
-        const scrollContainer = $mount.closest('.sl-table-scroll-container')[0] || $mount[0];
-        if (qtyTable && window.AshanUI?.keyedTable) {
-            AshanUI.keyedTable.resetSort(qtyTable);
-            AshanUI.keyedTable.syncStickyOffsets(qtyTable);
-            AshanUI.keyedTable.bindWheelScroll(scrollContainer, qtyTable.tHead);
-            AshanUI.keyedTable.scheduleViewportHeight(scrollContainer, 24, 340);
+        this.after_table_render(tot_open_q, tot_in_q, tot_out_q, tot_close_q, 'amount', data, {
+            open_v: tot_open_v, in_v: tot_in_v, out_v: tot_out_v, close_v: tot_close_v,
+        });
+    }
+
+    after_table_render(open_total, in_total, out_total, close_total, mode, data, money) {
+        this.render_identity_line(open_total, in_total, out_total, close_total, mode, data, money);
+        this.bind_table_interactions(this.$body.find('.sl-table-mount-point'));
+        this.bind_scroll_hints();
+        this.adjust_table_height();
+        this.sync_freeze_offsets();
+    }
+
+    render_identity_line(open_total, in_total, out_total, close_total, mode, data, money) {
+        const $line = this.$body.find('.sl-ledger-identity');
+        const items = data.items || [];
+        const diff = (open_total + in_total - out_total) - close_total;
+        const ok = Math.abs(diff) < 0.01;
+        const uoms = new Set(items.map((it) => it.stock_uom).filter(Boolean));
+
+        if (mode === 'amount') {
+            $line.html(`
+                <span class="sl-identity-eq">
+                    期初 <b>${this.format_money(money.open_v)}</b>
+                    ＋ 入库 <b>${this.format_money(money.in_v)}</b>
+                    － 出库 <b>${this.format_money(money.out_v)}</b>
+                    ＝ 期末 <b>${this.format_money(money.close_v)}</b>
+                </span>
+                <span class="sl-identity-tag ${ok ? 'is-ok' : 'is-warn'}">${ok ? '表内平账' : `表内差异 ${this.format_money(diff)}`}</span>
+            `);
+            return;
         }
-        this.bind_table_interactions($mount);
+
+        const uomNote = uoms.size > 1 ? `　·　跨 ${uoms.size} 类计量单位，合计仅供核对` : '';
+        $line.html(`
+            <span class="sl-identity-eq">
+                期初 <b>${this.format_num(open_total)}</b>
+                ＋ 入库 <b>${this.format_num(in_total)}</b>
+                － 出库 <b>${this.format_num(out_total)}</b>
+                ＝ 期末 <b>${this.format_num(close_total)}</b>
+            </span>
+            <span class="sl-identity-tag ${ok ? 'is-ok' : 'is-warn'}">${ok ? '表内平账' : `表内差异 ${this.format_num(diff)}`}</span>
+            <span class="sl-identity-note">${uomNote}</span>
+        `);
     }
 
     bind_table_interactions($mount) {
         const me = this;
-
-        // 点击物料组行任意位置快速展开/折叠
-        $mount.find('.sl-group-header-row').off('click').on('click', function (e) {
+        $mount.find('.sl-group-row').off('click').on('click', function (e) {
             if ($(e.target).closest('.sl-row-action-btn').length) return;
-            const groupName = $(this).attr('data-group-name');
-            me.toggle_group_collapse(groupName);
+            me.toggle_group_collapse($(this).attr('data-group-name'));
         });
     }
 
     toggle_group_collapse(groupName) {
-        const $groupRow = this.$body.find(`.sl-group-header-row[data-group-name="${groupName}"]`);
+        const $groupRow = this.$body.find(`.sl-group-row[data-group-name="${groupName}"]`);
         const $childRows = this.$body.find(`.sl-item-row[data-parent-group="${groupName}"]`);
-        const $pill = $groupRow.find('.sl-group-count-pill');
-        const itemCount = $childRows.length;
 
         if (this.collapsed_groups.has(groupName)) {
             this.collapsed_groups.delete(groupName);
             $groupRow.removeClass('collapsed');
             $childRows.removeClass('is-collapsed');
-            $pill.text(`${itemCount} 种物料`);
         } else {
             this.collapsed_groups.add(groupName);
             $groupRow.addClass('collapsed');
             $childRows.addClass('is-collapsed');
-            $pill.text(`${itemCount} 种物料 (已折叠)`);
         }
+        this.sync_freeze_offsets();
     }
 
     expand_all_groups() {
-        const me = this;
         this.collapsed_groups.clear();
-        this.$body.find('.sl-group-header-row').removeClass('collapsed');
+        this.$body.find('.sl-group-row').removeClass('collapsed');
         this.$body.find('.sl-item-row').removeClass('is-collapsed');
-        this.$body.find('.sl-group-header-row').each(function () {
-            const gname = $(this).attr('data-group-name');
-            const cnt = me.$body.find(`.sl-item-row[data-parent-group="${gname}"]`).length;
-            $(this).find('.sl-group-count-pill').text(`${cnt} 种物料`);
-        });
+        this.sync_freeze_offsets();
     }
 
     collapse_all_groups() {
-        const me = this;
-        this.$body.find('.sl-group-header-row').each(function () {
-            const gname = $(this).attr('data-group-name');
-            me.collapsed_groups.add(gname);
-            const cnt = me.$body.find(`.sl-item-row[data-parent-group="${gname}"]`).length;
-            $(this).find('.sl-group-count-pill').text(`${cnt} 种物料 (已折叠)`);
+        this.$body.find('.sl-group-row').each((_, el) => {
+            this.collapsed_groups.add($(el).attr('data-group-name'));
         });
-        this.$body.find('.sl-group-header-row').addClass('collapsed');
+        this.$body.find('.sl-group-row').addClass('collapsed');
         this.$body.find('.sl-item-row').addClass('is-collapsed');
+        this.sync_freeze_offsets();
     }
 
     // ============================================================
-    // 物料出入库全景穿透模态弹窗 (Fluid Modal Dialog & Real-Time Filter)
+    // CSV 导出（导出按钮依赖此方法，历史版本缺失导致 TypeError）
     // ============================================================
+    download_csv(rows, filename) {
+        if (!rows || !rows.length) return;
+        const csv = rows.map((row) => (row || []).map((v) => {
+            const s = v === null || v === undefined ? '' : String(v);
+            return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        }).join(',')).join('\r\n');
+
+        const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = /\.csv$/i.test(filename) ? filename : `${filename}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        window.setTimeout(() => {
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }, 0);
+    }
     open_detail_modal(item_code, item_name) {
         const me = this;
         const $wrapper = this.$body.find('.sl-modal-wrapper');
@@ -1211,9 +1343,9 @@ class StockLedgerWorkbench {
             <table class="sl-table sl-modal-table">
                 <colgroup>
                     <col class="sl-cg-md-idx">
+                    <col class="sl-cg-md-no">
                     <col class="sl-cg-md-time">
                     <col class="sl-cg-md-type">
-                    <col class="sl-cg-md-no">
                     <col class="sl-cg-md-wh">
                     <col class="sl-cg-md-in">
                     <col class="sl-cg-md-out">
@@ -1290,8 +1422,8 @@ class StockLedgerWorkbench {
 
                 // 2. 微更新 4 维纯实物结转看板 (去除任何金额修饰)
                 me.$body.find('.sl-md-opening').text(`${me.format_num(d.opening.qty)} ${uom}`);
-                me.$body.find('.sl-md-in').text(`+${me.format_num(d.current_in.qty)} ${uom}`);
-                me.$body.find('.sl-md-out').text(`-${me.format_num(d.current_out.qty)} ${uom}`);
+                me.$body.find('.sl-md-in').text(`${d.current_in.qty > 0 ? '+' : ''}${me.format_num(d.current_in.qty)} ${uom}`);
+                me.$body.find('.sl-md-out').text(`${d.current_out.qty > 0 ? '-' : ''}${me.format_num(d.current_out.qty)} ${uom}`);
                 me.$body.find('.sl-md-closing').text(`${me.format_num(d.closing.qty)} ${uom}`);
 
                 const movements = d.movements || [];
@@ -1321,8 +1453,12 @@ class StockLedgerWorkbench {
                 // 4. 渲染期间流水明细 (入库 / 出库 独立分列 + 结存带单位)
                 movements.forEach((m, idx) => {
                     const isPlus = m.is_in;
-                    const inQtyHtml = isPlus ? `<span class="sl-val-in"><strong>+${me.format_num(Math.abs(m.actual_qty))}</strong></span>` : `<span class="text-muted">-</span>`;
-                    const outQtyHtml = !isPlus ? `<span class="sl-val-out"><strong>-${me.format_num(Math.abs(m.actual_qty))}</strong></span>` : `<span class="text-muted">-</span>`;
+                    // 只调金额的盘点调账 actual_qty = 0：出入库两列都必须是占位符，不能出现「-0.00」
+                    const isFlat = Math.abs(Number(m.actual_qty) || 0) < 0.005;
+                    const inQtyHtml = isFlat ? '<span class="text-muted">-</span>'
+                        : (isPlus ? `<span class="sl-val-in"><strong>+${me.format_num(Math.abs(m.actual_qty))}</strong></span>` : '<span class="text-muted">-</span>');
+                    const outQtyHtml = isFlat ? '<span class="text-muted">-</span>'
+                        : (!isPlus ? `<span class="sl-val-out"><strong>-${me.format_num(Math.abs(m.actual_qty))}</strong></span>` : '<span class="text-muted">-</span>');
 
                     rowsHtml += `
                         <tr class="sl-row">
@@ -1339,7 +1475,7 @@ class StockLedgerWorkbench {
                             <td class="sl-td">${frappe.utils.escape_html(m.warehouse)}</td>
                             <td class="sl-td sl-td-num sl-col-group-in">${inQtyHtml}</td>
                             <td class="sl-td sl-td-num sl-col-group-out">${outQtyHtml}</td>
-                            <td class="sl-td sl-td-num sl-col-group-closing"><strong>${me.format_num(m.qty_after_transaction)} ${uom}</strong></td>
+                            <td class="sl-td sl-td-num sl-col-group-closing"><strong>${me.format_num(m.balance_qty)} ${uom}</strong></td>
                         </tr>
                     `;
                 });
@@ -1349,14 +1485,14 @@ class StockLedgerWorkbench {
                 }
 
                 // 5. 渲染底行【本期发生合计与期末结余】
-                const tfootHtml = `
+                let tfootHtml = `
                     <tr class="sl-modal-tfoot-row">
                         <td class="sl-tf-td text-center">结余</td>
                         <td class="sl-tf-td" colspan="4">
                             <strong>本期发生合计与期末结余</strong>
                             <div class="sl-tfoot-badges">
-                                <span class="sl-tag-badge sl-tag-receipt">累计入库 +${me.format_num(cin.qty)}</span>
-                                <span class="sl-tag-badge sl-tag-issue">累计出库 -${me.format_num(cout.qty)}</span>
+                                <span class="sl-tag-badge sl-tag-receipt">累计入库 ${cin.qty > 0 ? '+' : ''}${me.format_num(cin.qty)}</span>
+                                <span class="sl-tag-badge sl-tag-issue">累计出库 ${cout.qty > 0 ? '-' : ''}${me.format_num(cout.qty)}</span>
                                 <span class="sl-tag-badge sl-tag-closing-badge">期末结存</span>
                             </div>
                         </td>
@@ -1371,6 +1507,20 @@ class StockLedgerWorkbench {
                         </td>
                     </tr>
                 `;
+
+                // 系统现存量(Bin)与本台账流水期末不一致时如实提示，绝不静默掩盖账证不符
+                const binDiff = Number(d.bin_diff || 0);
+                if (Math.abs(binDiff) > 0.005) {
+                    tfootHtml += `
+                        <tr class="sl-modal-tfoot-note">
+                            <td class="sl-tf-td" colspan="8">
+                                系统现存量 ${me.format_num(d.bin_qty)} ${uom}，本台账流水期末 ${me.format_num(cl.qty)} ${uom}，
+                                差额 ${me.format_num(binDiff)} ${uom}。差额通常来自未记录数量变动的单据（只调金额的盘点调账、取消后未重算），
+                                请复查该物料的盘点调账与入库单据并补录/重算库存估值。
+                            </td>
+                        </tr>
+                    `;
+                }
 
                 // 仅局部替换 tbody 与 tfoot，零重排抖动
                 $tbody.html(rowsHtml);
