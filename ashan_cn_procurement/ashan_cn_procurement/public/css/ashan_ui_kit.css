@@ -369,7 +369,7 @@ body[data-theme="dark"] {
 .col-w-amount     { width: 128px; min-width: 118px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; }
 .col-w-total      { width: 136px; min-width: 120px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 700; }
 .col-w-invoice-no,
-.col-w-bill-no    { width: 188px !important; min-width: 180px !important; max-width: 196px !important; text-align: left !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-family: var(--ashan-font-mono, monospace) !important; }
+.col-w-bill-no    { width: 200px !important; min-width: 196px !important; max-width: 212px !important; text-align: left !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-family: var(--ashan-font-mono, monospace) !important; }
 .col-w-dept       { width: 105px !important; min-width: 100px !important; max-width: 115px !important; text-align: left !important; white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis; }
 .col-w-bank       { width: 165px !important; min-width: 150px !important; max-width: 185px !important; text-align: left !important; white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis; }
 .col-w-supplier   { width: 205px; min-width: 180px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -389,6 +389,22 @@ body[data-theme="dark"] {
 .col-w-details    { width: 260px !important; min-width: 230px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-remarks    { width: 220px !important; min-width: 200px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-action     { width: 118px; min-width: 112px; max-width: 145px; text-align: center; white-space: nowrap; }
+
+/* 发票号列字体夺回：.ashan-domain-workbench table tbody td 的 !important 字号/字族
+   特异性高于单类 .col-w-*, 会让 20 位等宽发票号退化成 14px 比例字体(需 233px 列宽)。
+   此处用「容器 + 表格 + 单元格」三要素双类选择器压过去, 保证 12px 等宽。 */
+.ashan-domain-workbench table th.col-w-invoice-no,
+.ashan-domain-workbench table td.col-w-invoice-no,
+.ashan-domain-workbench table th.col-w-bill-no,
+.ashan-domain-workbench table td.col-w-bill-no,
+.ashan-domain-workbench table th.col-tax-invno,
+.ashan-domain-workbench table td.col-tax-invno {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0 !important;
+    font-variant-numeric: tabular-nums !important;
+}
 
 /* ===========================================================================
    全系统自建单据与工作台表格全局标准化规则 (Universal Table Standardization)
