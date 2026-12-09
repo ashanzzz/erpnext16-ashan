@@ -483,6 +483,11 @@ def _resolve_jizhong_base(profile, setting, base_type):
 		if hasattr(profile, "get")
 		else lambda key, default=None: getattr(profile, key, default)
 	)
+	setting_getter = (
+		setting.get
+		if hasattr(setting, "get")
+		else lambda key, default=None: getattr(setting, key, default)
+	)
 	raw_mode = str(getter(mode_field) or "").strip()
 	if not raw_mode:
 		legacy_value = round(flt(getter(legacy_field)), 2)
@@ -561,12 +566,21 @@ def _apply_jizhong_effective_bases(profile, setting, period_month=None):
 	"""Attach period-effective bases and retirement calculations without replacing persisted profile values."""
 	ss = _resolve_jizhong_base(profile, setting, "social_security")
 	hf = _resolve_jizhong_base(profile, setting, "housing_fund")
-	profile["effective_social_security_base"] = ss["base"]
-	profile["social_security_base_source"] = ss["source"]
-	profile["social_security_base_needs_selection"] = ss["needs_selection"]
-	profile["effective_housing_fund_base"] = hf["base"]
-	profile["housing_fund_base_source"] = hf["source"]
-	profile["housing_fund_base_needs_selection"] = hf["needs_selection"]
+	getter = (
+		profile.get
+		if hasattr(profile, "get")
+		else lambda key, default=None: getattr(profile, key, default)
+	)
+	employee_type = getter("employee_type")
+	company = getter("company") or "天津吉众科技有限公司"
+	social_reason = _jizhong_statutory_exclusion_reason(employee_type, "social_security", company)
+	housing_reason = _jizhong_statutory_exclusion_reason(employee_type, "housing_fund", company)
+	profile["effective_social_security_base"] = 0.0 if social_reason else ss["base"]
+	profile["social_security_base_source"] = social_reason or ss["source"]
+	profile["social_security_base_needs_selection"] = False if social_reason else ss["needs_selection"]
+	profile["effective_housing_fund_base"] = 0.0 if housing_reason else hf["base"]
+	profile["housing_fund_base_source"] = housing_reason or hf["source"]
+	profile["housing_fund_base_needs_selection"] = False if housing_reason else hf["needs_selection"]
 
 	try:
 		from ashan_cn_procurement.services.retirement_policy_service import calculate_retirement_details
@@ -1234,8 +1248,7 @@ def calculate_jizhong_monthly_payroll(company="天津吉众科技有限公司", 
 	total_tax = 0.0
 	total_cash = 0.0
 
-	# 委托不分钞人员工号集合
-	NO_CASH_EMPS = {"L0001"}
+	# 配钞人员范围完全由用工性质策略表的 participate_cash_bills 决定
 	policy_list = get_jizhong_employee_type_policies(company)
 	policy_map = {p.get("employee_type"): p for p in policy_list}
 
@@ -1505,8 +1518,8 @@ def calculate_jizhong_monthly_payroll(company="天津吉众科技有限公司", 
 		)
 		person_cost = round(person_special_ded + tax_amt, 2)
 
-		# 现金发放与配钞
-		if emp_no in NO_CASH_EMPS or emp_type in ("兼职", "委托") or pol.get("participate_cash_bills") == 0:
+		# 现金发放与配钞：是否配钞完全由用工性质策略与计薪方式决定
+		if emp_type in ("兼职", "委托") or pol.get("participate_cash_bills") == 0:
 			cash_wage = 0.0
 			b100 = b50 = b10 = b5 = b1 = 0
 		else:
@@ -3200,7 +3213,7 @@ def get_jizhong_employee_profiles(company="天津吉众科技有限公司", peri
 	"""获取吉众员工薪酬档案，并返回当前核算月的有效社保公积金基数。"""
 	company = _assert_jizhong_access("read", company)
 	assert_doctype_permission("Jizhong Employee Salary Profile", "read")
-	period_month = _normalize_jizhong_period(period_month, required=False)
+	period_month = _normalize_jizhong_period(period_month, required=period_month is not None)
 	insurance_setting = get_jizhong_insurance_setting(company=company, period_month=period_month)
 	fields = [
 		"name", "employee_no", "employee_name", "company", "employee_type", "employment_status",
@@ -3220,7 +3233,18 @@ def get_jizhong_employee_profiles(company="天津吉众科技有限公司", peri
 		order_by="employee_no asc",
 		limit_page_length=0,
 	)
-	return [_apply_jizhong_effective_bases(row, insurance_setting, period_month=period_month) for row in rows]
+	from ashan_cn_procurement.services.payroll_settlement_service import (
+		_roster_employee_category,
+		locked_roster_tab_rows,
+	)
+
+	locked_rows = locked_roster_tab_rows(company, period_month, True, rows)
+	if locked_rows is not None:
+		return locked_rows
+	live_rows = [_apply_jizhong_effective_bases(row, insurance_setting, period_month=period_month) for row in rows]
+	for row in live_rows:
+		row["employee_category"] = _roster_employee_category(row.get("employee_type"), row.get("employment_status"))
+	return live_rows
 
 
 @frappe.whitelist(methods=["POST"])
@@ -3695,13 +3719,17 @@ def ensure_default_jizhong_employee_type_policies(company="天津吉众科技有
 				(company,)
 			)
 		if frappe.db.table_exists("Ashan Monthly Payroll Item"):
+			# 历史行的用工性质以档案为准（按身份证号关联），不维护任何工号例外清单。
 			frappe.db.sql(
-				"""UPDATE `tabAshan Monthly Payroll Item`
-				   SET employee_type = '其他-返聘工'
-				   WHERE employee_type IN ('退休返聘人员', '退休返聘', '其他类型员工', '其他')
-				     AND employee_no IN ('QF0001', 'QF0002', 'QG0001', 'QG0004')
-				     AND parent IN (SELECT name FROM `tabAshan Monthly Payroll Settlement` WHERE company = %s)""",
-				(company,)
+				"""UPDATE `tabAshan Monthly Payroll Item` item
+				   JOIN `tabJizhong Employee Salary Profile` profile
+				     ON profile.id_card = item.id_card
+				    AND profile.company = %s
+				    AND IFNULL(profile.id_card, '') <> ''
+				   SET item.employee_type = profile.employee_type
+				   WHERE item.employee_type IN ('退休返聘人员', '退休返聘', '其他类型员工', '其他')
+				     AND item.parent IN (SELECT name FROM `tabAshan Monthly Payroll Settlement` WHERE company = %s)""",
+				(company, company)
 			)
 	except Exception:
 		pass
