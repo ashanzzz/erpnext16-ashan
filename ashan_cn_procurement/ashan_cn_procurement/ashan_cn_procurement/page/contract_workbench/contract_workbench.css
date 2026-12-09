@@ -375,6 +375,15 @@
 .contract-main-table .contract-col-w220 { width: 240px; min-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contract-col-w360 { width: 360px; min-width: 360px; }
 
+/* 「单据编号」列同时带 picker-col-sticky-2 与 col-w-docname，canonical colgroup 按前者把该列锁成 40px，
+   表头因此被裁 34px。页面级 !important 覆盖该 col 的内联宽度（作者 !important > 内联非 important），
+   恢复 135px 设计值，冻结列语义不变。 */
+.contract-main-table > colgroup.ashan-canonical-colgroup > col:nth-child(3) {
+    width: 135px !important;
+    min-width: 135px !important;
+    max-width: 135px !important;
+}
+
 .contract-empty-cell {
     text-align: center;
     padding: 40px;
