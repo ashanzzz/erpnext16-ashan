@@ -22,6 +22,7 @@ from ashan_cn_procurement.services.permission_query_service import (
     filter_rows_by_doctype_permission,
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
+from ashan_cn_procurement.services.reimbursement_fuel_grade import normalize_fuel_line
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
 from ashan_cn_procurement.overrides.purchase_invoice_tax import (
     LEGACY_OTHER_SUPPLIER,
@@ -1217,6 +1218,28 @@ def _create_manual_multi_invoice_reimbursement_inner(
 
             uom_raw = (row.get("uom") or "个").strip()
             spec_raw = (row.get("spec") or "").strip()
+
+            # 成品油行（汽油/柴油）：品名去掉税收分类前缀并按油号归一，
+            # 单位固定为「升」，数量取发票真实升数，单价按金额 ÷ 升数兜底。
+            fuel_line = normalize_fuel_line(
+                item_name=item_name_raw,
+                spec_model=spec_raw,
+                unit=uom_raw,
+                quantity=qty,
+                unit_price=rate,
+                amount=row.get("amount"),
+                tax_amount=row.get("tax_amount"),
+                line_total=row.get("line_total"),
+            )
+            if fuel_line:
+                item_name_raw = fuel_line["item_name"]
+                spec_raw = fuel_line["spec_model"] or spec_raw
+                uom_raw = fuel_line["uom"]
+                if qty <= 0.0 and fuel_line["quantity"] > 0:
+                    qty = fuel_line["quantity"]
+                if rate <= 0.0 and fuel_line["unit_price"] > 0:
+                    rate = fuel_line["unit_price"]
+
             resolved_item = _resolve_existing_item(
                 item_code=item_code_raw,
                 item_name=item_name_raw,
@@ -2696,6 +2719,20 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
     card_items = []
     for row in raw_items:
         item_name = (getattr(row, "item_name", None) or "").strip()
+        # 成品油行先归一油号与升数，再按规范品名匹配物料档案，
+        # 否则 "*汽油*95号汽油" 这类带税收分类前缀的品名永远匹配不到物料。
+        fuel_line = normalize_fuel_line(
+            item_name=item_name,
+            spec_model=getattr(row, "spec_model", None),
+            unit=getattr(row, "unit", None),
+            quantity=getattr(row, "quantity", None),
+            unit_price=getattr(row, "unit_price", None),
+            amount=getattr(row, "amount", None),
+            tax_amount=getattr(row, "tax_amount", None),
+            line_total=getattr(row, "line_total", None),
+        )
+        if fuel_line:
+            item_name = fuel_line["item_name"]
         # Try matching exact catalog Item; keep item_code blank if not yet catalogued so user picks cleanly
         matched_item = None
         if item_name:
@@ -2712,14 +2749,26 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
         qty = flt(getattr(row, "quantity", None) or 1.0, 4) or 1.0
         rate = flt(getattr(row, "unit_price", None) or (amt / qty if qty > 0 else amt), 4)
         line_total = flt(getattr(row, "line_total", None) or (amt + tax_amt), 2)
+        if fuel_line:
+            # 升数与单价一律取发票口径，避免数量列缺失时按 1 个计价
+            if fuel_line["quantity"] > 0:
+                qty = flt(fuel_line["quantity"], 4)
+            if fuel_line["unit_price"] > 0:
+                rate = flt(fuel_line["unit_price"], 6)
         card_items.append({
             "item_code": matched_item["name"] if matched_item else "",
             "item_name": (matched_item.get("item_name") or item_name) if matched_item else item_name,
             "spec": (
-                (getattr(row, "spec_model", None) or "")
-                or (matched_item.get(spec_col) or matched_item.get("description") or "") if matched_item else (getattr(row, "spec_model", None) or "")
+                fuel_line["spec_model"] if fuel_line else (
+                    (getattr(row, "spec_model", None) or "")
+                    or (matched_item.get(spec_col) or matched_item.get("description") or "") if matched_item else (getattr(row, "spec_model", None) or "")
+                )
             ),
-            "uom": (matched_item.get("stock_uom") if matched_item else None) or getattr(row, "unit", None) or "个",
+            "uom": (
+                fuel_line["uom"] if fuel_line else (
+                    (matched_item.get("stock_uom") if matched_item else None) or getattr(row, "unit", None) or "个"
+                )
+            ),
             "qty": flt(qty, 2),
             "rate": flt(rate, 4),
             "tax_rate": tax_rate,

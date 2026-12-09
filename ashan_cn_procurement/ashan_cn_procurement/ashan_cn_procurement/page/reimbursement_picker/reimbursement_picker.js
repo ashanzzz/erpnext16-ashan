@@ -4914,6 +4914,56 @@ class ReimbursementPicker {
         }
     }
 
+    // 成品油发票行识别：把「*汽油*95号汽油 / 95# / 升 / 500」规范成
+    // 「95号汽油 / 95# / 升 / 500 升」，让选中税票后油号、升数、税额、金额直接落到明细行。
+    // 与后端 services/reimbursement_fuel_grade.py 保持同一套油号口径。
+    recognize_fuel_item(it) {
+        const rawName = String((it && it.item_name) || "");
+        const rawSpec = String((it && it.spec_model) || "");
+        const FULLWIDTH_MAP = { "０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8", "９": "9", "＃": "#", "－": "-" };
+        const normalize = (s) =>
+            String(s || "")
+                .replace(/\*[^*]{1,12}\*/g, " ")
+                .replace(/[０-９＃－]/g, (ch) => FULLWIDTH_MAP[ch] || ch)
+                .replace(/\s+/g, " ")
+                .trim();
+        const nameText = normalize(rawName);
+        const specText = normalize(rawSpec);
+        const merged = `${specText} ${nameText}`.trim();
+        if (!/汽油|柴油|成品油|燃料油|车用汽|车用柴/.test(merged)) return null;
+        // 机油/齿轮油等润滑油虽带「柴油」「汽油」字样，但不属于成品油
+        if (/机油|齿轮油|润滑油|液压油|传动油|防冻液|刹车油/.test(merged)) return null;
+
+        const fuelType = merged.indexOf("汽油") >= 0 ? "汽油" : (merged.indexOf("柴油") >= 0 ? "柴油" : "");
+        if (!fuelType) return null;
+
+        const pick = (text) => {
+            const m = String(text || "").match(/(-?\d{1,2})\s*(?:#|号)?/);
+            return m ? m[1] : "";
+        };
+        let gradeNo = pick(specText) || pick(nameText);
+        const table = fuelType === "汽油"
+            ? { "89": "89# 汽油", "92": "92# 汽油", "95": "95# 汽油", "98": "98# 汽油" }
+            : { "0": "0# 柴油", "-10": "-10# 柴油", "-20": "-20# 柴油", "-35": "-35# 柴油" };
+        if (!table[gradeNo]) {
+            // 柴油未写标号按 0# 处理；汽油认不出标号则不硬套，保留发票原文
+            gradeNo = fuelType === "柴油" ? "0" : "";
+        }
+        if (!gradeNo) {
+            return { is_fuel: true, item_name: nameText, spec: specText, uom: "升" };
+        }
+        // 物料档案口径：车用油-0#柴油（现役）/ 车用油-92#汽油 / 车用油-负10#柴油
+        const gradeLabel = table[gradeNo];
+        const negative = gradeNo.startsWith("-") ? `负${gradeNo.slice(1)}` : gradeNo;
+        return {
+            is_fuel: true,
+            item_name: `车用油-${negative}#${fuelType}`,
+            spec: `${gradeNo}#`,
+            uom: "升",
+            grade: gradeLabel,
+        };
+    }
+
     apply_tax_invoice_to_card($card, taxDoc) {
         const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
         const invId = $card.data("inv-id");
@@ -4967,20 +5017,34 @@ class ReimbursementPicker {
             }];
 
         taxItems.forEach((it) => {
-            const qty = flt(it.quantity) > 0 ? flt(it.quantity) : 1;
+            const fuel = this.recognize_fuel_item(it);
             const amount = flt(it.amount, 2);
             const taxAmt = flt(it.tax_amount, 2);
             const lineTotal = flt(it.line_total != null ? it.line_total : (amount + taxAmt), 2);
-            const rate = flt(it.unit_price) > 0 ? flt(it.unit_price, 2) : (qty > 0 ? flt(amount / qty, 2) : amount);
+            const sourceQty = flt(it.quantity);
+            const sourceUnit = String(it.unit || "").trim();
+            // 成品油行只按发票标注的「升」口径处理；其他单位必须保留，不能伪标成升。
+            const fuelUnitMismatch = fuel && sourceUnit && sourceUnit !== "升";
+            const normalizedFuel = fuel && !fuelUnitMismatch ? fuel : null;
+            const qty = normalizedFuel
+                ? (sourceQty > 0
+                    ? sourceQty
+                    : (amount > 0 && flt(it.unit_price) > 0
+                        ? flt(amount / flt(it.unit_price), 6)
+                        : sourceQty))
+                : (sourceQty > 0 ? sourceQty : 1);
+            const rate = flt(it.unit_price) > 0
+                ? flt(it.unit_price, 6)
+                : (qty > 0 ? flt(amount / qty, 6) : amount);
             let taxRate = this.parse_tax_rate_num(it.tax_rate_text);
             if (taxRate <= 0 && taxAmt > 0 && amount > 0) {
                 taxRate = flt((taxAmt / amount) * 100, 2);
             }
             this.add_item_row(invId, {
                 item_code: "",
-                item_name: "",
-                spec: "-",
-                uom: "个",
+                item_name: normalizedFuel ? normalizedFuel.item_name : (String(it.item_name || "").trim()),
+                spec: normalizedFuel ? normalizedFuel.spec : (String(it.spec_model || "").trim() || "-"),
+                uom: normalizedFuel ? normalizedFuel.uom : (sourceUnit || "个"),
                 qty: qty,
                 rate: rate,
                 tax_rate: taxRate,
