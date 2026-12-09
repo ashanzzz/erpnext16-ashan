@@ -2042,7 +2042,7 @@ def update_quick_purchase_order(
                 "material_request": getattr(old_it, "material_request", None),
                 "material_request_item": getattr(old_it, "material_request_item", None),
             }
-            _, mri_name, expected_mr_remark = resolve_mr_origin_remark(old_it or row_dict)
+            _mr_name, mri_name, expected_mr_remark = resolve_mr_origin_remark(old_it or row_dict)
             if mri_name and expected_mr_remark:
                 if incoming_explicit_remark is not None:
                     assert_mr_origin_remark_unchanged(
@@ -2208,7 +2208,7 @@ def update_quick_purchase_receipt(
                 "material_request": mr_name,
                 "material_request_item": mri_name,
             }
-            _, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(row_dict)
+            _resolved_mr, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(row_dict)
             if resolved_mri and expected_mr_remark:
                 if incoming_explicit_remark is not None:
                     assert_mr_origin_remark_unchanged(
@@ -3352,7 +3352,7 @@ def make_purchase_invoices_from_pr_items(
             total_amount = flt(user_row.get("total_amount") or (amount + tax_amount), 2)
             group_key = (row_company, db_row.supplier, None)
 
-        _, resolved_mri, expected_mr_remark = resolve_mr_origin_remark({
+        _resolved_mr, resolved_mri, expected_mr_remark = resolve_mr_origin_remark({
             "material_request": db_row.material_request,
             "material_request_item": db_row.material_request_item,
             "purchase_order_item": db_row.purchase_order_item,
@@ -3615,7 +3615,7 @@ def update_quick_purchase_invoice(
                 "material_request": mr_name,
                 "material_request_item": mri_name,
             }
-            _, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(row_dict)
+            _resolved_mr, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(row_dict)
             if resolved_mri and expected_mr_remark:
                 if incoming_explicit_remark is not None:
                     assert_mr_origin_remark_unchanged(

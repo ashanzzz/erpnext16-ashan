@@ -4863,6 +4863,55 @@
         });
     };
 
+    AshanUI.buildPdfViewUrl = function (rawUrl, viewFragment) {
+        const cleanUrl = String(rawUrl || "").trim();
+        if (!cleanUrl) return "";
+        const base = cleanUrl.split("#")[0];
+        const frag = String(viewFragment || "view=FitH&navpanes=0&toolbar=1").replace(/^#/, "");
+        return `${base}#${frag}`;
+    };
+
+    AshanUI.openPdfPreviewDialog = function (rawUrl, titleText) {
+        const cleanUrl = String(rawUrl || "").trim();
+        if (!cleanUrl) return;
+        let currentFrag = "view=FitH&navpanes=0&toolbar=1";
+        const dlg = new frappe.ui.Dialog({
+            title: titleText || __("原始发票 PDF 放大浏览"),
+            size: "extra-large",
+            static: false,
+        });
+        if (dlg.$wrapper) {
+            dlg.$wrapper.find(".modal-dialog").addClass("ashan-pdf-fullscreen-dialog");
+        }
+        const renderBar = () => `
+            <div class="ashan-pdf-fullscreen-wrap">
+                <div class="ashan-pdf-fullscreen-toolbar">
+                    <span class="ashan-text-muted">显示比例：</span>
+                    <div class="ashan-tax-pdf-zoom-group">
+                        <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn active" data-frag="view=FitH&navpanes=0&toolbar=1">适应宽度</button>
+                        <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn" data-frag="zoom=100&navpanes=0&toolbar=1">100%</button>
+                        <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn" data-frag="zoom=125&navpanes=0&toolbar=1">125%</button>
+                        <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn" data-frag="zoom=150&navpanes=0&toolbar=1">150%</button>
+                    </div>
+                    <a href="${frappe.utils.escape_html(cleanUrl)}" target="_blank" rel="noopener" class="btn btn-xs btn-default ashan-ml-auto">新窗口打开原文件</a>
+                </div>
+                <iframe class="ashan-pdf-fullscreen-frame" src="${frappe.utils.escape_html(AshanUI.buildPdfViewUrl(cleanUrl, currentFrag))}" title="${frappe.utils.escape_html(titleText || "PDF预览")}"></iframe>
+            </div>
+        `;
+        dlg.$body.html(renderBar());
+        dlg.$body.on("click", ".ashan-tax-pdf-zoom-btn", function () {
+            const frag = $(this).attr("data-frag") || "view=FitH&navpanes=0&toolbar=1";
+            currentFrag = frag;
+            dlg.$body.find(".ashan-tax-pdf-zoom-btn").removeClass("active");
+            $(this).addClass("active");
+            const $frame = dlg.$body.find(".ashan-pdf-fullscreen-frame");
+            const nextUrl = AshanUI.buildPdfViewUrl(cleanUrl, frag);
+            $frame.attr("src", "about:blank");
+            setTimeout(() => $frame.attr("src", nextUrl), 30);
+        });
+        dlg.show();
+    };
+
     AshanUI.buildTaxInvoiceDetailBodyHtml = function (d, opts) {
         opts = opts || {};
         const esc = frappe.utils.escape_html;
@@ -4903,17 +4952,28 @@
             : AshanUI.buildFlowTraceabilityHtml(d.flow_trace, d.linked_upstream, d.linked_downstream, { formatMoney: moneyFn });
 
         const expandPdf = Boolean(opts.expandPdf);
+        const defaultFrag = "view=FitH&navpanes=0&toolbar=1";
+        // Do not render PDF inside a hidden (0px) iframe on drawer open; Chromium PDFium computes a tiny
+        // Fit-Page zoom if loaded at 0x0 width. Defer setting src until expanded cleanly at full width.
+        const initialPdfSrc = expandPdf ? AshanUI.buildPdfViewUrl(d.invoice_pdf, defaultFrag) : "";
         const pdfEmbedHtml = d.invoice_pdf
             ? `
-                <div class="ashan-ws-section ashan-tax-pdf-section${expandPdf ? "" : " is-collapsed"}" id="tax-drawer-pdf-box">
+                <div class="ashan-ws-section ashan-tax-pdf-section${expandPdf ? "" : " is-collapsed"}" id="tax-drawer-pdf-box" data-pdf-url="${esc(d.invoice_pdf)}" data-pdf-title="${esc(`原始发票 PDF · ${d.invoice_no || d.name || ""}`)}" data-pdf-frag="${defaultFrag}">
                     <div class="ashan-tax-section-head">
                         <span>原始发票 PDF 凭证</span>
                         <div class="ashan-flex-row">
+                            <div class="ashan-tax-pdf-zoom-group">
+                                <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn active" data-frag="view=FitH&navpanes=0&toolbar=1">适应宽度</button>
+                                <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn" data-frag="zoom=100&navpanes=0&toolbar=1">100%</button>
+                                <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn" data-frag="zoom=125&navpanes=0&toolbar=1">125%</button>
+                                <button type="button" class="btn btn-xs btn-default ashan-tax-pdf-zoom-btn" data-frag="zoom=150&navpanes=0&toolbar=1">150%</button>
+                            </div>
+                            <button type="button" class="btn btn-xs btn-default tax-drawer-fullscreen-pdf">放大浏览</button>
                             <a href="${esc(d.invoice_pdf)}" target="_blank" rel="noopener" class="btn btn-xs btn-default">新窗口打开</a>
                             <button type="button" class="btn btn-xs btn-default tax-drawer-toggle-pdf">${expandPdf ? "收起预览" : "展开预览"}</button>
                         </div>
                     </div>
-                    <iframe class="ashan-pdf-preview-frame tax-drawer-pdf-frame${expandPdf ? "" : " ashan-hidden"}" src="${esc(d.invoice_pdf)}" title="原始发票PDF"></iframe>
+                    <iframe class="ashan-pdf-preview-frame tax-drawer-pdf-frame${expandPdf ? "" : " ashan-hidden"}" ${initialPdfSrc ? `src="${esc(initialPdfSrc)}"` : ""} title="原始发票PDF"></iframe>
                 </div>
             `
             : "";
@@ -4978,6 +5038,19 @@
 
     AshanUI.bindTaxInvoicePdfToggle = function ($drawer) {
         if (!$drawer || !$drawer.length) return;
+        const applyPdfSrc = ($box, frag) => {
+            const pdfUrl = $box.attr("data-pdf-url") || "";
+            if (!pdfUrl) return;
+            const $frame = $box.find(".tax-drawer-pdf-frame");
+            const nextFrag = frag || $box.attr("data-pdf-frag") || "view=FitH&navpanes=0&toolbar=1";
+            $box.attr("data-pdf-frag", nextFrag);
+            const targetSrc = AshanUI.buildPdfViewUrl(pdfUrl, nextFrag);
+            if ($frame.attr("src") !== targetSrc) {
+                $frame.attr("src", "about:blank");
+                setTimeout(() => $frame.attr("src", targetSrc), 25);
+            }
+        };
+
         $drawer.on("click.wsContent", ".tax-drawer-toggle-pdf", function () {
             const $box = $drawer.find("#tax-drawer-pdf-box");
             const $frame = $box.find(".tax-drawer-pdf-frame");
@@ -4985,8 +5058,34 @@
             $frame.toggleClass("ashan-hidden", !hidden);
             $box.toggleClass("is-collapsed", !hidden);
             $(this).text(hidden ? "收起预览" : "展开预览");
-            if (hidden && $box.length && $box[0].scrollIntoView) {
-                $box[0].scrollIntoView({ behavior: "auto", block: "start" });
+            if (hidden) {
+                applyPdfSrc($box, $box.attr("data-pdf-frag"));
+                if ($box.length && $box[0].scrollIntoView) {
+                    $box[0].scrollIntoView({ behavior: "auto", block: "start" });
+                }
+            }
+        });
+
+        $drawer.on("click.wsContent", ".ashan-tax-pdf-zoom-btn", function () {
+            const $box = $drawer.find("#tax-drawer-pdf-box");
+            const $frame = $box.find(".tax-drawer-pdf-frame");
+            const frag = $(this).attr("data-frag") || "view=FitH&navpanes=0&toolbar=1";
+            $box.find(".ashan-tax-pdf-zoom-btn").removeClass("active");
+            $(this).addClass("active");
+            if ($frame.hasClass("ashan-hidden")) {
+                $frame.removeClass("ashan-hidden");
+                $box.removeClass("is-collapsed");
+                $box.find(".tax-drawer-toggle-pdf").text("收起预览");
+            }
+            applyPdfSrc($box, frag);
+        });
+
+        $drawer.on("click.wsContent", ".tax-drawer-fullscreen-pdf", function () {
+            const $box = $drawer.find("#tax-drawer-pdf-box");
+            const pdfUrl = $box.attr("data-pdf-url") || "";
+            const titleText = $box.attr("data-pdf-title") || "";
+            if (pdfUrl) {
+                AshanUI.openPdfPreviewDialog(pdfUrl, titleText);
             }
         });
     };
@@ -8715,16 +8814,21 @@
                     const typeShort = String(inv.invoice_type || "").includes("专") ? "专票" : "普票";
                     const st = String(inv.business_status || "待录入");
                     const isAvail = st === "待录入";
+                    const canImportLinkedPi = Boolean(opts.allowImportLinkedPi && inv.can_settle && inv.settle_mode === "import_existing_pi");
                     const linkedPi = String(inv.matched_purchase_invoice || "").trim();
                     const statusTag = isAvail
                         ? `<span class="ashan-ti-status-tag is-available">待录入</span>`
-                        : `<span class="ashan-ti-status-tag is-blocked">${esc(linkedPi ? `${st} · ${linkedPi}` : st)}</span>`;
+                        : (canImportLinkedPi
+                            ? `<span class="ashan-ti-status-tag is-available">${esc(`待整算PI · ${linkedPi}`)}</span>`
+                            : `<span class="ashan-ti-status-tag is-blocked">${esc(linkedPi ? `${st} · ${linkedPi}` : st)}</span>`);
                     const pdfBtn = inv.invoice_pdf
                         ? `<a class="ashan-btn-quick-create-link" href="${esc(inv.invoice_pdf)}" target="_blank" rel="noopener">原件</a>`
                         : "";
                     const selectBtn = isAvail
-                        ? `<button type="button" class="ashan-btn-quick-create-link ashan-ti-pm-select-btn" data-inv-no="${no}">选用</button>`
-                        : "";
+                        ? `<button type="button" class="ashan-btn-quick-create-link ashan-ti-pm-select-btn" data-inv-no="${no}" data-settle-mode="new_from_tax">选用</button>`
+                        : (canImportLinkedPi
+                            ? `<button type="button" class="ashan-btn-quick-create-link ashan-ti-pm-select-btn" data-inv-no="${no}" data-settle-mode="import_existing_pi">导入关联</button>`
+                            : "");
                     return `<tr>
                         <td><code class="ashan-ti-pm-no">${no}</code></td>
                         <td>${seller}</td>

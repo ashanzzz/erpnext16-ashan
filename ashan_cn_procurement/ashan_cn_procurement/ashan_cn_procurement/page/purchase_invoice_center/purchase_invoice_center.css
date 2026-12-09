@@ -1,0 +1,63 @@
+/* Purchase Invoice Center - Unified AshanUI Workbench Stylesheet
+ * Legacy Intel Gen 3 baseline: zero blur, zero heavy shadows, zero animations.
+ */
+
+.pic-top-context-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.pic-filter-search-group {
+    flex: 1 1 220px;
+    min-width: 180px;
+}
+
+.pic-search-input {
+    width: 100%;
+    min-width: 180px;
+}
+
+.pic-filter-actions {
+    margin-left: auto;
+}
+
+.pic-center-table th.pic-col-invno,
+.pic-center-table td.pic-col-invno {
+    box-shadow: 2px 0 4px -1px rgba(15, 23, 42, 0.06);
+}
+
+.pic-data-row {
+    cursor: pointer;
+}
+
+.pic-muted-text {
+    color: var(--ashan-color-slate-400, #94a3b8);
+    font-size: 12px;
+}
+
+.pic-link-rr,
+.pic-link-tax-pdf {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    color: var(--ashan-color-blue-600, #2563eb);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.pic-link-rr:hover,
+.pic-link-tax-pdf:hover {
+    color: var(--ashan-color-blue-800, #1e40af);
+    text-decoration: underline;
+}
+
+.pic-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}

@@ -357,9 +357,9 @@
     },
     {
       "label": "采购发票",
-      "link_type": "DocType",
+      "link_type": "Page",
       "type": "Link",
-      "link_to": "Purchase Invoice",
+      "link_to": "purchase-invoice-center",
       "child": 1,
       "collapsible": 0,
       "indent": 0,

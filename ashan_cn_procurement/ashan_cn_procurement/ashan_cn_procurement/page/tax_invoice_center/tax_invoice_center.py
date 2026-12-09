@@ -144,6 +144,15 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 		list_values["buyer_error_pattern"] = buyer_error_pattern
 	elif filters.get("review_category"):
 		frappe.throw(_("未知的复核筛选类别"))
+
+	buyer_filter = str(filters.get("buyer_filter") or "").strip()
+	if buyer_filter:
+		if buyer_filter == "__buyer_error__":
+			list_conditions.append("parse_warning LIKE %(buyer_error_pattern)s")
+			list_values["buyer_error_pattern"] = buyer_error_pattern
+		else:
+			list_conditions.append("(TRIM(COALESCE(buyer_name, '')) = %(buyer_filter)s OR COALESCE(company, '') = %(buyer_filter)s)")
+			list_values["buyer_filter"] = buyer_filter
 	if filters.get("from_date"):
 		list_conditions.append("issue_date >= %(from_date)s")
 		list_values["from_date"] = filters["from_date"]
@@ -278,12 +287,84 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 				rr_by_bill.setdefault(row.bill_no, [])
 				if row.rr_name not in rr_by_bill[row.bill_no]:
 					rr_by_bill[row.bill_no].append(row.rr_name)
+	pi_quota_map = {}
+	if pi_names:
+		try:
+			from ashan_cn_procurement.reimbursement.service import get_purchase_invoices_quota_map
+			pi_quota_map = get_purchase_invoices_quota_map(pi_names)
+		except Exception:
+			pi_quota_map = {}
+
 	for inv in invoices:
 		matched_pi = str(inv.get("matched_purchase_invoice") or "").strip()
 		bill_no = str(inv.get("invoice_no") or "").strip()
 		linked_rrs = list(dict.fromkeys((rr_by_pi.get(matched_pi) or []) + (rr_by_bill.get(bill_no) or [])))
 		inv["linked_rr_names"] = linked_rrs
 		inv["linked_rr_name"] = linked_rrs[0] if linked_rrs else ""
+		pi_snap = pi_quota_map.get(matched_pi) or {}
+		pi_avail = flt(pi_snap.get("available_amount"), 2) if matched_pi else 0.0
+		inv["pi_available_amount"] = pi_avail
+		has_buyer_err = BUYER_VALIDATION_ERROR_MARKER in str(inv.get("parse_warning") or "")
+		is_red = cint(inv.get("is_red_invoice") or 0) == 1
+		if not has_buyer_err and not is_red and inv.get("company") and inv.get("business_status") == "待录入":
+			inv["can_settle"] = True
+			inv["settle_mode"] = "new_from_tax"
+		elif (
+			not has_buyer_err
+			and not is_red
+			and inv.get("company")
+			and inv.get("business_status") == "已录入"
+			and matched_pi
+			and inv.get("purchase_invoice_docstatus") == "已提交"
+			and pi_avail > 0.01
+			and not pi_snap.get("is_overclaimed")
+		):
+			inv["can_settle"] = True
+			inv["settle_mode"] = "import_existing_pi"
+		else:
+			inv["can_settle"] = False
+			inv["settle_mode"] = ""
+
+	# Dynamically derive buyer filter options from authorized Tax Invoice records
+	buyer_opt_conds = []
+	buyer_opt_params = {}
+	if allowed_companies is not None:
+		buyer_opt_conds.append("(company IN %(allowed_companies)s OR COALESCE(company, '') = '')")
+		buyer_opt_params["allowed_companies"] = tuple(sorted(allowed_companies)) if allowed_companies else ("",)
+	buyer_opt_where = ("WHERE " + " AND ".join(buyer_opt_conds)) if buyer_opt_conds else ""
+	raw_buyer_rows = frappe.db.sql(
+		f"""
+		SELECT
+			TRIM(COALESCE(buyer_name, '')) AS buyer_name,
+			COALESCE(company, '') AS company,
+			CASE WHEN COALESCE(parse_warning, '') LIKE %(buyer_err_pat)s THEN 1 ELSE 0 END AS is_buyer_err,
+			COUNT(*) AS cnt
+		FROM `tabTax Invoice`
+		{buyer_opt_where}
+		GROUP BY TRIM(COALESCE(buyer_name, '')), COALESCE(company, ''), is_buyer_err
+		ORDER BY is_buyer_err ASC, company ASC, buyer_name ASC
+		""",
+		{**buyer_opt_params, "buyer_err_pat": buyer_error_pattern},
+		as_dict=True,
+	)
+	buyer_options = []
+	seen_buyer_keys = set()
+	buyer_err_total = 0
+	for brow in raw_buyer_rows:
+		if cint(brow.get("is_buyer_err") or 0) == 1:
+			buyer_err_total += cint(brow.get("cnt") or 0)
+			continue
+		val = str(brow.get("buyer_name") or brow.get("company") or "").strip()
+		if not val or val in seen_buyer_keys:
+			continue
+		seen_buyer_keys.add(val)
+		buyer_options.append({
+			"value": val,
+			"label": val,
+			"company": brow.get("company") or "",
+			"count": cint(brow.get("cnt") or 0),
+		})
+
 	filtered_count = cint(agg_res.filtered_count or 0)
 
 	return {
@@ -312,6 +393,8 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 			"has_more": (safe_start + len(invoices)) < filtered_count,
 		},
 		"invoices": invoices,
+		"buyer_options": buyer_options,
+		"buyer_error_total": buyer_err_total,
 		"permissions": {
 			"can_delete_invalid_buyer": can_module_access("tax_invoice", "delete"),
 		},

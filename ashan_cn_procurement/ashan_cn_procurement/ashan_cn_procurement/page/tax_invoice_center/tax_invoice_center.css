@@ -12,6 +12,16 @@
     width: 132px;
 }
 
+.tax-buyer-select {
+    min-width: 165px;
+    max-width: 240px;
+}
+
+.tax-conflict-list {
+    margin: 0;
+    padding-left: 18px;
+}
+
 .tax-date-sep {
     font-size: 12px;
     color: var(--ashan-color-slate-500, #64748b);
