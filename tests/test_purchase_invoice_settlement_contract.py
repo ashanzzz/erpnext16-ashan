@@ -72,6 +72,14 @@ class TestPurchaseInvoiceSettlementContract(unittest.TestCase):
         )
         self.assertIn("if (not is_draft) or has_entered_amounts:", src)
         self.assertIn("if explicit_source_pi:", src)
+        self.assertIn('"owner_name": owner_display', src)
+        self.assertIn('"entry_date": entry_date', src)
+
+        reim_js_src = (
+            APP_ROOT / "ashan_cn_procurement" / "page" / "reimbursement_picker" / "reimbursement_picker.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("<th>录入人</th>", reim_js_src)
+        self.assertIn("<th>录入日期</th>", reim_js_src)
 
     def test_purchase_invoice_center_page_export_and_sidebars(self):
         page_dir = APP_ROOT / "ashan_cn_procurement" / "page" / "purchase_invoice_center"
