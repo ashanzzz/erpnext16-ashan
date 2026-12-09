@@ -178,7 +178,9 @@
 
 .ashan-billing-table {
     width: 100%;
-    min-width: 1740px;
+    /* 173型账单明细需要容纳「记账日期 106px」与「上期结转 (期初余额) 144px」两列，
+       1740px 会让这两列各自被裁 13/19px；按列预算抬到 1836px。 */
+    min-width: 1836px;
     table-layout: fixed;
     border-collapse: separate;
     border-spacing: 0;
@@ -264,7 +266,8 @@
 }
 
 .ashan-billing-col-date {
-    width: 94px;
+    /* 2026-12-01 实测需 106px，94px 会裁掉 13px */
+    width: 112px;
     white-space: nowrap;
 }
 
