@@ -1016,7 +1016,7 @@ class StockLedgerWorkbench {
         });
 
         const tableHtml = `
-            <table class="sl-table sl-table-qty-mode">
+            <table class="sl-table sl-table-qty-mode ashan-layout-managed" data-ashan-layout="page">
                 <colgroup>
                     <col class="sl-cg-q-idx">
                     <col class="sl-cg-q-code">
@@ -1157,7 +1157,7 @@ class StockLedgerWorkbench {
         });
 
         const tableHtml = `
-            <table class="sl-table sl-table-amount-mode">
+            <table class="sl-table sl-table-amount-mode ashan-layout-managed" data-ashan-layout="page">
                 <colgroup>
                     <col class="sl-cg-a-idx">
                     <col class="sl-cg-a-code">
