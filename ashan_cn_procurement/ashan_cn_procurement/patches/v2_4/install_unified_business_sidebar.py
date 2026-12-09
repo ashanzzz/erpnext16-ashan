@@ -383,8 +383,8 @@ ITEMS = [
     {
         "label": "采购发票",
         "type": "Link",
-        "link_type": "DocType",
-        "link_to": "Purchase Invoice",
+        "link_type": "Page",
+        "link_to": "purchase-invoice-center",
         "child": 1,
         "indent": 0,
         "collapsible": 0,

@@ -305,11 +305,11 @@ def ensure_line_remarks(doc: Any, method: str | None = None) -> None:
 
     for row in rows:
         if enforce_mr_lock:
-            _, mri_name, expected_remark = assert_mr_origin_remark_unchanged(row, cache=cache)
+            _mr_name, mri_name, expected_remark = assert_mr_origin_remark_unchanged(row, cache=cache)
             if mri_name and expected_remark:
                 continue
             if doc.doctype == "Reimbursement Request":
-                source_pi, _, pi_remark = assert_source_pi_remark_unchanged(row, cache=cache)
+                source_pi, _pi_item_name, pi_remark = assert_source_pi_remark_unchanged(row, cache=cache)
                 if source_pi and pi_remark:
                     continue
 

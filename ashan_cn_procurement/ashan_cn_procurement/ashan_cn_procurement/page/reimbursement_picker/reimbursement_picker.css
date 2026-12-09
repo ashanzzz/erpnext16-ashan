@@ -1999,3 +1999,201 @@
 .ashan-btn-add-row.is-hidden {
     display: none;
 }
+
+.reim-invoice-section-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.reim-btn-secondary-inline,
+.reim-btn-pick-card-tax {
+    height: 28px;
+    padding: 0 11px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 6px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+}
+
+.reim-btn-secondary-inline:hover,
+.reim-btn-pick-card-tax:hover {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+.reim-pi-picker-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.reim-pi-picker-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.reim-pi-picker-toolbar .reim-v2-input-control {
+    flex: 1 1 auto;
+    max-width: 420px;
+}
+
+.reim-modal-picker-view.reim-v2-hidden,
+.reim-picker-inline-pdf.reim-v2-hidden {
+    display: none;
+}
+
+.reim-pi-picker-summary {
+    font-size: 12.5px;
+    color: #475569;
+    white-space: nowrap;
+}
+
+.reim-modal-picker-view {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.reim-picker-subview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+}
+
+.reim-picker-subview-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.reim-picker-subview-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.reim-picker-sel-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: #334155;
+    white-space: nowrap;
+}
+
+.reim-picker-sel-summary strong {
+    color: #1e40af;
+    font-variant-numeric: tabular-nums;
+}
+
+.reim-picker-sel-sep {
+    color: #cbd5e1;
+}
+
+.reim-picker-subview-filters {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.reim-picker-comp-select {
+    flex: 0 0 230px;
+}
+
+.reim-picker-search-input {
+    flex: 1 1 260px;
+    min-width: 200px;
+}
+
+.reim-picker-tax-status-select {
+    flex: 0 0 190px;
+}
+
+.reim-picker-table-box {
+    max-height: calc(78vh - 180px);
+    overflow: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    background: #ffffff;
+}
+
+.reim-picker-row:not(.is-disabled) {
+    cursor: pointer;
+}
+
+.reim-picker-row.is-disabled {
+    opacity: 0.7;
+    background: #f8fafc;
+}
+
+.reim-btn-inline-pdf {
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.reim-btn-inline-pdf:hover {
+    background: #dbeafe;
+}
+
+.reim-picker-inline-pdf {
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    overflow: hidden;
+}
+
+.reim-picker-pdf-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 10px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.reim-picker-pdf-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.reim-picker-pdf-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.reim-picker-pdf-frame {
+    display: block;
+    width: 100%;
+    height: 460px;
+    border: none;
+    background: #f8fafc;
+}

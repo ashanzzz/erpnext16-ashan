@@ -631,7 +631,7 @@ def get_unpaid_purchase_invoice_picker_rows(
 
     filters = _normalize_filters(filters)
     filters["company"] = company
-    invoice_rows, _ = _find_unpaid_purchase_invoices(filters)
+    invoice_rows, _total_count = _find_unpaid_purchase_invoices(filters)
     excluded_sources = set(normalize_names(excluded_purchase_invoice_item_names))
     excluded_sources.update(_get_request_source_items(reimbursement_request_name, company))
 

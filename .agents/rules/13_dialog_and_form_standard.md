@@ -72,7 +72,8 @@ Data、Link、Select、Autocomplete、Date、Currency、Float、Int、Check、Sm
 
 ## Nested Dialog
 禁止一个业务 Dialog 再弹出另一个同级业务 Dialog。
-复杂选择用 Link/Autocomplete、内嵌选择区或专门页面。
+复杂选择用 Link/Autocomplete、**抽屉/弹窗内嵌子视图切换**或专门页面。
+- **内嵌多选工作区范式**：如整算明细抽屉需要挑选来源单据时，顶部只放单一简洁入口按钮（如「选择发票」），点击后在当前抽屉容器内部平滑切换为内嵌多选工作区（如顶部返回条 `↩ 返回整算明细` + 分段页签 `采购发票 | 税局发票` + 复选框多选 + 确认批量导入），不销毁已填表单状态，也不弹二层模态框遮罩。
 
 ## 清理
 自定义 Dialog 若绑定 document/window event、timer、observer，关闭时必须清理。

@@ -409,6 +409,20 @@ def sync_all_workspace_sidebars():
 		except Exception as e:
 			frappe.logger("setup").warning(f"Failed to sync sidebar {sb_name}: {e}")
 
+	try:
+		from ashan_cn_procurement.patches.v2_4.install_unified_business_sidebar import (
+			execute as sync_unified_sidebar,
+		)
+
+		prev_in_patch = bool(frappe.flags.get("in_patch"))
+		frappe.flags.in_patch = True
+		try:
+			sync_unified_sidebar()
+		finally:
+			frappe.flags.in_patch = prev_in_patch
+	except Exception as e:
+		frappe.logger("setup").warning(f"Failed to sync unified Sidebar: {e}")
+
 	frappe.db.commit()
 
 def cleanup_deprecated_sidebar_items():
@@ -880,6 +894,7 @@ def setup_doctype_and_page_permissions():
 		"payroll-settlement-workbench": page_role_pair("payroll"),
 		"qifu-hr-salary-workbench": page_role_pair("payroll"),
 		"jizhong-hr-salary-workbench": page_role_pair("payroll"),
+		"purchase-invoice-center": {"System Manager", "Purchase Manager", "Purchase User", "Accounts Manager", "Accounts User"},
 		"print-template-studio": {"System Manager", "Accounts Manager"},
 	}
 	for page_name, roles in page_roles.items():

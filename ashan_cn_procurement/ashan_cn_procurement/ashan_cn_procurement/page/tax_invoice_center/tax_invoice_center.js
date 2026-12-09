@@ -51,6 +51,7 @@ class TaxInvoiceCenter {
             business_status: '',
             parse_status: '',
             company: '',
+            buyer_filter: '',
             from_date: '',
             to_date: '',
             search_text: '',
@@ -71,9 +72,12 @@ class TaxInvoiceCenter {
             payable_total: 0,
         };
         this.current_kpis = {};
+        this.buyer_options = [];
+        this.buyer_error_total = 0;
         this.permissions = {};
         this.rows = [];
         this._rowMap = new Map();
+        this.selected_invoices = new Set();
         this._tableRuntime = null;
 
         this.init_dom();
@@ -120,10 +124,12 @@ class TaxInvoiceCenter {
 
     build_request_filters() {
         const companyFilter = (this.active_company && this.active_company !== 'All') ? this.active_company : '';
+        const buyerFilter = String(this.filters.buyer_filter || '').trim();
         const f = {
             company: companyFilter,
             from_date: this.filters.from_date || '',
             to_date: this.filters.to_date || '',
+            buyer_filter: buyerFilter,
             search_text: this.filters.search_text || '',
             business_status: '',
             parse_status: '',
@@ -131,8 +137,11 @@ class TaxInvoiceCenter {
             review_category: '',
             workflow_only: '',
         };
+        if (buyerFilter) {
+            f.company = '';
+        }
         if (this.filter_mode === 'workflow_all') {
-            f.workflow_only = '1';
+            f.workflow_only = buyerFilter === '__buyer_error__' ? '' : '1';
         } else if (this.filter_mode === 'pending') {
             f.business_status = '待录入';
             f.workflow_only = '1';
@@ -204,13 +213,19 @@ class TaxInvoiceCenter {
                         </div>
                     </div>
                     <div class="picker-filter-group">
+                        <label>购买方:</label>
+                        <select class="picker-filter-input tax-buyer-select" id="filter-buyer" aria-label="购买方筛选">
+                            <option value="">全部购买方</option>
+                        </select>
+                    </div>
+                    <div class="picker-filter-group">
                         <label>开票日期:</label>
                         <input type="date" class="picker-filter-input tax-date-input" id="filter-from-date" />
                         <span class="tax-date-sep">至</span>
                         <input type="date" class="picker-filter-input tax-date-input" id="filter-to-date" />
                     </div>
                     <div class="picker-filter-group tax-filter-search-group">
-                        <input type="text" class="picker-filter-input tax-search-input" id="filter-search" placeholder="发票号码 / 销售方 / 摘要..." />
+                        <input type="text" class="picker-filter-input tax-search-input" id="filter-search" placeholder="发票号码 / 销售方 / 购买方 / 摘要..." />
                     </div>
                     <div class="picker-filter-group tax-filter-actions">
                         <button type="button" class="picker-btn-secondary" id="btn-reset">重置</button>
@@ -220,6 +235,7 @@ class TaxInvoiceCenter {
 
                 <div class="picker-action-bar">
                     <div class="picker-summary-text">
+                        <button type="button" class="picker-btn-primary tax-hidden" id="btn-generate-reimbursement">生成整算单 (<span id="tax-selected-count">0</span>)</button>
                         <span>本页: <strong class="picker-summary-highlight" id="tax-loaded-count">0</strong> / <strong id="tax-total-count">0</strong> 张</span>
                         <span>不含税: <strong class="picker-summary-highlight" id="tax-sum-amt">¥ 0.00</strong></span>
                         <span>税额: <strong class="picker-summary-highlight" id="tax-sum-tax">¥ 0.00</strong></span>
@@ -256,7 +272,7 @@ class TaxInvoiceCenter {
                             <thead id="tax-table-head"></thead>
                             <tbody id="tbody-tax-invoices">
                                 <tr>
-                                    <td colspan="14" class="picker-empty-box ashan-empty-cell">正在加载税局发票...</td>
+                                    <td colspan="15" class="picker-empty-box ashan-empty-cell">正在加载税局发票...</td>
                                 </tr>
                             </tbody>
                             <tfoot id="tax-table-foot"></tfoot>
@@ -294,13 +310,13 @@ class TaxInvoiceCenter {
             }),
             getRowKey: (inv) => String(inv.invoice_no || inv.name || ''),
             getHeaderSpec: () => ({
-                key: 'tax_invoice_center_v3',
+                key: 'tax_invoice_center_v4',
                 html: me.build_header_html(),
             }),
             buildRowHtml: (inv, idx) => me.build_row_html(inv, idx),
             getEmptySpec: () => ({
                 key: 'tax_empty',
-                html: '<tr><td colspan="14" class="picker-empty-box ashan-empty-cell">暂无符合条件的税局发票</td></tr>',
+                html: '<tr><td colspan="15" class="picker-empty-box ashan-empty-cell">暂无符合条件的税局发票</td></tr>',
             }),
             getFooterSpec: (rows) => me.build_footer_spec(rows),
         });
@@ -333,6 +349,12 @@ class TaxInvoiceCenter {
             self.load_data();
         });
 
+        this.$wrapper.find('#filter-buyer').on('change', function () {
+            self.filters.buyer_filter = $(this).val() || '';
+            self.pagination.start = 0;
+            self.load_data();
+        });
+
         this.$wrapper.find('#filter-from-date, #filter-to-date').on('change', function () {
             self.filters.from_date = self.$wrapper.find('#filter-from-date').val() || '';
             self.filters.to_date = self.$wrapper.find('#filter-to-date').val() || '';
@@ -355,13 +377,26 @@ class TaxInvoiceCenter {
             self.filter_mode = 'workflow_all';
             self.filters.from_date = '';
             self.filters.to_date = '';
+            self.filters.buyer_filter = '';
             self.filters.search_text = '';
+            self.selected_invoices.clear();
             self.$wrapper.find('#filter-from-date').val('');
             self.$wrapper.find('#filter-to-date').val('');
+            self.$wrapper.find('#filter-buyer').val('');
             self.$wrapper.find('#filter-search').val('');
             self.pagination.start = 0;
             self.sync_filter_mode_ui();
+            self.sync_selection_bar();
             self.load_data();
+        });
+
+        this.$wrapper.find('#btn-generate-reimbursement').on('click', () => {
+            const picked = Array.from(self.selected_invoices);
+            if (!picked.length) {
+                frappe.show_alert({ message: __('请先勾选至少一张可整算发票'), indicator: 'orange' });
+                return;
+            }
+            self.launch_settlement_from_tax_invoices(picked);
         });
 
         this.$wrapper.find('#btn-refresh').on('click', () => self.load_data());
@@ -444,6 +479,37 @@ class TaxInvoiceCenter {
             }
         });
 
+        this.$wrapper.find('#tax-table-head').on('change', '#tax-check-all', function () {
+            const checked = Boolean($(this).prop('checked'));
+            self.rows.forEach((inv) => {
+                if (!inv.can_settle) return;
+                const invNo = String(inv.invoice_no || inv.name || '');
+                if (!invNo) return;
+                if (checked) self.selected_invoices.add(invNo);
+                else self.selected_invoices.delete(invNo);
+            });
+            self.$wrapper.find('#tbody-tax-invoices .tax-row-check').each(function () {
+                const invNo = $(this).attr('data-inv') || '';
+                $(this).prop('checked', checked && self.selected_invoices.has(invNo));
+            });
+            self.sync_selection_bar();
+        });
+
+        $tbody.on('change', '.tax-row-check', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            if (!invNo) return;
+            if ($(this).prop('checked')) self.selected_invoices.add(invNo);
+            else self.selected_invoices.delete(invNo);
+            self.sync_selection_bar();
+        });
+
+        $tbody.on('click', '.tax-btn-settle-single', function (e) {
+            e.stopPropagation();
+            const invNo = $(this).attr('data-inv') || '';
+            if (invNo) self.launch_settlement_from_tax_invoices([invNo]);
+        });
+
         $tbody.on('click', '.tax-btn-detail', function (e) {
             e.stopPropagation();
             const invNo = $(this).attr('data-inv') || '';
@@ -516,6 +582,8 @@ class TaxInvoiceCenter {
                 if (!payload) return;
                 self.current_kpis = payload.kpis || {};
                 self.permissions = payload.permissions || {};
+                self.buyer_options = Array.isArray(payload.buyer_options) ? payload.buyer_options : [];
+                self.buyer_error_total = cint(payload.buyer_error_total || 0);
                 self.totals = payload.totals || { count: 0, amount_without_tax: 0, tax_amount: 0, payable_total: 0 };
                 const pageInfo = payload.pagination || {};
                 self.pagination.total_filtered_count = cint(pageInfo.total_filtered_count ?? self.totals.count ?? 0);
@@ -527,11 +595,89 @@ class TaxInvoiceCenter {
                     self._rowMap.set(String(inv.invoice_no || inv.name || ''), inv);
                 });
 
+                self.render_buyer_filter_options();
                 self.render_status_and_reminders();
                 self.render_summary_and_pagination();
                 self.get_table_runtime().render(self.rows);
+                self.sync_selection_bar();
             },
         });
+    }
+
+    render_buyer_filter_options() {
+        const $sel = this.$wrapper.find('#filter-buyer');
+        if (!$sel.length) return;
+        const esc = frappe.utils.escape_html;
+        const currVal = String(this.filters.buyer_filter || '');
+        const opts = ['<option value="">全部购买方</option>'];
+        (this.buyer_options || []).forEach((b) => {
+            const val = String(b.value || '').trim();
+            if (!val) return;
+            opts.push(`<option value="${esc(val)}">${esc(b.label || val)} (${cint(b.count || 0)})</option>`);
+        });
+        if (this.buyer_error_total > 0) {
+            opts.push(`<option value="__buyer_error__">购买方异常 (${this.buyer_error_total})</option>`);
+        }
+        $sel.html(opts.join(''));
+        $sel.val(currVal);
+    }
+
+    sync_selection_bar() {
+        const count = this.selected_invoices.size;
+        this.$wrapper.find('#tax-selected-count').text(count);
+        this.$wrapper.find('#btn-generate-reimbursement').toggleClass('tax-hidden', count === 0);
+        const settleableOnPage = (this.rows || []).filter((inv) => Boolean(inv.can_settle));
+        const allPageSelected = settleableOnPage.length > 0 && settleableOnPage.every((inv) => {
+            const invNo = String(inv.invoice_no || inv.name || '');
+            return this.selected_invoices.has(invNo);
+        });
+        this.$wrapper.find('#tax-table-head #tax-check-all').prop('checked', allPageSelected);
+    }
+
+    async launch_settlement_from_tax_invoices(invoiceNos) {
+        const nos = Array.from(new Set((invoiceNos || []).map((x) => String(x || '').trim()).filter(Boolean)));
+        if (!nos.length) return;
+        try {
+            const r = await frappe.call({
+                method: 'ashan_cn_procurement.services.reimbursement_picker_service.resolve_tax_invoices_for_settlement',
+                args: {
+                    company: (this.active_company && this.active_company !== 'All') ? this.active_company : '',
+                    tax_invoice_nos: JSON.stringify(nos),
+                },
+            });
+            const msg = r && r.message ? r.message : {};
+            const cards = Array.isArray(msg.cards) ? msg.cards : [];
+            const conflicts = Array.isArray(msg.conflicts) ? msg.conflicts : [];
+            if (!cards.length) {
+                const reasonHtml = conflicts.map((c) => `<li>${frappe.utils.escape_html(c.reason || c.invoice_no)}</li>`).join('');
+                frappe.msgprint({
+                    title: __('无法生成整算单'),
+                    indicator: 'orange',
+                    message: reasonHtml ? `<ul class="tax-conflict-list">${reasonHtml}</ul>` : __('所选税局发票当前不可生成整算单。'),
+                });
+                return;
+            }
+            if (conflicts.length) {
+                const skipText = conflicts.map((c) => c.reason || c.invoice_no).join('；');
+                frappe.show_alert({ message: __('已跳过 {0} 张不可用发票：{1}', [conflicts.length, skipText]), indicator: 'orange' }, 5);
+            }
+            const convertedNotices = cards.filter((c) => c.auto_converted_from_tax && c.notice).map((c) => c.notice);
+            if (convertedNotices.length) {
+                frappe.show_alert({ message: convertedNotices[0], indicator: 'blue' }, 5);
+            }
+            try {
+                window.sessionStorage.setItem('ashan_pending_reimbursement_prefill', JSON.stringify({
+                    action: 'create_from_resolved_cards',
+                    company: msg.company || '',
+                    cards,
+                    ts: Date.now(),
+                }));
+            } catch (e) { /* ignore storage errors */ }
+            frappe.route_options = null;
+            frappe.set_route('reimbursement-picker');
+        } catch (err) {
+            frappe.msgprint(err?.message || __('生成整算单预处理失败'));
+        }
     }
 
     render_status_and_reminders() {
@@ -588,6 +734,7 @@ class TaxInvoiceCenter {
     build_header_html() {
         return `
             <tr>
+                <th class="picker-col-sticky-2 col-w-check col-tax-check"><input type="checkbox" id="tax-check-all" title="全选当前页可整算发票" /></th>
                 <th class="picker-col-sticky-1 col-w-seq">#</th>
                 <th class="picker-col-company-sticky col-w-invoice-no col-tax-invno">发票号码</th>
                 <th class="col-w-status col-tax-status">状态</th>
@@ -683,14 +830,27 @@ class TaxInvoiceCenter {
         }
 
         const quickBtns = [`<button type="button" class="btn btn-xs btn-default tax-btn-detail" data-inv="${esc(invNo)}">详情</button>`];
+        if (inv.can_settle) {
+            const settleTitle = inv.settle_mode === 'import_existing_pi'
+                ? '关联已有待整算采购发票生成整算单'
+                : '从税局发票直接生成整算单';
+            quickBtns.unshift(`<button type="button" class="btn btn-xs btn-default tax-btn-settle-single" data-inv="${esc(invNo)}" data-tooltip-force="1" data-tooltip="${esc(settleTitle)}">生整算</button>`);
+        }
         if (this.can_delete_invalid_buyer_invoice(inv)) {
             quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-danger-outline tax-btn-quick-archive" data-inv="${esc(invNo)}">归档</button>`);
         } else if (inv.business_status === '待录入' && !inv.matched_purchase_invoice) {
             quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-quick-rematch" data-inv="${esc(invNo)}">重配</button>`);
         }
 
+        const canSettle = Boolean(inv.can_settle);
+        const isChecked = canSettle && this.selected_invoices.has(invNo);
+        const checkHtml = canSettle
+            ? `<input type="checkbox" class="tax-row-check" data-inv="${esc(invNo)}" ${isChecked ? 'checked' : ''} />`
+            : '';
+
         return `
             <tr class="tax-data-row" data-inv="${esc(invNo)}">
+                <td class="picker-col-sticky-2 col-w-check col-tax-check ashan-cell-center">${checkHtml}</td>
                 <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">${seq}</td>
                 <td class="picker-col-company-sticky col-w-invoice-no col-tax-invno">
                     <button type="button" class="tax-invoice-number-copy" data-inv="${esc(invNo)}" data-tooltip-force="1" data-tooltip="点击复制发票号码">${esc(invNo)}</button>
@@ -722,6 +882,7 @@ class TaxInvoiceCenter {
             key,
             html: `
                 <tr>
+                    <td class="picker-col-sticky-2 col-w-check col-tax-check ashan-cell-center"></td>
                     <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">—</td>
                     <td class="picker-col-company-sticky col-w-invoice-no col-tax-invno ashan-fw-700">合计 · 共 ${totalCount} 张</td>
                     <td colspan="6"></td>
@@ -778,6 +939,13 @@ class TaxInvoiceCenter {
 
                 if (d.matched_purchase_invoice) {
                     headerActions.push(`<button type="button" class="btn btn-xs btn-primary tax-drawer-open-pi" data-pi="${esc(d.matched_purchase_invoice)}">查看采购发票</button>`);
+                }
+                const rowHint = self._rowMap.get(d.invoice_no);
+                const drawerCanSettle = rowHint
+                    ? Boolean(rowHint.can_settle)
+                    : (d.business_status === '待录入' && !d.is_red_invoice && Boolean(d.company));
+                if (drawerCanSettle) {
+                    headerActions.push(`<button type="button" class="btn btn-xs btn-primary tax-drawer-generate-rr" data-inv="${esc(d.invoice_no)}">生成整算单</button>`);
                 }
                 headerActions.push('<button type="button" class="btn btn-xs btn-default tax-drawer-rematch">重新匹配</button>');
                 if (d.invoice_pdf) {
@@ -879,6 +1047,12 @@ class TaxInvoiceCenter {
                         ? navStack.slice(0, existingIdx)
                         : navStack.concat([{ doctype: 'Tax Invoice', name: d.invoice_no, label: '税局发票' }]);
                     self.open_doc_in_drawer(dt, nm, nextStack);
+                });
+
+                $drawer.on('click.wsContent', '.tax-drawer-generate-rr', function () {
+                    const targetNo = $(this).attr('data-inv') || d.invoice_no;
+                    ws.close();
+                    self.launch_settlement_from_tax_invoices([targetNo]);
                 });
 
                 $drawer.on('click.wsContent', '.tax-drawer-open-pi', function () {

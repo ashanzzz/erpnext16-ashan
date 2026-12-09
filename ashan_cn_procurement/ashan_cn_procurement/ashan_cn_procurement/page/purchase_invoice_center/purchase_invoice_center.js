@@ -1,0 +1,677 @@
+// Copyright (c) 2026, Ashan CN Procurement and contributors
+// For license information, please see license.txt
+
+frappe.pages["purchase-invoice-center"].on_page_load = function (wrapper) {
+    const page = frappe.ui.make_app_page({
+        parent: wrapper,
+        title: __("采购发票"),
+        single_column: true,
+    });
+    $(page.wrapper).find(".page-head").hide();
+    wrapper.purchase_invoice_center = new PurchaseInvoiceCenter(page);
+};
+
+frappe.pages["purchase-invoice-center"].on_page_show = function (wrapper) {
+    if (wrapper.purchase_invoice_center) {
+        wrapper.purchase_invoice_center.show();
+    }
+};
+
+const PIC_API = {
+    list: "ashan_cn_procurement.ashan_cn_procurement.page.purchase_invoice_center.purchase_invoice_center.get_monthly_purchase_invoices",
+    exportExcel: "/api/method/ashan_cn_procurement.ashan_cn_procurement.page.purchase_invoice_center.purchase_invoice_center.export_monthly_purchase_invoices_excel",
+};
+
+class PurchaseInvoiceCenter {
+    constructor(page) {
+        this.page = page;
+        const todayStr = (window.AshanWorkContext && AshanWorkContext.getWorkDate && AshanWorkContext.getWorkDate()) || frappe.datetime.get_today();
+        this.active_company = (window.AshanWorkContext && AshanWorkContext.getCompany && AshanWorkContext.getCompany()) || "All";
+        this.period_month = String(todayStr).slice(0, 7);
+        this.end_month = this.period_month;
+        this.is_range = false;
+        this.settlement_scope = "settled";
+        this.purchase_mode = "all";
+        this.payment_mode = "all";
+        this.filters = {
+            supplier: "",
+            search_text: "",
+        };
+        this.kpis = {};
+        this.totals = {};
+        this.rows = [];
+        this._rowMap = new Map();
+        this.selected_pis = new Set();
+        this._periodSelector = null;
+        this._tableRuntime = null;
+
+        this.init_dom();
+        this.mount_period_selector();
+        this.bind_events();
+        this.load_data();
+    }
+
+    show() {
+        this.sync_scrollbars();
+        const globalComp = (window.AshanWorkContext && AshanWorkContext.getCompany && AshanWorkContext.getCompany()) || "All";
+        if (this.active_company !== globalComp) {
+            this.active_company = globalComp;
+        }
+        this.load_data();
+    }
+
+    fmtMoney(val) {
+        return AshanUI.formatMoney(val);
+    }
+
+    init_dom() {
+        this.page.main.empty();
+        this.$wrapper = $(`
+            <div class="picker-page-container pic-center-wrapper">
+                <div class="picker-top-bar ashan-clean-title-bar">
+                    <div class="picker-title-group">
+                        <h2>
+                            <span>采购发票</span>
+                            <span class="ashan-help-badge" tabindex="0" data-tooltip-force="1" data-tooltip-label="月度采购发票中心" data-tooltip="按记账月份汇总采购发票，默认展示本月已整算发票，支持待整算发起、Excel台账导出、清单打印及整算单凭证打印。">?</span>
+                        </h2>
+                    </div>
+                    <div class="pic-top-context-group">
+                        <div class="ashan-period-mount" id="pic-period-selector-mount"></div>
+                    </div>
+                    <div class="picker-btn-group">
+                        <button type="button" class="picker-btn-secondary" id="pic-btn-native-list">标准列表</button>
+                        <button type="button" class="picker-btn-secondary" id="pic-btn-print-list">打印清单</button>
+                        <button type="button" class="picker-btn-secondary" id="pic-btn-export-excel">导出 Excel</button>
+                        <button type="button" class="picker-btn-primary ashan-hidden" id="pic-btn-batch-settle">生成整算单 (<span id="pic-selected-cnt">0</span>)</button>
+                    </div>
+                </div>
+
+                <div class="picker-filter-bar" id="pic-filter-bar">
+                    <div class="picker-filter-group">
+                        <label>整算状态:</label>
+                        <div class="picker-status-btn-group" id="pic-scope-btn-group">
+                            <button type="button" class="picker-status-btn active" data-scope="settled">
+                                <span>已整算</span>
+                                <span class="ashan-btn-count-badge" id="pic-count-settled">0</span>
+                            </button>
+                            <button type="button" class="picker-status-btn" data-scope="unsettled">
+                                <span>待整算</span>
+                                <span class="ashan-btn-count-badge is-amber" id="pic-count-unsettled">0</span>
+                            </button>
+                            <button type="button" class="picker-status-btn" data-scope="all">
+                                <span>全部本月</span>
+                                <span class="ashan-btn-count-badge" id="pic-count-all">0</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="picker-filter-group">
+                        <label>购买方式:</label>
+                        <div class="picker-status-btn-group" id="pic-purchase-mode-group">
+                            <button type="button" class="picker-status-btn active" data-pmode="all">全部</button>
+                            <button type="button" class="picker-status-btn" data-pmode="报销">报销</button>
+                            <button type="button" class="picker-status-btn" data-pmode="现金">现金</button>
+                            <button type="button" class="picker-status-btn" data-pmode="电汇">电汇</button>
+                        </div>
+                    </div>
+                    <div class="picker-filter-group">
+                        <label>支付方式:</label>
+                        <div class="picker-status-btn-group" id="pic-payment-mode-group">
+                            <button type="button" class="picker-status-btn active" data-paymode="all">全部</button>
+                            <button type="button" class="picker-status-btn" data-paymode="现金">现金</button>
+                            <button type="button" class="picker-status-btn" data-paymode="电汇">电汇</button>
+                            <button type="button" class="picker-status-btn" data-paymode="未支付">未支付</button>
+                        </div>
+                    </div>
+                    <div class="picker-filter-group pic-filter-search-group">
+                        <input type="text" class="picker-filter-input pic-search-input" id="pic-filter-search" placeholder="发票号 / 供应商 / 发票项目 / 整算单号..." />
+                    </div>
+                    <div class="picker-filter-group pic-filter-actions">
+                        <button type="button" class="picker-btn-secondary" id="pic-btn-reset">重置</button>
+                        <button type="button" class="picker-btn-secondary" id="pic-btn-refresh">刷新</button>
+                    </div>
+                </div>
+
+                <div class="picker-action-bar">
+                    <div class="picker-summary-text">
+                        <span>账期: <strong class="picker-summary-highlight" id="pic-period-display">${frappe.utils.escape_html(this.period_month)}</strong></span>
+                        <span>共 <strong class="picker-summary-highlight" id="pic-total-cnt">0</strong> 张</span>
+                        <span>不含税金额: <strong class="picker-summary-highlight" id="pic-sum-amt">¥ 0.00</strong></span>
+                        <span>税额: <strong class="picker-summary-highlight" id="pic-sum-tax">¥ 0.00</strong></span>
+                        <span>价税合计: <strong class="picker-summary-highlight" id="pic-sum-grand">¥ 0.00</strong></span>
+                    </div>
+                </div>
+
+                <div class="ashan-table-card picker-table-wrapper si-table-card">
+                    <div class="ashan-table-wrapper picker-main-table-scroll si-table-wrapper" id="pic-main-scroll">
+                        <table class="picker-data-table ashan-data-table pic-center-table" id="table-monthly-pi">
+                            <thead id="pic-table-head"></thead>
+                            <tbody id="tbody-monthly-pi">
+                                <tr>
+                                    <td colspan="17" class="picker-empty-box ashan-empty-cell">正在加载采购发票台账...</td>
+                                </tr>
+                            </tbody>
+                            <tfoot id="pic-table-foot"></tfoot>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        `);
+        this.page.main.append(this.$wrapper);
+
+        if (window.AshanUI && typeof AshanUI.bindHoverTooltip === "function") {
+            AshanUI.bindHoverTooltip(this.$wrapper, {
+                selector: ".ashan-help-badge[data-tooltip]",
+                onlyWhenTruncated: false,
+            });
+        }
+    }
+
+    mount_period_selector() {
+        if (!window.AshanUI || typeof AshanUI.renderPeriodSelector !== "function") return;
+        const $mount = this.$wrapper.find("#pic-period-selector-mount");
+        if (!$mount.length) return;
+        this._periodSelector = AshanUI.renderPeriodSelector($mount, {
+            period: this.period_month,
+            allowRange: true,
+            align: "right",
+            onChange: (y, m, periodStr, rangeInfo) => {
+                this.period_month = (rangeInfo && rangeInfo.startMonth) || periodStr;
+                this.end_month = (rangeInfo && rangeInfo.endMonth) || this.period_month;
+                this.is_range = Boolean(rangeInfo && rangeInfo.isRange);
+                const label = this.is_range ? `${this.period_month}~${this.end_month}` : this.period_month;
+                this.$wrapper.find("#pic-period-display").text(label);
+                this.selected_pis.clear();
+                this.load_data();
+            },
+        });
+    }
+
+    get_table_runtime() {
+        if (this._tableRuntime) return this._tableRuntime;
+        const self = this;
+        this._tableRuntime = AshanUI.createTableProfileRuntime({
+            name: "purchase_invoice_center",
+            bottomMargin: 24,
+            minHeight: 360,
+            getSelectors: () => ({
+                scrollEl: document.getElementById("pic-main-scroll"),
+                thead: "#pic-table-head",
+                tbody: "#tbody-monthly-pi",
+                tfoot: "#pic-table-foot",
+            }),
+            getRowKey: (row) => String(row.pi_name || ""),
+            getHeaderSpec: () => ({
+                key: "purchase_invoice_center_v1",
+                html: self.build_header_html(),
+            }),
+            buildRowHtml: (row) => self.build_row_html(row),
+            getEmptySpec: () => ({
+                key: "pic_empty",
+                html: '<tr><td colspan="17" class="picker-empty-box ashan-empty-cell">本月暂无符合条件的采购发票</td></tr>',
+            }),
+            getFooterSpec: (rows) => self.build_footer_spec(rows),
+        });
+        return this._tableRuntime;
+    }
+
+    sync_scrollbars() {
+        const runtime = this.get_table_runtime();
+        runtime.bindWheel();
+        runtime.bindResize();
+        runtime.adjustHeight();
+    }
+
+    bind_events() {
+        const self = this;
+
+        this.$wrapper.find("#pic-scope-btn-group").on("click", ".picker-status-btn", function () {
+            const scope = $(this).attr("data-scope") || "settled";
+            self.settlement_scope = scope;
+            self.selected_pis.clear();
+            self.sync_filter_buttons();
+            self.load_data();
+        });
+
+        this.$wrapper.find("#pic-purchase-mode-group").on("click", ".picker-status-btn", function () {
+            self.purchase_mode = $(this).attr("data-pmode") || "all";
+            self.sync_filter_buttons();
+            self.load_data();
+        });
+
+        this.$wrapper.find("#pic-payment-mode-group").on("click", ".picker-status-btn", function () {
+            self.payment_mode = $(this).attr("data-paymode") || "all";
+            self.sync_filter_buttons();
+            self.load_data();
+        });
+
+        let searchTimer = null;
+        this.$wrapper.find("#pic-filter-search").on("input", function () {
+            clearTimeout(searchTimer);
+            const val = $(this).val() || "";
+            searchTimer = setTimeout(() => {
+                self.filters.search_text = val.trim();
+                self.load_data();
+            }, 280);
+        });
+
+        this.$wrapper.find("#pic-btn-reset").on("click", () => {
+            self.settlement_scope = "settled";
+            self.purchase_mode = "all";
+            self.payment_mode = "all";
+            self.filters.search_text = "";
+            self.selected_pis.clear();
+            self.$wrapper.find("#pic-filter-search").val("");
+            self.sync_filter_buttons();
+            self.load_data();
+        });
+
+        this.$wrapper.find("#pic-btn-refresh").on("click", () => self.load_data());
+
+        this.$wrapper.find("#pic-btn-native-list").on("click", () => {
+            frappe.set_route("List", "Purchase Invoice");
+        });
+
+        this.$wrapper.find("#pic-btn-export-excel").on("click", () => {
+            const params = new URLSearchParams({
+                company: (self.active_company && self.active_company !== "All") ? self.active_company : "",
+                period_month: self.period_month,
+                end_month: self.is_range ? self.end_month : self.period_month,
+                settlement_scope: self.settlement_scope,
+                purchase_mode: self.purchase_mode,
+                payment_mode: self.payment_mode,
+                search_text: self.filters.search_text || "",
+            });
+            window.open(`${PIC_API.exportExcel}?${params.toString()}`, "_blank", "noopener");
+        });
+
+        this.$wrapper.find("#pic-btn-print-list").on("click", () => {
+            self.print_filtered_invoice_list();
+        });
+
+        this.$wrapper.find("#pic-btn-batch-settle").on("click", () => {
+            const names = Array.from(self.selected_pis);
+            if (!names.length) {
+                frappe.show_alert({ message: __("请先勾选至少一张待整算采购发票"), indicator: "orange" });
+                return;
+            }
+            self.launch_settlement_for_pis(names);
+        });
+
+        this.$wrapper.find("#pic-table-head").on("change", "#pic-check-all", function () {
+            const checked = Boolean($(this).prop("checked"));
+            (self.rows || []).forEach((r) => {
+                if (!r.can_settle) return;
+                if (checked) self.selected_pis.add(r.pi_name);
+                else self.selected_pis.delete(r.pi_name);
+            });
+            self.$wrapper.find("#tbody-monthly-pi .pic-row-check").each(function () {
+                const piName = $(this).attr("data-pi") || "";
+                $(this).prop("checked", checked && self.selected_pis.has(piName));
+            });
+            self.sync_selection_ui();
+        });
+
+        const $tbody = this.$wrapper.find("#tbody-monthly-pi");
+        $tbody.on("change", ".pic-row-check", function (e) {
+            e.stopPropagation();
+            const piName = $(this).attr("data-pi") || "";
+            if (!piName) return;
+            if ($(this).prop("checked")) self.selected_pis.add(piName);
+            else self.selected_pis.delete(piName);
+            self.sync_selection_ui();
+        });
+
+        $tbody.on("click", ".pic-link-rr", function (e) {
+            e.stopPropagation();
+            const rrName = $(this).attr("data-rr") || "";
+            if (rrName) self.open_doc_in_drawer("Reimbursement Request", rrName);
+        });
+
+        $tbody.on("click", ".pic-link-tax-pdf", function (e) {
+            e.stopPropagation();
+            const url = $(this).attr("data-pdf") || "";
+            const title = $(this).attr("data-title") || __("发票原件 PDF");
+            if (url && window.AshanUI && typeof AshanUI.openPdfPreviewDialog === "function") {
+                AshanUI.openPdfPreviewDialog(url, title);
+            }
+        });
+
+        $tbody.on("click", ".pic-btn-print-rr", function (e) {
+            e.stopPropagation();
+            const rrName = $(this).attr("data-rr") || "";
+            if (rrName && window.AshanUI && typeof AshanUI.openReimbursementPrintPreview === "function") {
+                AshanUI.openReimbursementPrintPreview(rrName);
+            }
+        });
+
+        $tbody.on("click", ".pic-btn-settle-pi", function (e) {
+            e.stopPropagation();
+            const piName = $(this).attr("data-pi") || "";
+            if (piName) self.launch_settlement_for_pis([piName]);
+        });
+
+        $tbody.on("click", ".pic-btn-detail", function (e) {
+            e.stopPropagation();
+            const piName = $(this).attr("data-pi") || "";
+            if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
+        });
+
+        $tbody.on("click", "tr.pic-data-row", function (e) {
+            if ($(e.target).closest("a, button, input").length) return;
+            const piName = $(this).attr("data-pi") || "";
+            if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
+        });
+
+        const runtime = this.get_table_runtime();
+        runtime.bindResize();
+        runtime.bindCompanySync({
+            namespace: "purchase_invoice_center",
+            onContextChange: (selectedCompany) => {
+                const nextComp = selectedCompany || "All";
+                if (self.active_company !== nextComp) {
+                    self.active_company = nextComp;
+                    self.selected_pis.clear();
+                    self.load_data();
+                }
+            },
+        });
+    }
+
+    sync_filter_buttons() {
+        this.$wrapper.find("#pic-scope-btn-group .picker-status-btn").removeClass("active");
+        this.$wrapper.find(`#pic-scope-btn-group .picker-status-btn[data-scope="${this.settlement_scope}"]`).addClass("active");
+
+        this.$wrapper.find("#pic-purchase-mode-group .picker-status-btn").removeClass("active");
+        this.$wrapper.find(`#pic-purchase-mode-group .picker-status-btn[data-pmode="${this.purchase_mode}"]`).addClass("active");
+
+        this.$wrapper.find("#pic-payment-mode-group .picker-status-btn").removeClass("active");
+        this.$wrapper.find(`#pic-payment-mode-group .picker-status-btn[data-paymode="${this.payment_mode}"]`).addClass("active");
+    }
+
+    sync_selection_ui() {
+        const cnt = this.selected_pis.size;
+        this.$wrapper.find("#pic-selected-cnt").text(cnt);
+        this.$wrapper.find("#pic-btn-batch-settle").toggleClass("ashan-hidden", cnt === 0);
+        const settleable = (this.rows || []).filter((r) => Boolean(r.can_settle));
+        const allChecked = settleable.length > 0 && settleable.every((r) => this.selected_pis.has(r.pi_name));
+        this.$wrapper.find("#pic-table-head #pic-check-all").prop("checked", allChecked);
+    }
+
+    load_data() {
+        const self = this;
+        frappe.call({
+            method: PIC_API.list,
+            args: {
+                company: (this.active_company && this.active_company !== "All") ? this.active_company : "",
+                period_month: this.period_month,
+                end_month: this.is_range ? this.end_month : this.period_month,
+                settlement_scope: this.settlement_scope,
+                purchase_mode: this.purchase_mode,
+                payment_mode: this.payment_mode,
+                search_text: this.filters.search_text || "",
+            },
+            callback: (r) => {
+                const payload = r && r.message ? r.message : null;
+                if (!payload) return;
+                self.kpis = payload.kpis || {};
+                self.totals = payload.totals || {};
+                self.rows = Array.isArray(payload.rows) ? payload.rows : [];
+                self._rowMap.clear();
+                self.rows.forEach((row) => self._rowMap.set(row.pi_name, row));
+
+                self.$wrapper.find("#pic-count-settled").text(cint(self.kpis.settled_count || 0));
+                self.$wrapper.find("#pic-count-unsettled").text(cint(self.kpis.unsettled_count || 0));
+                self.$wrapper.find("#pic-count-all").text(cint(self.kpis.all_count || 0));
+                self.$wrapper.find("#pic-total-cnt").text(cint(self.totals.count || 0));
+                self.$wrapper.find("#pic-sum-amt").text(self.fmtMoney(self.totals.amount || 0));
+                self.$wrapper.find("#pic-sum-tax").text(self.fmtMoney(self.totals.tax_amount || 0));
+                self.$wrapper.find("#pic-sum-grand").text(self.fmtMoney(self.totals.grand_total || 0));
+
+                self.sync_filter_buttons();
+                self.get_table_runtime().render(self.rows);
+                self.sync_selection_ui();
+            },
+        });
+    }
+
+    build_header_html() {
+        return `
+            <tr>
+                <th class="picker-col-sticky-2 col-w-check"><input type="checkbox" id="pic-check-all" title="全选当前待整算发票" /></th>
+                <th class="picker-col-sticky-1 col-w-seq">#</th>
+                <th class="picker-col-company-sticky col-w-invoice-no pic-col-invno">发票号码</th>
+                <th class="col-w-status">整算状态</th>
+                <th class="col-w-date">发票日期</th>
+                <th class="col-w-date">单据日期</th>
+                <th class="col-w-company-short">公司</th>
+                <th class="col-w-supplier">供应商</th>
+                <th class="col-w-tax-inv-type">发票类型</th>
+                <th class="col-w-fluid">发票项目</th>
+                <th class="col-w-money ashan-th-right">金额</th>
+                <th class="col-w-tax-amount ashan-th-right">税额</th>
+                <th class="col-w-amount ashan-th-right">合计</th>
+                <th class="col-w-uom">购买方式</th>
+                <th class="col-w-uom">支付方式</th>
+                <th class="col-w-linked-doc">关联整算单</th>
+                <th class="col-w-action">操作</th>
+            </tr>
+        `;
+    }
+
+    build_row_html(row) {
+        const esc = frappe.utils.escape_html;
+        const compHtml = row.company && AshanUI.formatCompanyShort
+            ? AshanUI.formatCompanyShort(row.company).html
+            : esc(row.company || "-");
+        const statusCls = row.has_submitted_rr
+            ? "ashan-status-green"
+            : (row.is_settled ? "ashan-status-amber" : "ashan-status-amber");
+        const billNoHtml = row.invoice_pdf
+            ? `<button type="button" class="pic-link-tax-pdf font-mono" data-pdf="${esc(row.invoice_pdf)}" data-title="发票原件 · ${esc(row.bill_no)}" title="点击预览发票PDF原件">${esc(row.bill_no)}</button>`
+            : `<span class="font-mono">${esc(row.bill_no)}</span>`;
+        const rrLinksHtml = (row.linked_rr_names || []).length
+            ? row.linked_rr_names.map((rr) => `<button type="button" class="pic-link-rr font-mono" data-rr="${esc(rr)}">${esc(rr)}</button>`).join(" ")
+            : '<span class="pic-muted-text">-</span>';
+        const chkHtml = row.can_settle
+            ? `<input type="checkbox" class="pic-row-check" data-pi="${esc(row.pi_name)}" ${this.selected_pis.has(row.pi_name) ? "checked" : ""} />`
+            : "";
+
+        const actionBtns = [];
+        if (row.primary_rr_name) {
+            actionBtns.push(`<button type="button" class="btn btn-xs btn-default pic-btn-print-rr" data-rr="${esc(row.primary_rr_name)}">打印整算</button>`);
+        } else if (row.can_settle) {
+            actionBtns.push(`<button type="button" class="btn btn-xs btn-primary pic-btn-settle-pi" data-pi="${esc(row.pi_name)}">生整算</button>`);
+        }
+        actionBtns.push(`<button type="button" class="btn btn-xs btn-default pic-btn-detail" data-pi="${esc(row.pi_name)}">详情</button>`);
+
+        return `
+            <tr class="pic-data-row" data-pi="${esc(row.pi_name)}">
+                <td class="picker-col-sticky-2 col-w-check ashan-cell-center">${chkHtml}</td>
+                <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">${row.seq}</td>
+                <td class="picker-col-company-sticky col-w-invoice-no pic-col-invno">${billNoHtml}</td>
+                <td class="col-w-status ashan-cell-center"><span class="ashan-status-badge ${statusCls}">${esc(row.settlement_status_label)}</span></td>
+                <td class="col-w-date ashan-cell-center">${esc(row.bill_date || "-")}</td>
+                <td class="col-w-date ashan-cell-center">${esc(row.posting_date || "-")}</td>
+                <td class="col-w-company-short ashan-cell-center">${compHtml}</td>
+                <td class="col-w-supplier"><div class="ashan-compact-cell-primary">${esc(row.supplier_name || "-")}</div></td>
+                <td class="col-w-tax-inv-type ashan-cell-center">${esc(row.invoice_type || "-")}</td>
+                <td class="col-w-fluid"><div class="ashan-compact-cell-primary">${esc(row.item_summary || "-")}</div></td>
+                <td class="col-w-money ashan-money-cell">${this.fmtMoney(row.amount)}</td>
+                <td class="col-w-tax-amount ashan-money-cell">${this.fmtMoney(row.tax_amount)}</td>
+                <td class="col-w-amount ashan-money-cell ashan-fw-700">${this.fmtMoney(row.grand_total)}</td>
+                <td class="col-w-uom ashan-cell-center">${esc(row.purchase_mode || "-")}</td>
+                <td class="col-w-uom ashan-cell-center">${esc(row.payment_mode || "-")}</td>
+                <td class="col-w-linked-doc">${rrLinksHtml}</td>
+                <td class="col-w-action ashan-cell-center"><div class="pic-row-actions">${actionBtns.join("")}</div></td>
+            </tr>
+        `;
+    }
+
+    build_footer_spec(rows) {
+        if (!rows || !rows.length) {
+            return { key: "empty", html: "" };
+        }
+        const t = this.totals || {};
+        const key = `${rows.length}|${t.amount}|${t.tax_amount}|${t.grand_total}`;
+        return {
+            key,
+            html: `
+                <tr>
+                    <td class="picker-col-sticky-2 col-w-check ashan-cell-center"></td>
+                    <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">—</td>
+                    <td class="picker-col-company-sticky col-w-invoice-no pic-col-invno ashan-fw-700">合计 · 共 ${rows.length} 张</td>
+                    <td colspan="7"></td>
+                    <td class="ashan-money-cell">${this.fmtMoney(t.amount)}</td>
+                    <td class="ashan-money-cell">${this.fmtMoney(t.tax_amount)}</td>
+                    <td class="ashan-money-cell ashan-fw-700">${this.fmtMoney(t.grand_total)}</td>
+                    <td colspan="4"></td>
+                </tr>
+            `,
+        };
+    }
+
+    open_doc_in_drawer(doctype, name, navStack = []) {
+        if (!doctype || !name) return;
+        return AshanUI.openDocumentWorkspaceDrawer({
+            doctype,
+            name,
+            navStack,
+            onAfterMutate: () => this.load_data(),
+            onNavigate: (nextDt, nextName, nextStack) => this.open_doc_in_drawer(nextDt, nextName, nextStack),
+        });
+    }
+
+    launch_settlement_for_pis(piNames) {
+        const picked = (piNames || []).map((x) => String(x || "").trim()).filter(Boolean);
+        if (!picked.length) return;
+        const comps = new Set(picked.map((n) => (this._rowMap.get(n) || {}).company).filter(Boolean));
+        if (comps.size > 1) {
+            frappe.msgprint(__("一次仅支持为同一家公司的待整算采购发票生成整算单，请按公司分别勾选。"));
+            return;
+        }
+        const targetCompany = Array.from(comps)[0] || ((this.active_company && this.active_company !== "All") ? this.active_company : "");
+        try {
+            window.sessionStorage.setItem("ashan_pending_reimbursement_prefill", JSON.stringify({
+                action: "create_from_purchase_invoices",
+                company: targetCompany,
+                purchase_invoice_names: picked,
+                ts: Date.now(),
+            }));
+        } catch (e) { /* ignore storage errors */ }
+        frappe.route_options = null;
+        frappe.set_route("reimbursement-picker");
+    }
+
+    print_filtered_invoice_list() {
+        const rows = this.rows || [];
+        if (!rows.length) {
+            frappe.show_alert({ message: __("当前列表为空，无需打印"), indicator: "orange" });
+            return;
+        }
+        const esc = frappe.utils.escape_html;
+        const periodLabel = this.is_range ? `${this.period_month} 至 ${this.end_month}` : this.period_month;
+        const compLabel = (this.active_company && this.active_company !== "All") ? this.active_company : "全公司";
+        const scopeLabel = { settled: "已整算", unsettled: "待整算", all: "全部本月" }[this.settlement_scope] || "已整算";
+        const t = this.totals || {};
+
+        const bodyRowsHtml = rows.map((r) => `
+            <tr>
+                <td class="c">${r.seq}</td>
+                <td class="mono">${esc(r.bill_no)}</td>
+                <td class="c">${esc(r.bill_date || "-")}</td>
+                <td class="c">${esc(r.invoice_type || "-")}</td>
+                <td>${esc(r.supplier_name || "-")}</td>
+                <td>${esc(r.item_summary || "-")}</td>
+                <td class="n">${flt(r.amount || 0).toFixed(2)}</td>
+                <td class="n">${flt(r.tax_amount || 0).toFixed(2)}</td>
+                <td class="n b">${flt(r.grand_total || 0).toFixed(2)}</td>
+                <td class="c">${esc(r.purchase_mode || "-")}</td>
+                <td class="c">${esc(r.payment_mode || "-")}</td>
+                <td class="mono">${esc((r.linked_rr_names || []).join("、") || "-")}</td>
+            </tr>
+        `).join("");
+
+        const printHtml = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>${esc(periodLabel)} 采购发票清单</title>
+<style>
+  @page { size: A4 landscape; margin: 10mm; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #0f172a; margin: 0; font-size: 11px; }
+  h1 { font-size: 16px; margin: 0 0 6px; text-align: center; }
+  .meta { display: flex; justify-content: space-between; font-size: 11px; color: #334155; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { border: 1px solid #94a3b8; padding: 4px 6px; word-break: break-all; }
+  th { background: #f1f5f9; font-weight: 700; text-align: center; }
+  tfoot td { background: #f8fafc; font-weight: 700; }
+  .pw-seq { width: 4%; }
+  .pw-invno { width: 13%; }
+  .pw-date { width: 8%; }
+  .pw-type { width: 7%; }
+  .pw-supp { width: 15%; }
+  .pw-item { width: 15%; }
+  .pw-amt { width: 7%; }
+  .pw-tax { width: 6%; }
+  .pw-total { width: 8%; }
+  .pw-pmode { width: 5%; }
+  .pw-pay { width: 5%; }
+  .pw-rr { width: 7%; }
+  .c { text-align: center; }
+  .n { text-align: right; font-variant-numeric: tabular-nums; }
+  .b { font-weight: 700; }
+  .mono { font-family: monospace; font-size: 10.5px; }
+</style>
+</head>
+<body>
+  <h1>${esc(compLabel)} · ${esc(periodLabel)} 采购发票清单（${esc(scopeLabel)}）</h1>
+  <div class="meta">
+    <span>筛选范围：${esc(scopeLabel)} ｜ 共 ${rows.length} 张</span>
+    <span>打印人：${esc(frappe.session.user_fullname || frappe.session.user)} ｜ 打印时间：${esc(frappe.datetime.now_datetime().slice(0, 16))}</span>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th class="pw-seq">序号</th>
+        <th class="pw-invno">发票号码</th>
+        <th class="pw-date">发票日期</th>
+        <th class="pw-type">发票类型</th>
+        <th class="pw-supp">供应商</th>
+        <th class="pw-item">发票项目</th>
+        <th class="pw-amt">金额</th>
+        <th class="pw-tax">税额</th>
+        <th class="pw-total">合计</th>
+        <th class="pw-pmode">购买方式</th>
+        <th class="pw-pay">支付方式</th>
+        <th class="pw-rr">整算单号</th>
+      </tr>
+    </thead>
+    <tbody>${bodyRowsHtml}</tbody>
+    <tfoot>
+      <tr>
+        <td colspan="6" class="c">合计（共 ${rows.length} 张）</td>
+        <td class="n">${flt(t.amount || 0).toFixed(2)}</td>
+        <td class="n">${flt(t.tax_amount || 0).toFixed(2)}</td>
+        <td class="n">${flt(t.grand_total || 0).toFixed(2)}</td>
+        <td colspan="3"></td>
+      </tr>
+    </tfoot>
+  </table>
+</body>
+</html>`;
+
+        $("#pic-print-frame").remove();
+        const iframe = document.createElement("iframe");
+        iframe.id = "pic-print-frame";
+        iframe.className = "ashan-hidden";
+        document.body.appendChild(iframe);
+        const doc = iframe.contentWindow.document;
+        doc.open();
+        doc.write(printHtml);
+        doc.close();
+        iframe.contentWindow.focus();
+        setTimeout(() => {
+            iframe.contentWindow.print();
+        }, 120);
+    }
+}
