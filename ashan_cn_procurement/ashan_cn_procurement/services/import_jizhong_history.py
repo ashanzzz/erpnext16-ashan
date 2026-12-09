@@ -10,6 +10,37 @@ from frappe.utils import flt
 def execute():
 	COMPANY = "天津吉众科技有限公司"
 
+	# 用工性质一律以员工档案为准；导入脚本不维护任何工号清单。
+	def build_profile_type_resolver():
+		resolver = {}
+		for profile in frappe.get_all(
+			"Jizhong Employee Salary Profile",
+			filters={"company": COMPANY},
+			fields=["employee_no", "id_card", "employee_type"],
+			limit_page_length=0,
+		):
+			employee_type = str(profile.get("employee_type") or "").strip()
+			if not employee_type:
+				continue
+			id_card = str(profile.get("id_card") or "").strip().upper()
+			if id_card:
+				resolver[("id", id_card)] = employee_type
+			employee_no = str(profile.get("employee_no") or "").strip()
+			if employee_no:
+				resolver[("no", employee_no)] = employee_type
+		return resolver
+
+	profile_type_of = build_profile_type_resolver()
+
+	def resolve_employee_type(item):
+		id_card = str(item.get("id_card") or "").strip().upper()
+		employee_no = str(item.get("employee_no") or "").strip()
+		return (
+			profile_type_of.get(("id", id_card))
+			or profile_type_of.get(("no", employee_no))
+			or "正式工"
+		)
+
 	json_path = os.environ.get("JIZHONG_HISTORY_RECORDS_PATH", "").strip()
 	if not json_path:
 		json_path = frappe.get_site_path("private", "files", "jizhong_history_records.json")
@@ -63,7 +94,7 @@ def execute():
 			tot_hf_pers += h_pers
 
 			emp_no = it.get("employee_no")
-			emp_type = "其他-正式工" if emp_no in ["QG0002", "JZ0025"] else ("其他-返聘工" if emp_no in ["QG0001", "QF0001", "QF0002", "QG0003", "QG0004", "JZ0022", "JZ0023", "JZ0024", "JZ0026", "JZ0027"] else "正式工")
+			emp_type = resolve_employee_type(it)
 
 			doc.append("items", {
 				"employee_no": emp_no,

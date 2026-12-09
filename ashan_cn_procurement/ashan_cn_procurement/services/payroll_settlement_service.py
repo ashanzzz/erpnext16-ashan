@@ -8,7 +8,13 @@ from decimal import Decimal, ROUND_HALF_UP
 import frappe
 from frappe.utils import flt, cint, now_datetime, getdate, today
 from ashan_cn_procurement.services.employee_salary_service import get_insurance_setting, resolve_social_security_base
-from ashan_cn_procurement.services.housing_fund_policy_service import evaluate_housing_fund_policy, get_override_map, normalize_policy_setting, resolve_housing_fund_base
+from ashan_cn_procurement.services.housing_fund_policy_service import (
+	EXCLUDED_EMPLOYEE_TYPES as HOUSING_FUND_EXCLUDED_EMPLOYEE_TYPES,
+	evaluate_housing_fund_policy,
+	get_override_map,
+	normalize_policy_setting,
+	resolve_housing_fund_base,
+)
 from ashan_cn_procurement.services.payroll_proof_validation import expected_proof_period
 
 # 个税台账参与规则：临时工/零工不进入个税申报台账；返聘类（含“其他-返聘工”）参与个税。
@@ -136,6 +142,663 @@ def resolve_big_medical_amount(insurance_setting, payroll_period_month=None, pay
     return flt(ins.get("big_medical_amount_default")) or 22.0
 
 
+QIFU_SOCIAL_INSURANCE_EXEMPT_TYPES = HOUSING_FUND_EXCLUDED_EMPLOYEE_TYPES | {"其他-外籍工", "劳务派遣"}
+
+
+def _validate_roster_period_month(raw_period_month, allow_none=False):
+	"""Validate a YYYY-MM payroll period for roster endpoints."""
+	if allow_none and raw_period_month is None:
+		return today()[:7]
+	text = str(raw_period_month or "").strip()
+	if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", text):
+		frappe.throw(f"账期格式无效：{raw_period_month}，请使用 YYYY-MM。")
+	return text
+
+
+def _roster_display_employee_type(employee_type, is_jizhong_roster):
+	"""Return the employee-type label used by the roster workbook and its print view."""
+	value = str(employee_type or "").strip()
+	if is_jizhong_roster and value in {"退休返聘", "退休返聘人员"}:
+		return "其他-返聘工"
+	return value
+
+
+def _roster_employee_category(employee_type, employment_status):
+	"""Return the workbench filter category for one employee.
+
+	Single source of truth for the on-screen 全部/正式工/其他 segments, the exported
+	workbook and the print sheet. Keeping this on the server stops the page from
+	grouping people one way while the export groups them another way — which is how a
+	filtered view of 19 insured people ends up next to a 20-person workbook.
+	"""
+	value = str(employee_type or "正式工").strip()
+	status = str(employment_status or "").strip()
+	if value in {"本月离职", "本月离职人员"} or status == "本月离职":
+		return "本月离职人员"
+	if value in {"返聘工", "退休返聘", "退休返聘人员", "其他-返聘工"}:
+		return "其他-返聘工"
+	if value in {"临时工", "零工"}:
+		return "临时工"
+	if value in {"正式工", "其他-正式工"}:
+		return "正式工"
+	return "其他类型员工"
+
+
+def _qifu_employee_type_group(employee_type):
+	"""Return the Qifu 用工性质 filter group for one employee.
+
+	Mirrors the workbench select one-to-one so the screen, the exported workbook and
+	the print sheet always scope the roster the same way.
+	"""
+	value = str(employee_type or "正式工").strip()
+	if value == "正式工":
+		return "正式工"
+	if value in {"返聘工", "退休返聘", "退休返聘人员"}:
+		return "返聘工"
+	if value == "其他-返聘工":
+		return "其他-返聘工"
+	if value in {"外籍工", "其他-外籍工"}:
+		return "其他-外籍工"
+	if value in {"临时工", "零工"}:
+		return "临时工"
+	return "其他"
+
+
+def _roster_export_scope():
+	"""Read the workbench's on-screen roster scope from the request form.
+
+	The roster export keeps a stable whitelisted signature — new or changed whitelist
+	APIs have to be registered on the base branch first — so the optional scope travels
+	through the request form, the same way other form-driven endpoints in this app read
+	their inputs.
+	"""
+	form = getattr(frappe, "form_dict", None) or {}
+	return (
+		str(form.get("employee_category") or "").strip(),
+		str(form.get("employee_type") or "").strip(),
+		str(form.get("employee_type_group") or "").strip(),
+	)
+
+
+def _text_units(value):
+	"""Display width of a value in character units: CJK counts as two, ASCII as one."""
+	text = str("" if value is None else value)
+	return sum(2.0 if ord(ch) > 0x2E7F else 1.0 for ch in text)
+
+
+def _roster_column_widths(headers, table=None):
+	"""Column widths as percentages, derived from the header labels and the actual cells.
+
+	The header sets the floor (a header must never wrap), the longest cell in that column
+	sets the real need — so a long name gets the room it takes instead of being squeezed,
+	and a column whose values are two characters stops hogging space. Weights are then
+	normalised so any column set fills the page exactly, and printing uses
+	``white-space: nowrap`` on top of that, so nothing ever wraps or clips.
+	"""
+	weights = []
+	for index, label in enumerate(headers):
+		need = _text_units(label)
+		for values in (table or []):
+			if index < len(values):
+				need = max(need, _text_units(values[index]))
+		weights.append(max(need, 4.0))
+	total = sum(weights) or 1.0
+	return [round(weight * 100.0 / total, 2) for weight in weights]
+
+
+def _roster_excel_widths(headers, table=None):
+	"""Excel column widths in characters: same content-driven units as the print table."""
+	widths = []
+	for index, label in enumerate(headers):
+		need = _text_units(label)
+		for values in (table or []):
+			if index < len(values):
+				need = max(need, _text_units(values[index]))
+		widths.append(round(max(need, 4.0) * 1.05 + 1.0, 1))
+	return widths
+
+
+def _roster_stat_groups(rows):
+	"""Return the two statistic blocks printed above the roster.
+
+	人员类型 — 三个分组恒等于名册行数：
+	* 正式工：用工性质就是「正式工」
+	* 返聘工：任何含「返聘」的类型（返聘工 / 退休返聘 / 其他-返聘工）
+	* 其他：其余类型（其他-正式工 / 其他-外籍工 / 临时工 / 零工 / 劳务派遣 / 实习生）
+
+	社保公积金 — 按当月实际基数判定：``insured`` 为社保基数 > 0 的人数，
+	``housing_fund`` 为公积金基数 > 0 的人数，两者之差即未参保 / 未缴人数。
+	"""
+	buckets = {"正式工": 0, "返聘工": 0, "其他": 0}
+	insured = 0
+	housing_fund = 0
+	for row in rows:
+		raw = str(row.get("employee_type") or "正式工").strip() or "正式工"
+		if raw == "正式工":
+			buckets["正式工"] += 1
+		elif "返聘" in raw:
+			buckets["返聘工"] += 1
+		else:
+			buckets["其他"] += 1
+		if flt(row.get("ss_base")) > 0:
+			insured += 1
+		if flt(row.get("hf_base")) > 0:
+			housing_fund += 1
+	return {
+		"groups": [{"label": label, "count": count} for label, count in buckets.items()],
+		"total": len(rows),
+		"insured": insured,
+		"housing_fund": housing_fund,
+	}
+
+
+def _roster_stats_text(stats):
+	"""Render roster statistics as the one-line text used in the workbook title."""
+	parts = [f"{item['label']} {item['count']} 人" for item in stats.get("groups", [])]
+	parts.append(f"合计 {stats.get('total', 0)} 人")
+	parts.append(f"参加社保 {stats.get('insured', 0)} 人")
+	parts.append(f"缴纳公积金 {stats.get('housing_fund', 0)} 人")
+	return " ｜ ".join(parts)
+
+
+def _filter_roster_rows(rows, employee_category=None, employee_type=None, employee_type_group=None):
+	"""Apply the workbench's on-screen scope to an exported roster.
+
+	The workbook and the print sheet must contain exactly the rows the user is looking
+	at. Exporting a filtered view as if it were the full month (or ignoring the filter
+	while the screen applies it) is how two contradictory headcounts end up in
+	circulation for the same payroll month.
+	"""
+	scope = str(employee_category or "").strip()
+	etype = str(employee_type or "").strip()
+	group = str(employee_type_group or "").strip()
+	if scope in {"", "all"} and etype in {"", "all", "全部"} and group in {"", "all"}:
+		return rows
+	result = []
+	for row in rows:
+		category = row.get("employee_category") or _roster_employee_category(
+			row.get("employee_type"), row.get("employment_status")
+		)
+		if scope == "regular" and category != "正式工":
+			continue
+		if scope == "other" and category == "正式工":
+			continue
+		if scope not in {"", "all", "regular", "other"} and category != scope:
+			continue
+		if etype not in {"", "all", "全部"} and str(row.get("employee_type") or "").strip() != etype:
+			continue
+		if group not in {"", "all"}:
+			row_group = row.get("employee_type_group") or _qifu_employee_type_group(row.get("employee_type"))
+			if row_group != group:
+				continue
+		result.append(row)
+	return result
+
+
+def qifu_live_payroll_state(profile, period_month, insurance_setting, housing_overrides=None):
+	"""Canonical status and statutory bases for one employee in an open Qifu month.
+
+	Single source of truth shared by the Qifu workbench tab and the roster export, so
+	the page and the workbook cannot disagree about who belongs to the month or which
+	base was actually effective. Returns ``None`` when the employee does not belong to
+	that payroll month at all (joined later, or already relieved before it).
+
+	Statutory bases are resolved for the period, never read from the cached master data:
+	the annual minimum base, a quarterly housing-fund stop month, and exempt employee
+	types all change the effective amount without touching the profile.
+	"""
+	from calendar import monthrange
+	from datetime import date
+
+	from ashan_cn_procurement.services.employee_salary_service import resolve_social_security_base
+	from ashan_cn_procurement.services.housing_fund_policy_service import effective_housing_fund_base
+
+	get_value = profile.get if hasattr(profile, "get") else (
+		lambda key, default=None, _profile=profile: getattr(_profile, key, default)
+	)
+	year, month = map(int, str(period_month).split("-")[:2])
+	month_start = date(year, month, 1)
+	month_end = date(year, month, monthrange(year, month)[1])
+
+	joined_raw = get_value("date_of_joining")
+	relieved_raw = get_value("relieving_date")
+	joined = getdate(joined_raw) if joined_raw else None
+	relieved = getdate(relieved_raw) if relieved_raw else None
+	status = str(get_value("employment_status") or "在职").strip()
+
+	if joined and joined > month_end:
+		return None
+	if relieved and relieved < month_start:
+		return None
+	if status in {"离职", "已离职"} and not relieved:
+		return None
+
+	is_current_month_resignation = bool(relieved and month_start <= relieved <= month_end) or (
+		status == "本月离职" and not relieved
+	)
+	if is_current_month_resignation:
+		status = "本月离职"
+	elif relieved and relieved > month_end:
+		status = "在职"
+
+	employee_type = str(get_value("employee_type") or "正式工").strip()
+	ss_mode = str(get_value("social_security_base_mode") or "").strip()
+	ss_base = flt(resolve_social_security_base(profile, insurance_setting))
+	if employee_type in QIFU_SOCIAL_INSURANCE_EXEMPT_TYPES or ss_mode in {"不参保", "不缴纳"} or not cint(get_value("is_insured", 1)):
+		ss_base = 0.0
+	hf_decision = effective_housing_fund_base(
+		profile, period_month, setting=insurance_setting, override_map=housing_overrides or {}
+	)
+	hf_base = flt(hf_decision.get("effective_base"))
+	# A leaver's last month is settled through their final payroll; the statutory
+	# contribution for that month belongs to the payment month, not this roster.
+	if is_current_month_resignation:
+		ss_base = 0.0
+		hf_base = 0.0
+
+	return {
+		"employment_status": status,
+		"is_resigned_this_month": 1 if is_current_month_resignation else 0,
+		"relieving_date": str(relieved_raw or ""),
+		"ss_base": ss_base,
+		"hf_base": hf_base,
+		"ss_status": "参保" if ss_base > 0 else "不参保",
+		"hf_status": "缴纳" if hf_base > 0 else "不缴纳",
+	}
+
+
+def _payroll_lock_state(company, period_month):
+	"""Return ``(is_locked, items)`` for a payroll month in one database round trip pair."""
+	if not period_month:
+		return False, []
+	doc_name = f"{company}-{period_month}"
+	state = frappe.db.get_value(
+		"Ashan Monthly Payroll Settlement", doc_name, ["locked", "status"], as_dict=True
+	)
+	if not state:
+		return False, []
+	locked = bool(cint(state.get("locked"))) or state.get("status") in {"已核定锁定", "已归档发放"}
+	if not locked:
+		return False, []
+	items = frappe.get_all(
+		"Ashan Monthly Payroll Item",
+		filters={"parent": doc_name},
+		fields=[
+			"employee_no", "employee_name", "id_card", "employee_type", "ss_base", "hf_base",
+			"ss_person_total", "ss_company_total", "hf_person_total", "hf_company_total",
+			"base_salary", "house_rent_allowance", "performance_salary", "post_allowance",
+			"meal_unit_price", "salary_adjustment", "salary_performance", "salary_post_allowance",
+		],
+		order_by="idx asc",
+		limit_page_length=0,
+	)
+	return True, items or []
+
+
+def _roster_lookup_keys(id_card=None, employee_no=None, employee_name=None):
+	"""Return identity keys in matching precedence: ID card, employee number, name.
+
+	Snapshots are historical records: the same person can appear with a corrected ID
+	card or a renumbered employee number in a later month, so matching must accept any
+	stable key instead of trusting a single one.
+	"""
+	keys = []
+	card = str(id_card or "").strip().upper()
+	if card:
+		keys.append(f"id:{card}")
+	number = str(employee_no or "").strip()
+	if number:
+		keys.append(f"no:{number}")
+	name = str(employee_name or "").strip()
+	if name:
+		keys.append(f"name:{name}")
+	return keys
+
+
+def _present_in_snapshot(keys, key_counts):
+	"""Return whether an employee appears in a snapshot, tolerating corrected IDs.
+
+	ID card and employee number are authoritative.  The name is only accepted when it
+	is unique inside that snapshot, so two employees sharing a name cannot mask a leaver.
+	"""
+	strong = [key for key in keys if not key.startswith("name:")]
+	if any(key_counts.get(key) for key in strong):
+		return True
+	return any(key_counts.get(key) == 1 for key in keys if key.startswith("name:"))
+
+
+def _id_card_birth_date(id_card):
+	"""Read the birth date straight from an ID number, even when its checksum fails."""
+	from datetime import date
+	digits = re.sub(r"\D", "", str(id_card or ""))
+	if len(digits) != 18:
+		return None
+	try:
+		return date(int(digits[6:10]), int(digits[10:12]), int(digits[12:14]))
+	except ValueError:
+		return None
+
+
+def _age_at_period(birth, period_year, period_month):
+	"""Canonical payroll age: whole years completed by the payroll month.
+
+	Matches ``retirement_policy_service.calculate_retirement_details`` (month granularity,
+	no day of month), so the tableau, the export and the retirement calculation cannot
+	disagree about somebody's age.
+	"""
+	if not birth:
+		return None
+	months = (period_year * 12 + period_month) - (birth.year * 12 + birth.month)
+	return max(0, months // 12)
+
+
+def _index_unique_profiles(records):
+	"""Index employee profiles by ID card, employee number, and unique name only."""
+	name_counts = {}
+	for record in records:
+		get_value = record.get if hasattr(record, "get") else (
+			lambda key, default=None, _record=record: getattr(_record, key, default)
+		)
+		name = str(get_value("employee_name") or "").strip()
+		if name:
+			name_counts[name] = name_counts.get(name, 0) + 1
+
+	by_key = {}
+	for record in records:
+		get_value = record.get if hasattr(record, "get") else (
+			lambda key, default=None, _record=record: getattr(_record, key, default)
+		)
+		name = str(get_value("employee_name") or "").strip()
+		for key in _roster_lookup_keys(
+			get_value("id_card"),
+			get_value("employee_no"),
+			name if name and name_counts.get(name) == 1 else None,
+		):
+			by_key.setdefault(key, record)
+	return by_key
+
+
+def _build_locked_roster(company, period_month, is_jizhong_roster):
+	"""Build ``(rows, items)`` for a closed payroll month from its booked snapshot.
+
+	A closed month must show the people and statutory bases that were actually booked.
+	Re-reading today's master data injects later joiners, drops people whose profile was
+	removed, and replaces the historical minimum base with the current year's value.
+	"""
+	locked, items = _payroll_lock_state(company, period_month)
+	if not locked:
+		return None, []
+	if not items:
+		frappe.throw(
+			f"【{period_month}】账期已锁定但没有任何薪酬明细，无法生成员工薪酬档案。"
+			"请先解锁重算或补录明细后再导出。"
+		)
+
+	from ashan_cn_procurement.services.retirement_policy_service import calculate_retirement_details
+
+	profile_doctype = "Jizhong Employee Salary Profile" if is_jizhong_roster else "Ashan Employee Salary Profile"
+	meta_fields = {field.fieldname for field in frappe.get_meta(profile_doctype).fields}
+	wanted = [
+		"employee_no", "employee_name", "gender", "current_age", "id_card", "employee_type",
+		"employment_status", "relieving_date",
+		"original_retirement_period", "delayed_retirement_period",
+		"base_salary", "house_rent_allowance", "performance_base", "post_allowance",
+		"meal_allowance", "salary_adjustment", "social_security_base_mode", "is_insured",
+		"retirement_category", "original_retirement_age", "delayed_retirement_age", "birth_date",
+	]
+	profiles = frappe.get_list(
+		profile_doctype,
+		filters={"company": company},
+		fields=[name for name in wanted if name in meta_fields],
+		limit_page_length=0,
+	)
+	by_identity = _index_unique_profiles(profiles)
+
+	# An employee absent only from one intermediate locked month (e.g. a temporary worker
+	# with zero attendance that month) did not resign in the prior month. Check all
+	# subsequent locked snapshots so temporary absences are never labeled 本月离职.
+	future_locked_names = [
+		row.get("name")
+		for row in frappe.get_list(
+			"Ashan Monthly Payroll Settlement",
+			filters={"company": company, "period_month": [">", period_month]},
+			fields=["name", "locked", "status"],
+			limit_page_length=0,
+		)
+		if row.get("name") and (bool(cint(row.get("locked"))) or row.get("status") in {"已核定锁定", "已归档发放"})
+	]
+	later_locked = bool(future_locked_names)
+	future_key_counts = {}
+	if future_locked_names:
+		for future_item in frappe.get_all(
+			"Ashan Monthly Payroll Item",
+			filters={"parent": ["in", future_locked_names]},
+			fields=["id_card", "employee_no", "employee_name"],
+			limit_page_length=0,
+		):
+			for key in _roster_lookup_keys(
+				future_item.get("id_card"), future_item.get("employee_no"), future_item.get("employee_name")
+			):
+				future_key_counts[key] = future_key_counts.get(key, 0) + 1
+
+	year, month = [int(part) for part in str(period_month).split("-")[:2]]
+
+	statutory_exclusion = None
+	if is_jizhong_roster:
+		from ashan_cn_procurement.services.jizhong_payroll_service import (
+			_jizhong_statutory_exclusion_reason,
+		)
+		statutory_exclusion = _jizhong_statutory_exclusion_reason
+	rows = []
+	for item in items:
+		item_keys = _roster_lookup_keys(
+			item.get("id_card"), item.get("employee_no"), item.get("employee_name")
+		)
+		profile = next((by_identity[key] for key in item_keys if key in by_identity), None) or {}
+		# 历史账期按当月账面工号显示：账面记的是 L0001，就不显示今天改写后的 JZ0021，
+		# 否则按工号与锁定薪酬对账会差一行。
+		employee_no = str(item.get("employee_no") or profile.get("employee_no") or "")
+		employee_name = str(profile.get("employee_name") or item.get("employee_name") or "")
+		employee_type = str(profile.get("employee_type") or item.get("employee_type") or "正式工").strip()
+		id_card = str(profile.get("id_card") or item.get("id_card") or "")
+
+		ss_base = flt(item.get("ss_base"))
+		hf_base = flt(item.get("hf_base"))
+		ss_booked = flt(item.get("ss_person_total")) + flt(item.get("ss_company_total"))
+		hf_booked = flt(item.get("hf_person_total")) + flt(item.get("hf_company_total"))
+		if is_jizhong_roster:
+			ss_excluded = bool(statutory_exclusion and statutory_exclusion(employee_type, "social_security"))
+			hf_excluded = bool(statutory_exclusion and statutory_exclusion(employee_type, "housing_fund"))
+			display_type = _roster_display_employee_type(employee_type, True)
+		else:
+			ss_mode = str(profile.get("social_security_base_mode") or "").strip()
+			insured_flag = profile.get("is_insured")
+			ss_excluded = bool(
+				employee_type in QIFU_SOCIAL_INSURANCE_EXEMPT_TYPES
+				or ss_mode in {"不参保", "不缴纳"}
+				or (insured_flag is not None and not cint(insured_flag))
+			)
+			hf_excluded = bool(employee_type in HOUSING_FUND_EXCLUDED_EMPLOYEE_TYPES)
+			display_type = employee_type
+		# A closed month must agree with the booked amounts.  An exempt type only loses
+		# its base when nothing was actually deducted; a legacy row that really was
+		# charged stays visible so the roster still ties to the locked payroll.
+		if ss_excluded and ss_booked <= 0:
+			ss_base = 0.0
+		if hf_excluded and hf_booked <= 0:
+			hf_base = 0.0
+
+		relieved_raw = profile.get("relieving_date")
+		relieved = getdate(relieved_raw) if relieved_raw else None
+		profile_status = str(profile.get("employment_status") or "").strip()
+		relieved_this_month = bool(relieved and relieved.strftime("%Y-%m") == period_month)
+		relieved_later = bool(relieved and relieved.strftime("%Y-%m") > period_month)
+		in_future_locked = later_locked and _present_in_snapshot(item_keys, future_key_counts)
+		left_after_this_month = bool(
+			later_locked
+			and not in_future_locked
+			and not relieved_later
+			and (not profile or profile_status in {"离职", "已离职", "本月离职"})
+		)
+		status = "本月离职" if (
+			relieved_this_month
+			or left_after_this_month
+			or (not later_locked and profile_status == "本月离职" and not relieved_later)
+		) else "在职"
+
+		birth = _id_card_birth_date(id_card)
+		if birth is None and profile.get("birth_date"):
+			birth = getdate(profile.get("birth_date"))
+		current_age = _age_at_period(birth, year, month)
+		if current_age is None:
+			current_age = profile.get("current_age")
+
+		id_digits = re.sub(r"\D", "", id_card)
+		gender = str(profile.get("gender") or "")
+		if not gender and len(id_digits) == 18:
+			gender = "男" if int(id_digits[16]) % 2 else "女"
+
+		retirement_period = str(
+			profile.get("delayed_retirement_period") or profile.get("original_retirement_period") or ""
+		)[:7]
+		if not retirement_period:
+			details = calculate_retirement_details(
+				certificate_type="居民身份证" if id_card else None,
+				certificate_number=id_card or None,
+				birth_date=str(profile.get("birth_date") or "") or None,
+				gender=profile.get("gender"),
+				retirement_category=profile.get("retirement_category"),
+				original_retirement_age=profile.get("original_retirement_age"),
+				delayed_retirement_age=profile.get("delayed_retirement_age"),
+				job_title="操作工",
+				ref_period_month=period_month,
+			)
+			retirement_period = str(
+				details.get("delayed_retirement_period") or details.get("original_retirement_period") or ""
+			)[:7]
+			gender = gender or str(details.get("gender") or "")
+
+		remaining_months = None
+		if len(retirement_period) == 7:
+			try:
+				retire_year, retire_month = [int(part) for part in retirement_period.split("-")]
+				remaining_months = (retire_year - year) * 12 + retire_month - month
+			except ValueError:
+				remaining_months = None
+
+		row = {
+			"employee_no": employee_no,
+			"employee_name": employee_name,
+			"gender": gender,
+			"age": current_age if current_age not in (None, "") else "",
+			"employee_type": display_type,
+			"employee_category": _roster_employee_category(display_type, status),
+			"employment_status": status,
+			"relieving_date": str(relieved_raw or ""),
+			"retirement_period": retirement_period,
+			"remaining_months": remaining_months,
+			"ss_status": "参保" if ss_base > 0 else "不参保",
+			"ss_base": ss_base,
+			"hf_status": "缴纳" if hf_base > 0 else "不缴纳",
+			"hf_base": hf_base,
+		}
+		if is_jizhong_roster:
+			# 锁定账期的工资拆分必须与当月账面一致：取明细行，而不是今天档案上的值。
+			row["base_salary"] = flt(item.get("base_salary"))
+			row["house_rent_allowance"] = flt(item.get("house_rent_allowance"))
+			row["performance_base"] = flt(item.get("salary_performance")) or flt(item.get("performance_salary"))
+			row["post_allowance"] = flt(item.get("salary_post_allowance")) or flt(item.get("post_allowance"))
+			row["meal_allowance"] = flt(item.get("meal_unit_price"))
+			row["salary_adjustment"] = flt(item.get("salary_adjustment"))
+		rows.append(row)
+	return rows, items
+
+
+def _locked_roster_rows(company, period_month, is_jizhong_roster):
+	"""Return only the roster rows for a closed payroll month (``None`` if open)."""
+	rows, _ = _build_locked_roster(company, period_month, is_jizhong_roster)
+	return rows
+
+
+def locked_roster_tab_rows(company, period_month, is_jizhong_roster, profile_rows):
+	"""Return period-faithful rows for the workbench employee tab of a closed month.
+
+	The workbench tab must show the same people, contribution bases and wage split as
+	the exported roster; otherwise the on-screen headcount contradicts the printed
+	document.  Returns ``None`` for an open month so callers keep the live view.
+	"""
+	rows, items = _build_locked_roster(company, period_month, is_jizhong_roster)
+	if rows is None:
+		return None
+
+	template = {}
+	for profile in profile_rows:
+		source = profile.items() if hasattr(profile, "items") else vars(profile).items()
+		for key, value in source:
+			template.setdefault(key, 0.0 if isinstance(value, (int, float)) else "")
+	profile_by_key = _index_unique_profiles(profile_rows)
+
+	result = []
+	for row, item in zip(rows, items):
+		employee_no = str(row.get("employee_no") or "").strip()
+		profile = next(
+			(
+				profile_by_key[key]
+				for key in _roster_lookup_keys(
+					item.get("id_card"), employee_no, row.get("employee_name")
+				)
+				if key in profile_by_key
+			),
+			None,
+		)
+		merged = dict(profile) if profile else dict(template)
+		id_card = str(item.get("id_card") or merged.get("id_card") or "")
+		birth = _id_card_birth_date(id_card)
+		birth_str = str(merged.get("birth_date") or (birth.strftime("%Y-%m-%d") if birth else ""))
+		age_val = row.get("age")
+		age_int = age_val if age_val not in ("", None) else 0
+		is_resigned = row.get("employment_status") in {"本月离职", "离职", "已离职"}
+		merged.update({
+			"employee_no": employee_no,
+			"employee_name": row.get("employee_name") or "",
+			"gender": row.get("gender") or "",
+			"birth_date": birth_str,
+			"current_age": age_int,
+			"employee_type": row.get("employee_type") or "",
+			"employee_category": _roster_employee_category(row.get("employee_type"), row.get("employment_status")),
+			"employee_type_group": _qifu_employee_type_group(row.get("employee_type")),
+			# 基数模式是今天的档案配置，不是当月账面的东西。锁定行只认已入账的基数，
+			# 由页面按「基数 > 0 即历史实缴」展示，避免用今天的「最低基数」去描述历史。
+			"social_security_base_mode": "",
+			"housing_fund_base_mode": "",
+			"employment_status": row.get("employment_status") or "",
+			"is_resigned_this_month": 1 if is_resigned else 0,
+			"relieving_date": row.get("relieving_date") or "",
+			"social_security_base": flt(row.get("ss_base")),
+			"effective_social_security_base": flt(row.get("ss_base")),
+			"housing_fund_base": flt(row.get("hf_base")),
+			"effective_housing_fund_base": flt(row.get("hf_base")),
+			"id_card": id_card,
+			"locked_snapshot": 1,
+			"snapshot_only": 0 if profile else 1,
+		})
+		if not profile:
+			merged["name"] = ""
+			merged["current_age_detail"] = f"{age_int}岁" if age_val not in ("", None) else "-"
+			if not merged.get("delayed_retirement_period") and row.get("retirement_period"):
+				merged["delayed_retirement_period"] = row.get("retirement_period")
+		elif not merged.get("current_age_detail"):
+			merged["current_age_detail"] = f"{age_int}岁" if age_val not in ("", None) else "-"
+		for fieldname in (
+			"base_salary", "house_rent_allowance", "performance_base",
+			"post_allowance", "meal_allowance", "salary_adjustment",
+		):
+			if fieldname in row:
+				merged[fieldname] = row[fieldname]
+		result.append(merged)
+	return result
+
+
 def _salary_profiles_for_period(company, period_month, fields=None, order_by="employee_no asc"):
     """Return employees who actually belong to a payroll month.
 
@@ -148,11 +811,14 @@ def _salary_profiles_for_period(company, period_month, fields=None, order_by="em
     from datetime import date
 
     pm_str = _normalize_period_month(period_month)
+    month_start = month_end = None
     try:
         year, month = [int(part) for part in pm_str.split("-")[:2]]
         month_start = date(year, month, 1)
         month_end = date(year, month, monthrange(year, month)[1])
     except Exception:
+        frappe.throw("账期格式必须为 YYYY-MM 或 YYYYMM，例如 2026-07。")
+    if month_start is None or month_end is None:
         frappe.throw("账期格式必须为 YYYY-MM 或 YYYYMM，例如 2026-07。")
 
     wanted = list(fields or ["name", "employee_no", "employee_name"])
@@ -3620,9 +4286,10 @@ def export_qifu_payroll_excel(company=None, period_month=None, sheet_type="all",
 	"""
 	company = company or "天津祺富机械加工有限公司"
 	check_payroll_workbench_permission("export", company)
-	period_month = _normalize_period_month(period_month)
+	raw_period_month = period_month
+	period_month = str(_normalize_period_month(period_month) or today()[:7])
 	if history_period_month:
-		history_period_month = _normalize_period_month(history_period_month)
+		history_period_month = str(_normalize_period_month(history_period_month) or today()[:7])
 	import io
 	import base64
 	from datetime import datetime, date
@@ -5142,10 +5809,204 @@ def export_qifu_payroll_excel(company=None, period_month=None, sheet_type="all",
 		ws_target.page_setup.fitToHeight = 0
 		ws_target.sheet_view.showGridLines = True
 
-	# -------------------------------------------------------------
-	# 模式调度与工作簿组装
-	# -------------------------------------------------------------
 	company_filename = re.sub(r'[\\/:*?"<>|]+', "_", str(company or "公司")).strip("._") or "公司"
+	# -------------------------------------------------------------
+	# 员工薪酬档案名册（只取各公司真实档案字段；不导出证件、联系方式、账户信息）
+	# -------------------------------------------------------------
+	if sheet_type == "employee_roster":
+		from calendar import monthrange
+		from datetime import date
+
+		is_jizhong_roster = company == "天津吉众科技有限公司"
+		if company not in {"天津祺富机械加工有限公司", "天津吉众科技有限公司"}:
+			frappe.throw("员工薪酬档案名册仅支持祺富或吉众公司。")
+		period_month = _validate_roster_period_month(raw_period_month, allow_none=False)
+		year, month = map(int, period_month.split("-"))
+		from ashan_cn_procurement.services.employee_salary_service import get_insurance_setting, resolve_social_security_base
+		from ashan_cn_procurement.services.housing_fund_policy_service import effective_housing_fund_base, get_override_map
+		from ashan_cn_procurement.services.jizhong_payroll_service import (
+			_jizhong_statutory_exclusion_reason,
+			_apply_jizhong_effective_bases,
+			_evaluate_jizhong_housing_fund_policy,
+			get_jizhong_insurance_setting,
+		)
+		from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
+		profile_doctype = "Jizhong Employee Salary Profile" if is_jizhong_roster else "Ashan Employee Salary Profile"
+		assert_doctype_permission(profile_doctype, "read")
+
+		month_start = date(year, month, 1)
+		month_end = date(year, month, monthrange(year, month)[1])
+		profile_fields = {field.fieldname for field in frappe.get_meta(profile_doctype).fields}
+
+		def build_live_rows():
+			"""Roster for an open payroll month, resolved from current master data."""
+			if is_jizhong_roster:
+				profiles = frappe.get_list(
+					"Jizhong Employee Salary Profile",
+					filters={"company": company, "employment_status": ["in", ["在职", "本月离职"]]},
+					fields=[
+						"employee_no", "employee_name", "gender", "birth_date", "current_age", "certificate_type", "id_card", "company", "employee_type", "employment_status",
+						"date_of_joining", "relieving_date", "base_salary", "house_rent_allowance", "performance_base",
+						"post_allowance", "meal_allowance", "salary_adjustment", "social_security_base",
+						"social_security_base_mode", "custom_social_security_base", "housing_fund_base",
+						"housing_fund_base_mode", "custom_housing_fund_base", "housing_fund_policy",
+						"retirement_category", "original_retirement_age", "delayed_retirement_age",
+						"original_retirement_period", "delayed_retirement_period",
+					],
+					order_by="employee_no asc", limit_page_length=0,
+				)
+				insurance_setting = get_jizhong_insurance_setting(company=company, period_month=period_month)
+				housing_overrides = get_override_map(company, period_month)
+				for profile in profiles:
+					_apply_jizhong_effective_bases(profile, insurance_setting, period_month=period_month)
+			else:
+				from ashan_cn_procurement.services.employee_salary_service import get_qifu_employees
+				profiles = get_qifu_employees(company=company, period_month=period_month) or []
+				insurance_setting = get_insurance_setting(company, year)
+				housing_overrides = get_override_map(company, period_month)
+
+			rows = []
+			for profile in profiles:
+				get_value = profile.get if hasattr(profile, "get") else lambda key, default=None: getattr(profile, key, default)
+				joined_raw = get_value("date_of_joining")
+				relieved_raw = get_value("relieving_date")
+				joined = getdate(joined_raw) if joined_raw else None
+				relieved = getdate(relieved_raw) if relieved_raw else None
+				status = str(get_value("employment_status") or "在职").strip()
+				ss_base = 0.0
+				hf_base = 0.0
+				if is_jizhong_roster:
+					if joined and joined > month_end:
+						continue
+					if status not in {"在职", "本月离职"}:
+						continue
+					is_current_month_resignation = bool(relieved and month_start <= relieved <= month_end) or status == "本月离职"
+				else:
+					qifu_state = qifu_live_payroll_state(profile, period_month, insurance_setting, housing_overrides)
+					if qifu_state is None:
+						continue
+					status = qifu_state["employment_status"]
+					is_current_month_resignation = bool(qifu_state["is_resigned_this_month"])
+					ss_base = flt(qifu_state["ss_base"])
+					hf_base = flt(qifu_state["hf_base"])
+				if is_current_month_resignation:
+					status = "本月离职"
+				elif relieved and relieved > month_end:
+					status = "在职"
+
+				employee_type = str(get_value("employee_type") or "正式工").strip()
+				if is_jizhong_roster:
+					ss_value = get_value("effective_social_security_base")
+					hf_value = get_value("effective_housing_fund_base")
+					ss_base = flt(ss_value if ss_value is not None else get_value("social_security_base"))
+					hf_base = flt(hf_value if hf_value is not None else get_value("housing_fund_base"))
+					if _jizhong_statutory_exclusion_reason(employee_type, "social_security"):
+						ss_base = 0.0
+					override = housing_overrides.get(str(get_value("employee_no") or ""))
+					hf_decision = _evaluate_jizhong_housing_fund_policy(
+						profile,
+						period_month,
+						insurance_setting,
+						(str(override.get("override_mode") or "") if hasattr(override, "get") else str(getattr(override, "override_mode", "") or "")) if override else "",
+					)
+					hf_base = flt(hf_decision.get("effective_base"))
+					if _jizhong_statutory_exclusion_reason(employee_type, "housing_fund"):
+						hf_base = 0.0
+
+				retirement_period = get_value("delayed_retirement_period") or get_value("original_retirement_period") or ""
+				retirement_period = str(retirement_period or "")[:7]
+				remaining_months = None
+				if len(retirement_period) == 7:
+					try:
+						ryear, imonth = map(int, retirement_period.split("-"))
+						remaining_months = (ryear - year) * 12 + imonth - month
+					except ValueError:
+						pass
+				birth = _id_card_birth_date(get_value("id_card"))
+				if birth is None and get_value("birth_date"):
+					birth = getdate(get_value("birth_date"))
+				current_age = _age_at_period(birth, year, month)
+				if current_age is None:
+					current_age = get_value("current_age") or ""
+				row = {
+					"employee_no": get_value("employee_no") or "", "employee_name": get_value("employee_name") or "",
+					"gender": get_value("gender") or "", "age": current_age,
+					"employee_type": _roster_display_employee_type(employee_type, is_jizhong_roster), "employment_status": status,
+					"employee_category": _roster_employee_category(employee_type, status),
+					"relieving_date": str(relieved_raw or ""), "retirement_period": retirement_period,
+					"remaining_months": remaining_months, "ss_status": "参保" if ss_base > 0 else "不参保",
+					"ss_base": ss_base, "hf_status": "缴纳" if hf_base > 0 else "不缴纳", "hf_base": hf_base,
+				}
+				if is_jizhong_roster:
+					for fieldname in ("base_salary", "house_rent_allowance", "performance_base", "post_allowance", "meal_allowance", "salary_adjustment"):
+						if fieldname not in profile_fields:
+							frappe.throw(f"吉众员工薪酬档案缺少已确认导出字段：{fieldname}")
+						row[fieldname] = flt(get_value(fieldname))
+				rows.append(row)
+			return rows
+
+		locked_rows = _locked_roster_rows(company, period_month, is_jizhong_roster)
+		rows = build_live_rows() if locked_rows is None else locked_rows
+		scope_category, scope_type, scope_group = _roster_export_scope()
+		rows = _filter_roster_rows(
+			rows, employee_category=scope_category, employee_type=scope_type,
+			employee_type_group=scope_group,
+		)
+
+		ws = wb.active
+		assert ws is not None
+		ws.title = "员工薪酬档案"
+		stats = _roster_stat_groups(rows)
+		headers = ["序号", "工号", "姓名", "性别", "年龄", "用工性质", "在职状态", "距离退休（月）", "退休年月"]
+		if is_jizhong_roster:
+			headers.extend(["基本工资", "基本补贴", "绩效奖金", "职位津贴", "餐补单价", "工资调整"])
+		headers.extend(["是否参加社保", "社保基数", "是否缴纳公积金", "公积金基数"])
+		table = []
+		for seq, row in enumerate(rows, 1):
+			values = [seq, row["employee_no"], row["employee_name"], row["gender"], row["age"], row["employee_type"],
+				row["employment_status"], row["remaining_months"], row["retirement_period"]]
+			if is_jizhong_roster:
+				values.extend([row["base_salary"], row["house_rent_allowance"], row["performance_base"], row["post_allowance"], row["meal_allowance"], row["salary_adjustment"]])
+			values.extend([row["ss_status"], row["ss_base"], row["hf_status"], row["hf_base"]])
+			table.append(values)
+		# 列宽按「表头长度」和「该列最长内容」推导，长姓名不会被压、两字列不再白占空间
+		column_widths = _roster_column_widths(headers, table)
+		last_col = len(headers)
+		ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
+		ws.cell(1, 1, f"{company} {period_month} 员工薪酬档案　　{_roster_stats_text(stats)}").font = font_title
+		ws.cell(1, 1).alignment = align_center
+		for col, label in enumerate(headers, 1):
+			cell = ws.cell(2, col, label)
+			cell.font = font_header
+			cell.alignment = align_center
+			cell.border = border_cell
+			cell.alignment = Alignment(horizontal="center", vertical="center", shrink_to_fit=True, wrap_text=False)
+		for col, width in enumerate(_roster_excel_widths(headers, table), 1):
+			ws.column_dimensions[get_column_letter(col)].width = width
+		for seq, values in enumerate(table, 1):
+			for col, value in enumerate(values, 1):
+				cell = ws.cell(seq + 2, col, value if value is not None else "")
+				cell.font = font_data
+				cell.border = border_cell
+				cell.alignment = align_right if isinstance(value, (int, float)) else align_left
+				if headers[col - 1] in {"基本工资", "基本补贴", "绩效奖金", "职位津贴", "餐补单价", "工资调整", "社保基数", "公积金基数"}:
+					cell.number_format = '¥#,##0.00'
+		ws.freeze_panes = "D3"
+		ws.auto_filter.ref = f"A2:{get_column_letter(last_col)}{len(rows) + 2}"
+		ws.print_area = f"A1:{get_column_letter(last_col)}{len(rows) + 2}"
+		ws.print_title_rows = "1:2"
+		ws.page_setup.orientation = "landscape"
+		ws.page_setup.paperSize = ws.PAPERSIZE_A4
+		ws.page_setup.fitToWidth = 1
+		ws.page_setup.fitToHeight = 0
+		ws.sheet_properties.pageSetUpPr.fitToPage = True
+		ws.sheet_view.showGridLines = False
+		filename = f"{company_filename}_{period_month}_员工薪酬档案.xlsx"
+		output = io.BytesIO()
+		wb.save(output)
+		output.seek(0)
+		return {"success": True, "filename": filename, "file_base64": base64.b64encode(output.read()).decode("utf-8"), "roster_rows": rows, "roster_headers": headers, "roster_stats": stats, "roster_column_widths": column_widths}
+
 	filename_prefix = f"{company_filename}_薪资台账_{period_month}"
 
 	is_jizhong = (str(company or "").strip() == "天津吉众科技有限公司") or str(sheet_type or "").startswith("jizhong_")

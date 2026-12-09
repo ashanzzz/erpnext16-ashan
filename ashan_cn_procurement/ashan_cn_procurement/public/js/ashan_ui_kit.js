@@ -9023,6 +9023,47 @@
         }
     }
 
+    // 员工薪酬档案打印件：头部统计与列宽的渲染器，祺富/吉众两个工作台共用。
+    // 列宽不在这里猜——服务端按表头标题的权重表归一化后随返回体下发（roster_column_widths），
+    // 打印与 Excel 读的是同一组数字。
+    function roster_print_column_css(widths) {
+        return (widths || []).map(function (weight, index) {
+            return `#roster-table th:nth-child(${index + 1}),#roster-table td:nth-child(${index + 1}){width:${weight}%}`;
+        }).join("");
+    }
+
+    function roster_print_escape(value) {
+        if (window.frappe && frappe.utils && frappe.utils.escape_html) {
+            return frappe.utils.escape_html(String(value == null ? "" : value));
+        }
+        return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+    }
+
+    function roster_print_stats_html(stats) {
+        if (!stats || !Array.isArray(stats.groups)) return "";
+        const total = Number(stats.total || 0);
+        const insured = Number(stats.insured || 0);
+        const fund = Number(stats.housing_fund || 0);
+        const num = function (label, value) {
+            return `<span class="stat"><span class="stat-label">${roster_print_escape(label)}</span><span class="stat-value">${value}</span></span>`;
+        };
+        const typeRow = stats.groups
+            .map(function (item) { return num(item.label, item.count); })
+            .concat([num("合计", total)])
+            .join('<span class="sep">｜</span>');
+        const fundRow = [num("参加社保", insured), num("未参保", total - insured), num("缴纳公积金", fund), num("未缴公积金", total - fund)]
+            .join('<span class="sep">｜</span>');
+        return `<table class="roster-stats">`
+            + `<tr><th>人员类型</th><td>${typeRow}</td></tr>`
+            + `<tr><th>社保公积金</th><td>${fundRow}</td></tr>`
+            + `</table>`;
+    }
+
+    AshanUI.rosterPrintColumnCss = roster_print_column_css;
+    AshanUI.rosterPrintStatsHtml = roster_print_stats_html;
+
     AshanUI.TaxInvoicePicker = TaxInvoicePicker;
 })();
 

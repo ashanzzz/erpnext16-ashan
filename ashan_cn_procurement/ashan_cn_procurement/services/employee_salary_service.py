@@ -448,6 +448,8 @@ def get_employee_profiles(company=None, search_text=None, employee_type=None, pe
 	"""
 	company = _require_company(company)
 	_check_payroll_permission("read", company)
+	from ashan_cn_procurement.services.payroll_settlement_service import _validate_roster_period_month
+	period_month = _validate_roster_period_month(period_month, allow_none=True)
 	filters = {"company": company}
 	if employee_type and employee_type != "全部":
 		filters["employee_type"] = employee_type
@@ -630,11 +632,49 @@ def get_employee_profiles(company=None, search_text=None, employee_type=None, pe
 
 @frappe.whitelist()
 def get_qifu_employees(company=None, period_month=None):
-	"""获取在职及当月离职员工档案母表列表 (支持动态按月份基准计算年龄与退休)"""
+	"""获取指定账期的在册员工档案母表列表（按账期还原入离职边界与生效基数）。
+
+	页签与「员工薪酬档案」导出必须同源：草稿账期不能把今天的花名册原样端出去，
+	否则已离职的人会留在当月、公积金基数会显示档案缓存值而不是该账期实际生效值。
+	"""
 	company = _require_company(company)
 	_check_payroll_permission("read", company)
 	res = get_employee_profiles(company=company, period_month=period_month)
-	return res.get("records", [])
+	records = res.get("records", [])
+	from ashan_cn_procurement.services.housing_fund_policy_service import get_override_map
+	from ashan_cn_procurement.services.payroll_settlement_service import (
+		_qifu_employee_type_group,
+		_roster_employee_category,
+		_validate_roster_period_month,
+		locked_roster_tab_rows,
+		qifu_live_payroll_state,
+	)
+
+	locked_rows = locked_roster_tab_rows(company, period_month, False, records)
+	if locked_rows is not None:
+		return locked_rows
+
+	period = _validate_roster_period_month(period_month, allow_none=True)
+	insurance_setting = get_insurance_setting(company, cint(str(period)[:4]))
+	housing_overrides = get_override_map(company, period)
+	rows = []
+	for record in records:
+		state = qifu_live_payroll_state(record, period, insurance_setting, housing_overrides)
+		if state is None:
+			continue
+		record["employment_status"] = state["employment_status"]
+		record["is_resigned_this_month"] = state["is_resigned_this_month"]
+		record["relieving_date"] = state["relieving_date"]
+		record["social_security_base"] = state["ss_base"]
+		record["effective_social_security_base"] = state["ss_base"]
+		record["housing_fund_base"] = state["hf_base"]
+		record["effective_housing_fund_base"] = state["hf_base"]
+		record["ss_status"] = state["ss_status"]
+		record["hf_status"] = state["hf_status"]
+		record["employee_category"] = _roster_employee_category(record.get("employee_type"), record.get("employment_status"))
+		record["employee_type_group"] = _qifu_employee_type_group(record.get("employee_type"))
+		rows.append(record)
+	return rows
 
 
 @frappe.whitelist(methods=["POST"])
