@@ -262,7 +262,10 @@
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/tax_invoice_center/"
       ],
       "canonical_files": [
-        "ashan_cn_procurement/ashan_cn_procurement/services/tax_invoice_matcher.py"
+        "ashan_cn_procurement/ashan_cn_procurement/services/tax_invoice_matcher.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/tax_invoice_fuel_mapping/tax_invoice_fuel_mapping.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/tax_invoice_fuel_mapping/tax_invoice_fuel_mapping.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/tax_invoice_fuel_mapping/__init__.py"
       ],
       "reuse_keywords": [
         "tax invoice",
