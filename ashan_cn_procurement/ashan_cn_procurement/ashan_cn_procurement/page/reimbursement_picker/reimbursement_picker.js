@@ -4072,11 +4072,9 @@ class ReimbursementPicker {
         const codeVal = initItem ? (initItem.item_code || "") : "";
         const specVal = initItem ? (initItem.spec || "-") : "自动带出";
         const uomVal = initItem ? (initItem.uom || "个") : "个";
-        const qtyVal = initItem ? initItem.qty : 1;
-        const rateVal = initItem ? (flt(initItem.rate).toFixed(2)) : "";
+        const qtyVal = initItem ? (fuelLocked ? flt(initItem.qty).toFixed(4) : initItem.qty) : 1;
+        const rateVal = initItem ? (fuelLocked ? flt(initItem.rate).toFixed(6) : flt(initItem.rate).toFixed(2)) : "";
         const taxRateVal = initItem ? initItem.tax_rate : defaultTaxRate;
-        const amtVal = initItem ? (flt(initItem.amount).toFixed(2)) : "";
-        const taxAmtVal = initItem ? (flt(initItem.tax_amount).toFixed(2)) : "";
         const lineTotalVal = initItem ? (flt(initItem.line_total).toFixed(2)) : "";
         const curTitle = this.get_current_title_value();
         const rawRemarksVal = initItem ? (initItem.remarks || "") : "";
