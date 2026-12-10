@@ -211,6 +211,57 @@ class TestPurchaseInvoiceSettlementContract(unittest.TestCase):
         self.assertIn(">采购发票号</th>", js_src)
         self.assertIn(">发票号码</th>", js_src)
 
+    def test_reimbursement_drawer_batch_toolbar_remarks_sync_and_item_code_contract(self):
+        """Verify full-width title, remark sync, item-code column, batch toolbar, and card collapse contracts."""
+        svc_src = (APP_ROOT / "services" / "reimbursement_picker_service.py").read_text(encoding="utf-8")
+        self.assertIn('"remark_is_default": True', svc_src)
+
+        reim_js_src = (
+            APP_ROOT
+            / "ashan_cn_procurement"
+            / "page"
+            / "reimbursement_picker"
+            / "reimbursement_picker.js"
+        ).read_text(encoding="utf-8")
+        reim_css_src = (
+            APP_ROOT
+            / "ashan_cn_procurement"
+            / "page"
+            / "reimbursement_picker"
+            / "reimbursement_picker.css"
+        ).read_text(encoding="utf-8")
+
+        for marker in [
+            "reim-title-full-row",
+            'id="reim-batch-toolbar"',
+            'id="reim-batch-item-input"',
+            "#reim-btn-batch-fill-empty-item",
+            "#reim-btn-batch-overwrite-item",
+            "#reim-btn-batch-sync-remark",
+            "#reim-btn-toggle-all-cards",
+            "reim-btn-toggle-card",
+            "modal-row-item-code-display",
+            '<th class="ashan-cell-center">物料编号</th>',
+            "data-remark-auto",
+            "is_row_po_locked",
+            "sync_auto_remarks_from_title",
+            "apply_batch_item_to_rows",
+            "remark_is_default: true",
+        ]:
+            self.assertIn(marker, reim_js_src, f"Missing JS contract marker: {marker}")
+
+        self.assertNotIn("reim-btn-save-card-draft", reim_js_src)
+        self.assertNotIn("reim-btn-save-card-draft", reim_css_src)
+
+        for css_marker in [
+            ".reim-title-full-row",
+            ".reim-batch-toolbar",
+            ".reim-inv-card.is-collapsed .reim-inv-card-body",
+            ".reim-inv-table.ashan-po-item-table .col-w-item-code",
+            ".modal-row-item-code-display",
+        ]:
+            self.assertIn(css_marker, reim_css_src, f"Missing CSS contract marker: {css_marker}")
+
 
 if __name__ == "__main__":
     unittest.main()

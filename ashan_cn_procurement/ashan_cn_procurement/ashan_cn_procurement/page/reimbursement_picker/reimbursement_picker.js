@@ -1429,6 +1429,7 @@ class ReimbursementPicker {
             const itemRows = (invoice.items || []).map((item, itemIndex) => `
                 <tr>
                     <td class="ashan-cell-center font-bold text-muted">${itemIndex + 1}</td>
+                    <td class="ashan-cell-center font-mono text-muted">${esc(item.item_code || "-")}</td>
                     <td>${esc(item.item_name || "-")}</td>
                     <td>${esc(item.spec || "-")}</td>
                     <td class="ashan-cell-center">${esc(item.uom || "-")}</td>
@@ -1440,7 +1441,7 @@ class ReimbursementPicker {
                     <td class="ashan-cell-right font-bold">${format_currency(item.line_total)}</td>
                     <td>${esc(item.remarks || "-")}</td>
                 </tr>
-            `).join("") || '<tr><td colspan="11" class="ashan-cell-center text-muted">无物料明细</td></tr>';
+            `).join("") || '<tr><td colspan="12" class="ashan-cell-center text-muted">无物料明细</td></tr>';
 
             const suppDisplay = invoice.supplier === "其他供应商" && invoice.tax_seller_name
                 ? `${invoice.supplier}（原票销方：${invoice.tax_seller_name}）`
@@ -1479,6 +1480,7 @@ class ReimbursementPicker {
                                 <thead>
                                     <tr>
                                         <th class="ashan-cell-center">#</th>
+                                        <th class="ashan-cell-center">物料编号</th>
                                         <th>物料名称</th>
                                         <th>规格</th>
                                         <th class="ashan-cell-center">单位</th>
@@ -2340,19 +2342,7 @@ class ReimbursementPicker {
                             <input type="date" class="ashan-po-input ashan-po-input-readonly" id="modal-reim-date" value="${todayStr}" readonly tabindex="-1" />
                         </div>
 
-                        <!-- 5. 整算标题* -->
-                        <div class="ashan-po-form-group">
-                            <label class="ashan-po-label"><strong>整算标题</strong> <span class="ashan-req">*</span></label>
-                            <input type="text" id="modal-reim-title" class="ashan-po-input" placeholder="输入整算事由与标题..." value="${frappe.utils.escape_html(this.creation.title || '')}" />
-                        </div>
-
-                        <!-- 6. 制单人* -->
-                        <div class="ashan-po-form-group">
-                            <label class="ashan-po-label"><strong>制单人</strong> <span class="ashan-req">*</span></label>
-                            <input type="text" class="ashan-po-input ashan-po-input-readonly" id="modal-reim-applicant" value="${frappe.utils.escape_html(applicantName)}" readonly tabindex="-1" />
-                        </div>
-
-                        <!-- 7. 报销人* (仅选择「报销」时显示并必填；支持搜索选择及下拉底部快捷新增) -->
+                        <!-- 5. 报销人* (仅选择「报销」时显示并必填；支持搜索选择及下拉底部快捷新增) -->
                         <div class="ashan-po-form-group ${isDirectMode ? 'reim-v2-hidden' : ''}" id="modal-reim-payee-group">
                             <div class="ashan-po-label-row">
                                 <label class="ashan-po-label"><strong>报销人</strong> <span class="ashan-req">*</span></label>
@@ -2361,6 +2351,21 @@ class ReimbursementPicker {
                             <div class="ashan-suggest-wrapper ashan-payee-suggest-wrap">
                                 <input type="text" id="modal-reim-payee" class="ashan-po-input" placeholder="搜索或选择报销人（支持快捷新增）..." autocomplete="off" />
                             </div>
+                        </div>
+
+                        <!-- 6. 制单人* -->
+                        <div class="ashan-po-form-group">
+                            <label class="ashan-po-label"><strong>制单人</strong> <span class="ashan-req">*</span></label>
+                            <input type="text" class="ashan-po-input ashan-po-input-readonly" id="modal-reim-applicant" value="${frappe.utils.escape_html(applicantName)}" readonly tabindex="-1" />
+                        </div>
+
+                        <!-- 7. 整算标题*（通栏整行，输入实时同步无流程明细备注） -->
+                        <div class="ashan-po-form-group reim-title-full-row" id="modal-reim-title-group">
+                            <div class="ashan-po-label-row">
+                                <label class="ashan-po-label"><strong>整算标题</strong> <span class="ashan-req">*</span></label>
+                                <button type="button" class="ashan-btn-quick-create-link" id="modal-reim-sync-title-remark-btn" title="立即将当前标题覆盖同步到全部未锁定的无采购流程明细备注">同步标题至备注</button>
+                            </div>
+                            <input type="text" id="modal-reim-title" class="ashan-po-input" placeholder="输入整算事由与标题（自动填充无采购流程行备注，如：2026年11月轿车ETC）..." value="${frappe.utils.escape_html(this.creation.title || '')}" />
                         </div>
                     </div>
 
@@ -2425,6 +2430,28 @@ class ReimbursementPicker {
                                 ? '系统自动编号，税率锁定 0%；若有税务发票请切换至「有发票整算」单独建单。'
                                 : '仅录入专票或普票，必须填真实发票号（禁止填“无发票”）；无票支出请切至「无发票整算」单独建单。'}
                         </span>
+                    </div>
+
+                    <!-- 批量统一物料与多卡快捷控制区 -->
+                    <div class="reim-batch-toolbar" id="reim-batch-toolbar">
+                        <div class="reim-batch-item-controls">
+                            <span class="reim-batch-label">统一物料</span>
+                            <span class="reim-batch-code-pill is-empty" id="reim-batch-item-code-display">未选</span>
+                            <div class="picker-suggest-wrapper reim-batch-item-wrap">
+                                <input type="text" id="reim-batch-item-input" class="reim-v2-input-control reim-batch-item-input" placeholder="输入或选择统一物料..." autocomplete="off" />
+                                <div class="picker-suggest-dropdown" id="reim-batch-item-dd"></div>
+                                <input type="hidden" id="reim-batch-item-code" />
+                                <input type="hidden" id="reim-batch-item-name" />
+                                <input type="hidden" id="reim-batch-item-spec" />
+                                <input type="hidden" id="reim-batch-item-uom" />
+                            </div>
+                            <button type="button" class="reim-btn-secondary-inline" id="reim-btn-batch-fill-empty-item" title="仅填入当前尚未选择物料的无采购流程明细行">填入未选物料行</button>
+                            <button type="button" class="reim-btn-secondary-inline" id="reim-btn-batch-overwrite-item" title="将全部无采购流程明细行替换为所选物料（已关联采购发票明细保持锁定）">覆盖全部无流程行</button>
+                        </div>
+                        <div class="reim-batch-quick-actions">
+                            <button type="button" class="reim-btn-secondary-inline" id="reim-btn-batch-sync-remark" title="将上方整算标题覆盖同步到全部未锁定的无采购流程明细行备注">同步标题至备注</button>
+                            <button type="button" class="reim-btn-secondary-inline reim-v2-hidden" id="reim-btn-toggle-all-cards" title="全部折叠或展开当前发票卡片">全部折叠</button>
+                        </div>
                     </div>
 
                     <!-- Invoices List Container -->
@@ -2515,12 +2542,20 @@ class ReimbursementPicker {
             me.open_invoice_picker_view({ mode: "single_tax", initialTab: "tax", targetCard: $card });
         });
 
-        $wrapper.on("click", ".reim-btn-save-card-draft", async function () {
+        $wrapper.on("click", ".reim-btn-toggle-card", function () {
             const $card = $(this).closest(".reim-inv-card");
-            const cardIdx = $wrapper.find(".reim-inv-card").index($card) + 1;
-            const check = me.validate_invoice_card($card, cardIdx);
-            if (!check.valid) return;
-            await me.save_draft_in_place({ silentSuccess: false });
+            me.set_card_collapsed($card, !$card.hasClass("is-collapsed"));
+            me.sync_toggle_all_cards_btn();
+        });
+
+        $wrapper.on("click", "#reim-btn-toggle-all-cards", function () {
+            const $cards = $wrapper.find(".reim-inv-card");
+            if ($cards.length < 2) return;
+            const collapseAll = $cards.toArray().some((el) => !$(el).hasClass("is-collapsed"));
+            $cards.each(function () {
+                me.set_card_collapsed($(this), collapseAll);
+            });
+            me.sync_toggle_all_cards_btn();
         });
 
         $wrapper.on("click", ".reim-btn-unlink-tax", function () {
@@ -2590,9 +2625,40 @@ class ReimbursementPicker {
             me.remove_invoice_card(invId);
         });
 
+        // 整算标题联动自动同步无采购流程行备注；手改某行备注后锁定该行不再被自动覆盖
+        $wrapper.on("input", "#modal-reim-title", function () {
+            me.creation.title = $(this).val() || "";
+            me.sync_auto_remarks_from_title({ onlyAutoTracked: true });
+        });
+
+        $wrapper.on("input", ".modal-row-remarks", function () {
+            const $input = $(this);
+            if ($input.prop("readonly")) return;
+            $input.attr("data-remark-auto", "0");
+        });
+
+        $wrapper.on("click", "#modal-reim-sync-title-remark-btn, #reim-btn-batch-sync-remark", function () {
+            me.sync_auto_remarks_from_title({ onlyAutoTracked: false, alertOnEmptyTitle: true, showResultAlert: true });
+        });
+
+        $wrapper.on("click", "#reim-btn-batch-fill-empty-item", function () {
+            me.apply_batch_item_to_rows({ overwriteExisting: false });
+        });
+
+        $wrapper.on("click", "#reim-btn-batch-overwrite-item", function () {
+            me.apply_batch_item_to_rows({ overwriteExisting: true });
+        });
+
         // 标记未保存修改
         $wrapper.on("input change", "#modal-reim-company, #modal-reim-title, #modal-reim-payee, .reim-inv-card input", function () {
             me.mark_creation_dirty();
+        });
+
+        $wrapper.on("input change", ".modal-inv-supplier-input, .modal-inv-no-input", function () {
+            const $card = $(this).closest(".reim-inv-card");
+            if ($card.length) {
+                me.update_card_summary($card);
+            }
         });
 
         // 发票号码实时防呆、动态极速检索（任意位数尾号/中间数字/销方名，跨公司智能切换）与自动选中
@@ -2863,29 +2929,66 @@ class ReimbursementPicker {
             me.recalculate_invoice(invId);
         });
 
-        // 1. 物料模糊搜索与智能下拉（仅允许选择物料库中已有物料或通过「新建物料」建档）
+        // 1. 物料模糊搜索与智能下拉（明细行与统一物料工具条共用同一检索与建档管道）
         let itemSuggestTimer = null;
-        $wrapper.on("input focus", ".modal-row-item-input", function (e) {
+        function rawInputChanged(curVal, selName, selCode) {
+            if (!selCode && !selName) return false;
+            return curVal !== selName && curVal !== selCode;
+        }
+
+        $wrapper.on("keydown", ".modal-row-item-input, #reim-batch-item-input", function (evt) {
             const $input = $(this);
-            const $row = $input.closest("tr");
+            const $dd = $input.closest(".picker-suggest-wrapper").find(".picker-suggest-dropdown");
+            if (!$dd.hasClass("is-open")) return;
+            const $items = $dd.find(".reim-suggest-item-entry");
+            if (evt.key === "Escape") {
+                $dd.removeClass("is-open");
+                return;
+            }
+            if (!$items.length) return;
+            if (evt.key === "ArrowDown" || evt.key === "ArrowUp") {
+                evt.preventDefault();
+                const curIdx = $items.index($items.filter(".is-focused").first());
+                const nextIdx = evt.key === "ArrowDown"
+                    ? (curIdx + 1) % $items.length
+                    : (curIdx <= 0 ? $items.length - 1 : curIdx - 1);
+                $items.removeClass("is-focused");
+                const $target = $items.eq(nextIdx).addClass("is-focused");
+                if ($target[0]) $target[0].scrollIntoView({ block: "nearest" });
+            } else if (evt.key === "Enter") {
+                const $target = $items.filter(".is-focused").first();
+                const $pick = $target.length ? $target : $items.first();
+                if ($pick.length) {
+                    evt.preventDefault();
+                    $pick.trigger("click");
+                }
+            }
+        });
+
+        $wrapper.on("input focus", ".modal-row-item-input, #reim-batch-item-input", function (e) {
+            const $input = $(this);
+            const isBatch = $input.is("#reim-batch-item-input");
+            const $row = isBatch ? $() : $input.closest("tr");
             const $wrap = $input.closest(".picker-suggest-wrapper");
             const $dd = $wrap.find(".picker-suggest-dropdown");
             const rawVal = $input.val().trim();
             const val = rawVal.toLowerCase();
 
-            // 用户手动修改文本时，若与已选物料不一致则立即清空隐藏 item_code / item_name，防止绕过物料库校验
+            // 用户手动修改文本时，若与已选物料不一致则同步清空已绑定编码与显示胶囊
             if (e.type === "input") {
-                const selectedName = ($row.find(".modal-row-item-name").val() || "").trim();
-                const selectedCode = ($row.find(".modal-row-item-code").val() || "").trim();
-                if (rawInputChanged(rawVal, selectedName, selectedCode)) {
-                    $row.find(".modal-row-item-code").val("");
-                    $row.find(".modal-row-item-name").val("");
+                if (isBatch) {
+                    const selectedName = ($wrap.find("#reim-batch-item-name").val() || "").trim();
+                    const selectedCode = ($wrap.find("#reim-batch-item-code").val() || "").trim();
+                    if (rawInputChanged(rawVal, selectedName, selectedCode)) {
+                        me.clear_batch_selected_item();
+                    }
+                } else {
+                    const selectedName = ($row.find(".modal-row-item-name").val() || "").trim();
+                    const selectedCode = ($row.find(".modal-row-item-code").val() || "").trim();
+                    if (rawInputChanged(rawVal, selectedName, selectedCode)) {
+                        me.clear_row_catalog_item($row);
+                    }
                 }
-            }
-
-            function rawInputChanged(curVal, selName, selCode) {
-                if (!selCode && !selName) return false;
-                return curVal !== selName && curVal !== selCode;
             }
 
             const renderItemDropdown = (list) => {
@@ -2958,26 +3061,32 @@ class ReimbursementPicker {
 
         $wrapper.on("click", ".reim-suggest-item-entry", function (e) {
             e.stopPropagation();
-            const $row = $(this).closest("tr");
-            const code = $(this).data("code");
-            const name = $(this).data("name");
-            const spec = $(this).data("spec");
-            const uom = $(this).data("uom");
+            const $wrap = $(this).closest(".picker-suggest-wrapper");
+            const itemData = {
+                item_code: $(this).data("code"),
+                item_name: $(this).data("name"),
+                spec: $(this).data("spec"),
+                uom: $(this).data("uom"),
+            };
 
-            $row.find(".modal-row-item-input").val(name);
-            $row.find(".modal-row-item-code").val(code);
-            $row.find(".modal-row-item-name").val(name);
-            $row.find(".modal-row-spec").val(spec || "-");
-            $row.find(".modal-row-uom").val(uom || "个");
+            if ($wrap.hasClass("reim-batch-item-wrap")) {
+                me.set_batch_selected_item(itemData);
+            } else {
+                const $row = $wrap.closest("tr");
+                me.apply_catalog_item_to_row($row, itemData);
+                me.mark_creation_dirty();
+            }
 
             $wrapper.find(".picker-suggest-dropdown").removeClass("is-open");
         });
 
         $wrapper.on("click", ".reim-suggest-create-item-btn", function (e) {
             e.stopPropagation();
-            const $row = $(this).closest("tr");
+            const $wrap = $(this).closest(".picker-suggest-wrapper");
             $wrapper.find(".picker-suggest-dropdown").removeClass("is-open");
-            me.open_quick_create_item_dialog($row);
+            me.open_quick_create_item_dialog(
+                $wrap.hasClass("reim-batch-item-wrap") ? $wrap : $wrap.closest("tr")
+            );
         });
 
         // 2. 供应商模糊搜索与智能下拉（无发票模式下锁定为「无票供应商」，禁止切换）
@@ -3141,7 +3250,7 @@ class ReimbursementPicker {
         });
     }
 
-    open_quick_create_item_dialog($row) {
+    open_quick_create_item_dialog($target) {
         const me = this;
         const d = new frappe.ui.Dialog({
             title: __("新建物料"),
@@ -3165,11 +3274,12 @@ class ReimbursementPicker {
                         const it = r.message;
                         me.cached_items.unshift(it);
 
-                        $row.find(".modal-row-item-input").val(it.item_name);
-                        $row.find(".modal-row-item-code").val(it.item_code);
-                        $row.find(".modal-row-item-name").val(it.item_name);
-                        $row.find(".modal-row-spec").val(it.spec || "-");
-                        $row.find(".modal-row-uom").val(it.uom || "个");
+                        if ($target && $target.hasClass("reim-batch-item-wrap")) {
+                            me.set_batch_selected_item(it);
+                        } else if ($target && $target.length) {
+                            me.apply_catalog_item_to_row($target, it);
+                            me.mark_creation_dirty();
+                        }
 
                         frappe.show_alert({ message: __(`物料 [${it.item_code}] ${it.item_name} 已成功创建并回填！`), indicator: "green" });
                     }
@@ -3353,7 +3463,7 @@ class ReimbursementPicker {
             const $suppInput = $card.find(".modal-inv-supplier-input");
             const $noInput = $card.find(".modal-inv-no-input");
             const $noReq = $card.find(".modal-inv-no-req");
-            const $cardTitle = $card.find(".reim-inv-card-title-group .font-bold");
+            const $cardTitle = $card.find(".reim-inv-card-subtitle");
             const $cardBadge = $card.find(".reim-inv-badge");
             const $delBtn = $card.find(".reim-btn-delete-inv");
             const $err = $card.find(".modal-inv-no-error");
@@ -3417,6 +3527,245 @@ class ReimbursementPicker {
                 $btn.text(label).attr("title", isNoInvMode ? "移除该项明细" : "移除该张发票");
             }
         });
+        this.sync_toggle_all_cards_btn();
+    }
+
+    get_current_title_value() {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        return ($wrap.find("#modal-reim-title").val() || "").trim();
+    }
+
+    is_row_po_locked($row) {
+        if (!$row || !$row.length) return false;
+        const $card = $row.closest(".reim-inv-card");
+        const rowPi = ($row.attr("data-source-pi") || "").trim();
+        const rowPiItem = ($row.attr("data-source-pi-item") || "").trim();
+        const cardPi = ($card.attr("data-source-pi") || "").trim();
+        return Boolean(rowPi || rowPiItem || cardPi);
+    }
+
+    apply_catalog_item_to_row($row, item) {
+        if (!$row || !$row.length || !item) return;
+        const code = String(item.item_code || "").trim();
+        const name = String(item.item_name || code).trim();
+        const spec = String(item.spec || "-").trim() || "-";
+        const uom = String(item.uom || "个").trim() || "个";
+
+        $row.find(".modal-row-item-input").val(name);
+        $row.find(".modal-row-item-code").val(code);
+        $row.find(".modal-row-item-name").val(name);
+        $row.find(".modal-row-item-code-display")
+            .text(code || "待选")
+            .attr("title", code || "待选")
+            .toggleClass("is-empty", !code);
+        $row.find(".modal-row-spec").val(spec);
+        $row.find(".modal-row-uom").val(uom);
+    }
+
+    clear_row_catalog_item($row) {
+        if (!$row || !$row.length) return;
+        $row.find(".modal-row-item-code").val("");
+        $row.find(".modal-row-item-name").val("");
+        $row.find(".modal-row-item-code-display").text("待选").attr("title", "待选").addClass("is-empty");
+    }
+
+    set_batch_selected_item(item) {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        if (!$wrap.length || !item) return;
+        const code = String(item.item_code || "").trim();
+        const name = String(item.item_name || code).trim();
+        const spec = String(item.spec || "-").trim() || "-";
+        const uom = String(item.uom || "个").trim() || "个";
+
+        $wrap.find("#reim-batch-item-input").val(name);
+        $wrap.find("#reim-batch-item-code").val(code);
+        $wrap.find("#reim-batch-item-name").val(name);
+        $wrap.find("#reim-batch-item-spec").val(spec);
+        $wrap.find("#reim-batch-item-uom").val(uom);
+        $wrap.find("#reim-batch-item-code-display")
+            .text(code || "未选")
+            .attr("title", code || "未选")
+            .toggleClass("is-empty", !code);
+    }
+
+    clear_batch_selected_item() {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        if (!$wrap.length) return;
+        $wrap.find("#reim-batch-item-code").val("");
+        $wrap.find("#reim-batch-item-name").val("");
+        $wrap.find("#reim-batch-item-spec").val("");
+        $wrap.find("#reim-batch-item-uom").val("");
+        $wrap.find("#reim-batch-item-code-display").text("未选").attr("title", "未选").addClass("is-empty");
+    }
+
+    resolve_batch_selected_item() {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        const inputVal = ($wrap.find("#reim-batch-item-input").val() || "").trim();
+        const codeVal = ($wrap.find("#reim-batch-item-code").val() || "").trim();
+        const nameVal = ($wrap.find("#reim-batch-item-name").val() || "").trim();
+        const specVal = ($wrap.find("#reim-batch-item-spec").val() || "-").trim();
+        const uomVal = ($wrap.find("#reim-batch-item-uom").val() || "个").trim();
+
+        if (!inputVal && !codeVal) return null;
+        if (codeVal && (!inputVal || inputVal === nameVal || inputVal === codeVal)) {
+            return { item_code: codeVal, item_name: nameVal || codeVal, spec: specVal, uom: uomVal };
+        }
+        const matched = (this.cached_items || []).find(
+            (it) => it && (String(it.item_code || "").trim() === inputVal || String(it.item_name || "").trim() === inputVal)
+        );
+        if (matched) {
+            this.set_batch_selected_item(matched);
+            return matched;
+        }
+        return null;
+    }
+
+    sync_auto_remarks_from_title({ onlyAutoTracked = true, alertOnEmptyTitle = false, showResultAlert = false } = {}) {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        if (!$wrap.length) return 0;
+        const $titleInput = $wrap.find("#modal-reim-title");
+        const titleText = ($titleInput.val() || "").trim();
+
+        if (alertOnEmptyTitle && !titleText) {
+            flash_field_error($titleInput, "请先填写整算标题");
+            return 0;
+        }
+
+        let updatedCount = 0;
+        let skippedPoCount = 0;
+        const me = this;
+        $wrap.find(".reim-inv-card .modal-inv-tbody tr").each(function () {
+            const $row = $(this);
+            const $remarks = $row.find(".modal-row-remarks");
+            if (!$remarks.length) return;
+            if (me.is_row_po_locked($row) || $remarks.prop("readonly") || $remarks.prop("disabled")) {
+                skippedPoCount++;
+                return;
+            }
+            const isAuto = $remarks.attr("data-remark-auto") === "1";
+            const curVal = ($remarks.val() || "").trim();
+            if (onlyAutoTracked && !isAuto && curVal) {
+                return;
+            }
+            $remarks.val(titleText);
+            $remarks.attr("data-remark-auto", "1");
+            updatedCount++;
+        });
+
+        if (!onlyAutoTracked && updatedCount > 0) {
+            this.mark_creation_dirty();
+        }
+        if (showResultAlert) {
+            if (updatedCount > 0) {
+                const skippedMsg = skippedPoCount > 0 ? `（保留 ${skippedPoCount} 行采购流程锁定备注）` : "";
+                frappe.show_alert({
+                    message: __("已将标题同步至 {0} 行无采购流程明细备注{1}", [updatedCount, skippedMsg]),
+                    indicator: "green",
+                }, 4);
+            } else {
+                frappe.show_alert({
+                    message: __("当前无可同步的无采购流程明细行"),
+                    indicator: "blue",
+                }, 4);
+            }
+        }
+        return updatedCount;
+    }
+
+    apply_batch_item_to_rows({ overwriteExisting = false } = {}) {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        if (!$wrap.length) return;
+        const $batchInput = $wrap.find("#reim-batch-item-input");
+        const selected = this.resolve_batch_selected_item();
+        if (!selected) {
+            flash_field_error($batchInput, "请先从统一物料下拉列表中选择物料，或点击「新建物料」建档");
+            return;
+        }
+
+        let updatedCount = 0;
+        let skippedPoCount = 0;
+        const me = this;
+        $wrap.find(".reim-inv-card .modal-inv-tbody tr").each(function () {
+            const $row = $(this);
+            if (me.is_row_po_locked($row)) {
+                skippedPoCount++;
+                return;
+            }
+            const $itemInput = $row.find(".modal-row-item-input");
+            const curCode = ($row.find(".modal-row-item-code").val() || "").trim();
+            const curText = ($itemInput.val() || "").trim();
+            if (!overwriteExisting && (curCode || curText)) {
+                return;
+            }
+            me.apply_catalog_item_to_row($row, selected);
+            updatedCount++;
+        });
+
+        if (updatedCount > 0) {
+            this.recalculate_all();
+            this.mark_creation_dirty();
+            const skippedMsg = skippedPoCount > 0 ? `（已跳过 ${skippedPoCount} 行采购流程锁定明细）` : "";
+            frappe.show_alert({
+                message: __("已将 [{0}] {1} 填入 {2} 行明细{3}", [selected.item_code, selected.item_name, updatedCount, skippedMsg]),
+                indicator: "green",
+            }, 4);
+        } else {
+            frappe.show_alert({
+                message: overwriteExisting ? __("当前无可替换的无采购流程明细行") : __("所有无采购流程明细行均已填写物料；如需统一替换请点「覆盖全部无流程行」"),
+                indicator: "blue",
+            }, 4);
+        }
+    }
+
+    set_card_collapsed($card, collapsed) {
+        if (!$card || !$card.length) return;
+        const shouldCollapse = Boolean(collapsed);
+        $card.toggleClass("is-collapsed", shouldCollapse);
+        const $btn = $card.find(".reim-btn-toggle-card");
+        if ($btn.length) {
+            $btn.text(shouldCollapse ? "展开" : "收起").attr("aria-expanded", shouldCollapse ? "false" : "true");
+        }
+    }
+
+    sync_toggle_all_cards_btn() {
+        const $wrap = this.creation.$wrapper || $("#ashan-ws-drawer");
+        const $btn = $wrap.find("#reim-btn-toggle-all-cards");
+        if (!$btn.length) return;
+        const $cards = $wrap.find(".reim-inv-card");
+        if ($cards.length < 2) {
+            $btn.addClass("reim-v2-hidden");
+            return;
+        }
+        $btn.removeClass("reim-v2-hidden");
+        const allCollapsed = $cards.toArray().every((el) => $(el).hasClass("is-collapsed"));
+        $btn.text(allCollapsed ? "全部展开" : "全部折叠");
+    }
+
+    update_card_summary($card) {
+        if (!$card || !$card.length) return;
+        const $sum = $card.find(".reim-inv-card-summary");
+        if (!$sum.length) return;
+        const supp = ($card.find(".modal-inv-supplier-input").val() || "").trim() || "待填销方";
+        const rawNo = ($card.find(".modal-inv-no-input").val() || "").trim();
+        const shortNo = rawNo.length > 10 ? `尾号${rawNo.slice(-6)}` : rawNo;
+        const rowCount = $card.find(".modal-inv-tbody tr").length;
+        const invId = $card.data("inv-id");
+        const totalText = ($card.find(`#reim-inv-total-${invId}`).text() || "¥ 0.00").trim();
+        const parts = [supp];
+        if (shortNo && shortNo !== "0") parts.push(shortNo);
+        parts.push(`${rowCount}行`);
+        parts.push(totalText);
+        $sum.text(parts.join(" · "));
+    }
+
+    is_row_effectively_empty($row) {
+        const inputVal = ($row.find(".modal-row-item-input").val() || "").trim();
+        const rate = flt($row.find(".modal-row-rate").val() || 0);
+        const amount = flt($row.find(".modal-row-amount-input").val() || 0);
+        const $remarksInput = $row.find(".modal-row-remarks");
+        const remarks = ($remarksInput.val() || "").trim();
+        const isAutoRemarkOnly = $remarksInput.attr("data-remark-auto") === "1";
+        return !inputVal && rate <= 0 && amount <= 0 && (!remarks || isAutoRemarkOnly);
     }
 
     add_invoice_card(initData = null) {
@@ -3441,7 +3790,6 @@ class ReimbursementPicker {
         const cardBadgeText = isNoInv ? `支出 #${invId}` : `发票 #${invId}`;
         const cardTitleText = isNoInv ? "支出信息与明细" : "发票信息与采购明细";
         const removeBtnText = isNoInv ? "移除明细" : "移除发票";
-        const saveCardBtnText = isNoInv ? "保存草稿" : "暂存草稿";
         const initTaxNo = initData ? (initData.tax_invoice_no || "") : "";
         const initTaxAmt = initData ? flt(initData.tax_invoice_tax_amount || 0, 2) : 0;
         const initTaxTotal = initData ? flt(initData.tax_invoice_total || 0, 2) : 0;
@@ -3463,22 +3811,24 @@ class ReimbursementPicker {
                 <div class="reim-inv-card-header">
                     <div class="reim-inv-card-title-group">
                         <span class="reim-inv-badge">${cardBadgeText}</span>
-                        <span class="font-bold text-slate-800 text-sm">${cardTitleText}</span>
+                        <span class="reim-inv-card-subtitle font-bold text-slate-800 text-sm">${cardTitleText}</span>
+                        <span class="reim-inv-card-summary" id="reim-inv-card-summary-${invId}"></span>
                     </div>
                     <div class="reim-v2-tool-btns">
                         ${pickTaxBtnHtml}
-                        <button type="button" class="reim-btn-save-card-draft" title="保存当前内容为服务器草稿">${saveCardBtnText}</button>
                         <button type="button" class="reim-btn-upload-attach">
                             <span>上传附件</span>
                         </button>
                         <input type="file" id="reim-inv-file-${invId}" class="modal-inv-file-input reim-v2-hidden" data-inv-id="${invId}" accept=".pdf,.png,.jpg,.jpeg,.xml,.ofd,.zip" />
                         <span id="reim-inv-attach-wrap-${invId}"></span>
+                        <button type="button" class="reim-btn-secondary-inline reim-btn-toggle-card" aria-expanded="true" title="收起或展开当前卡片明细">收起</button>
                         <button type="button" class="ashan-btn-row-del reim-btn-delete-inv" title="${removeBtnText}">
                             ${removeBtnText}
                         </button>
                     </div>
                 </div>
 
+                <div class="reim-inv-card-body">
                 <!-- Invoice Fields -->
                 <div class="reim-inv-fields-grid">
                     <div class="reim-v2-field-group">
@@ -3529,6 +3879,7 @@ class ReimbursementPicker {
                         <table class="reim-inv-table ashan-po-item-table">
                             <colgroup>
                                 <col class="col-w-seq">
+                                <col class="col-w-item-code">
                                 <col class="col-w-name">
                                 <col class="col-w-spec">
                                 <col class="col-w-uom">
@@ -3544,6 +3895,7 @@ class ReimbursementPicker {
                             <thead>
                                 <tr>
                                     <th class="ashan-cell-center">#</th>
+                                    <th class="ashan-cell-center">物料编号</th>
                                     <th><strong>物料名称</strong> <span class="ashan-req">*</span></th>
                                     <th>规格</th>
                                     <th class="ashan-cell-center">单位</th>
@@ -3560,7 +3912,7 @@ class ReimbursementPicker {
                             <tbody class="modal-inv-tbody"></tbody>
                             <tfoot>
                                 <tr>
-                                    <td colspan="4" class="ashan-cell-center">发票费用合计</td>
+                                    <td colspan="5" class="ashan-cell-center">发票费用合计</td>
                                     <td class="ashan-cell-right"><span class="ashan-foot-qty-val" id="reim-inv-qty-${invId}">0.00</span></td>
                                     <td></td>
                                     <td></td>
@@ -3575,6 +3927,7 @@ class ReimbursementPicker {
                             </tfoot>
                         </table>
                     </div>
+                </div>
                 </div>
             </div>
         `;
@@ -3628,6 +3981,8 @@ class ReimbursementPicker {
             : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today());
 
         this.set_card_tax_lock_state($card, false);
+        this.set_card_collapsed($card, false);
+        this.sync_toggle_all_cards_btn();
         $card.attr("data-source-pi", "");
         $card.removeData("quotaSnapshot");
         $card.removeAttr("data-checked-bill-no");
@@ -3699,11 +4054,20 @@ class ReimbursementPicker {
         const amtVal = initItem ? (flt(initItem.amount).toFixed(2)) : "";
         const taxAmtVal = initItem ? (flt(initItem.tax_amount).toFixed(2)) : "";
         const lineTotalVal = initItem ? (flt(initItem.line_total).toFixed(2)) : "";
-        const remarksVal = initItem ? (initItem.remarks || "") : "";
+        const curTitle = this.get_current_title_value();
+        const rawRemarksVal = initItem ? (initItem.remarks || "") : "";
+        const isDefaultOrEmptyRemark = !initItem || Boolean(initItem.remark_is_default) || !rawRemarksVal.trim() || (curTitle && rawRemarksVal.trim() === curTitle);
+        const remarksVal = isRemarkLocked
+            ? rawRemarksVal
+            : ((curTitle && (!initItem || initItem.remark_is_default || !rawRemarksVal.trim())) ? curTitle : rawRemarksVal);
+        const remarkAutoAttr = (!isRemarkLocked && isDefaultOrEmptyRemark) ? "1" : "0";
 
         const rowHtml = `
             <tr data-row-idx="${rowIdx}" data-source-pi="${esc(rowSourcePi)}" data-source-pi-item="${esc(rowSourcePiItem)}">
-                <td class="text-center font-bold text-muted">${rowIdx}</td>
+                <td class="text-center font-bold text-muted reim-row-seq-td">${rowIdx}</td>
+                <td class="ashan-cell-center reim-col-item-code-td">
+                    <span class="modal-row-item-code-display${codeVal ? '' : ' is-empty'}" title="${esc(codeVal || '待选')}">${esc(codeVal || "待选")}</span>
+                </td>
                 <td>
                     <div class="picker-suggest-wrapper">
                         <input type="text" class="reim-cell-input modal-row-item-input" placeholder="输入或选择物料..." value="${esc(nameVal)}" />
@@ -3737,7 +4101,7 @@ class ReimbursementPicker {
                     <input type="number" step="any" class="reim-cell-input number font-bold text-primary modal-row-line-total-input" placeholder="0.00" value="${lineTotalVal}" />
                 </td>
                 <td>
-                    <input type="text" class="reim-cell-input modal-row-remarks${isRemarkLocked ? ' ashan-po-input-readonly' : ''}" placeholder="必填用途/说明..." value="${esc(remarksVal)}" ${isRemarkLocked ? 'readonly tabindex="-1" title="源自关联采购发票明细，备注已锁定不可修改"' : ''} />
+                    <input type="text" class="reim-cell-input modal-row-remarks${isRemarkLocked ? ' ashan-po-input-readonly' : ''}" data-remark-auto="${remarkAutoAttr}" placeholder="必填用途/说明..." value="${esc(remarksVal)}" ${isRemarkLocked ? 'readonly tabindex="-1" title="源自关联采购发票明细，备注已锁定不可修改"' : ''} />
                 </td>
                 <td class="text-center">
                     <button type="button" class="ashan-btn-row-del reim-btn-delete-row" title="移除此行">移除</button>
@@ -3754,7 +4118,9 @@ class ReimbursementPicker {
         let subtotal = 0;
         let totalTax = 0;
 
-        $card.find(".modal-inv-tbody tr").each(function () {
+        $card.find(".modal-inv-tbody tr").each(function (idx) {
+            $(this).attr("data-row-idx", idx + 1);
+            $(this).find(".reim-row-seq-td").text(idx + 1);
             const qty = flt($(this).find(".modal-row-qty").val() || 0);
             const rate = flt($(this).find(".modal-row-rate").val() || 0);
             let amt = flt($(this).find(".modal-row-amount-input").val() || 0);
@@ -3778,6 +4144,7 @@ class ReimbursementPicker {
             this.refresh_card_tax_lock_banner($card);
         }
 
+        this.update_card_summary($card);
         this.recalculate_all();
     }
 
@@ -3788,6 +4155,7 @@ class ReimbursementPicker {
         const $wrap = this.creation.$wrapper || $("body");
         const $cards = $wrap.find(".reim-inv-card").length ? $wrap.find(".reim-inv-card") : $(".reim-inv-card");
 
+        const me = this;
         $cards.each(function () {
             invCount++;
             const invId = $(this).attr("id") ? $(this).attr("id").replace("reim-inv-card-", "") : "";
@@ -3816,6 +4184,7 @@ class ReimbursementPicker {
                 $(this).find(`#reim-inv-subtotal-${invId}`).text(format_currency(subtotal));
                 $(this).find(`#reim-inv-tax-${invId}`).text(format_currency(totalTax));
                 $(this).find(`#reim-inv-total-${invId}`).text(format_currency(totalAmt));
+                me.update_card_summary($(this));
             }
         });
 
@@ -4309,6 +4678,8 @@ class ReimbursementPicker {
             });
         } else {
             this.set_card_tax_lock_state($card, false);
+        this.set_card_collapsed($card, false);
+        this.sync_toggle_all_cards_btn();
         }
         if (cardData.invoice_no) {
             this.check_card_existing_bill_no($card, cardData.invoice_no);
@@ -4988,6 +5359,7 @@ class ReimbursementPicker {
                 tax_amount: taxAmt,
                 line_total: lineTotal,
                 remarks: "",
+                remark_is_default: true,
             });
         });
 
@@ -5054,32 +5426,36 @@ class ReimbursementPicker {
         const diffTax = flt(taxAmtTarget - curCardTax, 2);
         const isBalanced = Math.abs(diffTotal) < 0.01 && Math.abs(diffTax) < 0.01;
         const amtRuleText = isBalanced
-            ? `税额 ${format_currency(taxAmtTarget)}、价税合计 ${format_currency(totalAmt)} 已核对一致（明细可自由增删改与分摊税率）`
-            : `目标税额 ${format_currency(taxAmtTarget)}（差额 ${format_currency(diffTax)}）· 目标价税合计 ${format_currency(totalAmt)}（差额 ${format_currency(diffTotal)}）`;
+            ? `税 ${format_currency(taxAmtTarget)} · 合计 ${format_currency(totalAmt)} 已核对一致`
+            : `目标税 ${format_currency(taxAmtTarget)}（差 ${format_currency(diffTax)}）· 合计 ${format_currency(totalAmt)}（差 ${format_currency(diffTotal)}）`;
 
-        let statusDesc = `· 抬头已锁定 · ${amtRuleText}`;
+        $banner.toggleClass("is-unbalanced", !isBalanced);
+        let sellerPart = `销方：${esc(curSupp || sellerName || "-")}`;
         if (!sellerMatched && sellerName) {
             if (isAddChecked) {
-                statusDesc = `· 将于保存时新增供应商「${esc(sellerName)}」 · ${amtRuleText}`;
+                sellerPart = `保存新增供应商「${esc(sellerName)}」`;
             } else if (curSupp && curSupp !== "其他供应商") {
-                statusDesc = `· 原票销方：${esc(sellerName)}（已改选「${esc(curSupp)}」）· ${amtRuleText}`;
+                sellerPart = `原销方：${esc(sellerName)}（改用「${esc(curSupp)}」）`;
             } else {
-                statusDesc = `· 原票销方：${esc(sellerName)}（未在目录，暂填「其他供应商」）· ${amtRuleText}`;
+                sellerPart = `原销方：${esc(sellerName)}（暂填「其他供应商」）`;
             }
         }
 
         const pdfLinkHtml = taxPdf
-            ? `<a class="reim-tax-pdf-link" href="${esc(taxPdf)}" target="_blank" rel="noopener">查看原票 PDF</a>`
+            ? `<a class="reim-tax-pdf-link" href="${esc(taxPdf)}" target="_blank" rel="noopener">原票 PDF</a>`
             : "";
         $banner.html(`
             <div class="reim-tax-lock-info">
-                <strong>已关联税局发票</strong>
+                <strong>税票</strong>
                 <span class="font-mono">${esc(invNo)}</span>
-                <span>${statusDesc}</span>
+                <span class="reim-tax-lock-sep">|</span>
+                <span>${sellerPart}</span>
+                <span class="reim-tax-lock-sep">|</span>
+                <span>${amtRuleText}</span>
             </div>
             <div class="reim-tax-lock-actions">
                 ${pdfLinkHtml}
-                <button type="button" class="reim-btn-unlink-tax">解除关联</button>
+                <button type="button" class="reim-btn-unlink-tax">解除</button>
             </div>
         `);
     }
@@ -5173,11 +5549,7 @@ class ReimbursementPicker {
             (it) => it && (String(it.item_code || "").trim() === inputVal || String(it.item_name || "").trim() === inputVal)
         );
         if (matched) {
-            $row.find(".modal-row-item-code").val(matched.item_code);
-            $row.find(".modal-row-item-name").val(matched.item_name);
-            $row.find(".modal-row-item-input").val(matched.item_name);
-            $row.find(".modal-row-spec").val(matched.spec || "-");
-            $row.find(".modal-row-uom").val(matched.uom || "个");
+            this.apply_catalog_item_to_row($row, matched);
             return { valid: true, item_code: matched.item_code, item_name: matched.item_name };
         }
         return { valid: false, empty: false, inputVal };
@@ -5201,11 +5573,15 @@ class ReimbursementPicker {
 
         if (invType !== "无发票") {
             if (!supplier) {
+                this.set_card_collapsed($card, false);
+                this.sync_toggle_all_cards_btn();
                 flash_field_error($suppInput, `发票 #${cardIdx} 请先填写供应商`);
                 return { valid: false };
             }
             const invalidKeywords = ["无发票", "无票", "暂无", "没有", "未开", "null", "none"];
             if (!invoiceNo || invalidKeywords.some((kw) => invoiceNo.includes(kw)) || invoiceNo === "0" || invoiceNo === "无") {
+                this.set_card_collapsed($card, false);
+                this.sync_toggle_all_cards_btn();
                 flash_field_error($noInput, `发票 #${cardIdx} 请填写有效的真实发票号码`);
                 return { valid: false };
             }
@@ -5234,6 +5610,8 @@ class ReimbursementPicker {
         }
 
         if (!invoiceDate) {
+            this.set_card_collapsed($card, false);
+            this.sync_toggle_all_cards_btn();
             flash_field_error($dateInput, `发票 #${cardIdx} 请选择开票日期`);
             return { valid: false };
         }
@@ -5257,10 +5635,12 @@ class ReimbursementPicker {
             const $remarksInput = $row.find(".modal-row-remarks");
             const remarks = ($remarksInput.val() || "").trim();
 
-            if (!inputVal && rate <= 0 && !remarks) {
+            if (me.is_row_effectively_empty($row)) {
                 return;
             }
             if (!inputVal) {
+                me.set_card_collapsed($card, false);
+                me.sync_toggle_all_cards_btn();
                 flash_field_error($itemInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行请选择物料`);
                 rowErr = true;
                 return false;
@@ -5300,6 +5680,8 @@ class ReimbursementPicker {
             const taxAmtTarget = flt($card.attr("data-tax-amount") || 0, 2);
             const taxTotal = flt($card.attr("data-tax-total") || 0, 2);
             if (Math.abs(flt(cardTax, 2) - taxAmtTarget) >= 0.01) {
+                this.set_card_collapsed($card, false);
+                this.sync_toggle_all_cards_btn();
                 frappe.show_alert({
                     message: __("发票 #{0} 税额合计（{1}）与税局发票【{2}】税额（{3}）不一致。", [
                         cardIdx, format_currency(cardTax), taxNo, format_currency(taxAmtTarget),
@@ -5309,6 +5691,8 @@ class ReimbursementPicker {
                 return { valid: false };
             }
             if (Math.abs(flt(cardTotal, 2) - taxTotal) >= 0.01) {
+                this.set_card_collapsed($card, false);
+                this.sync_toggle_all_cards_btn();
                 frappe.show_alert({
                     message: __("发票 #{0} 价税合计（{1}）与税局发票【{2}】总额（{3}）不一致。", [
                         cardIdx, format_currency(cardTotal), taxNo, format_currency(taxTotal),
@@ -5487,8 +5871,8 @@ class ReimbursementPicker {
                 const $remarksInput = $row.find(".modal-row-remarks");
                 const remarks = $remarksInput.val().trim();
 
-                // 草稿：所有空行直接忽略，不做任何必填校验
-                if (!inputVal && rate <= 0 && !remarks) {
+                // 草稿：仅含自动同步标题的空行直接忽略，不做必填校验
+                if (me.is_row_effectively_empty($row)) {
                     return; // 跳过空行
                 }
 
@@ -5497,6 +5881,8 @@ class ReimbursementPicker {
                 if (inputVal) {
                     resolvedItem = me.resolve_row_catalog_item($row);
                     if (!resolvedItem.valid) {
+                        me.set_card_collapsed($card, false);
+                        me.sync_toggle_all_cards_btn();
                         flash_field_error($itemInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行物料【${inputVal}】不在物料库中，请从下拉列表选择或点击「新建物料」建档`);
                         hasErrors = true;
                         return false;
@@ -5506,17 +5892,23 @@ class ReimbursementPicker {
                 // 正式提交时：物料、数量/单价/备注必填
                 if (!isDraft) {
                     if (!inputVal) {
+                        me.set_card_collapsed($card, false);
+                        me.sync_toggle_all_cards_btn();
                         flash_field_error($itemInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行请选择物料`);
                         hasErrors = true;
                         return false;
                     }
                     const itemName = resolvedItem.item_name;
                     if (qty <= 0 || rate <= 0 || amount <= 0) {
+                        me.set_card_collapsed($card, false);
+                        me.sync_toggle_all_cards_btn();
                         flash_field_error($rateInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行【${itemName}】数量与单价必须大于 0`);
                         hasErrors = true;
                         return false;
                     }
                     if (!remarks) {
+                        me.set_card_collapsed($card, false);
+                        me.sync_toggle_all_cards_btn();
                         flash_field_error($remarksInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行【${itemName}】备注为必填项，请填写用途或明细说明`);
                         hasErrors = true;
                         return false;
@@ -5545,6 +5937,8 @@ class ReimbursementPicker {
 
             // 正式提交时至少需要 1 行明细，且若关联了税局发票，需保证税额与价税合计 1:1 一致
             if (!isDraft && !items.length) {
+                me.set_card_collapsed($card, false);
+                me.sync_toggle_all_cards_btn();
                 frappe.msgprint(__(`发票 #${cardIdx} 至少需要录入一行有效的明细。`));
                 hasErrors = true;
                 return false;
@@ -5560,6 +5954,8 @@ class ReimbursementPicker {
                 const cardSumTax = flt(items.reduce((s, it) => s + flt(it.tax_amount), 0), 2);
                 const cardSumTotal = flt(items.reduce((s, it) => s + flt(it.amount) + flt(it.tax_amount), 0), 2);
                 if (Math.abs(cardSumTax - taxTargetAmt) >= 0.01) {
+                    me.set_card_collapsed($card, false);
+                    me.sync_toggle_all_cards_btn();
                     frappe.msgprint(__("发票 #{0} 税额合计（{1}）与税局发票【{2}】税额（{3}）不一致，请调整一致后再保存。", [
                         cardIdx, format_currency(cardSumTax), linkedTaxNo, format_currency(taxTargetAmt),
                     ]));
@@ -5567,6 +5963,8 @@ class ReimbursementPicker {
                     return false;
                 }
                 if (Math.abs(cardSumTotal - taxTargetTotal) >= 0.01) {
+                    me.set_card_collapsed($card, false);
+                    me.sync_toggle_all_cards_btn();
                     frappe.msgprint(__("发票 #{0} 价税合计（{1}）与税局发票【{2}】总额（{3}）不一致，请调整一致后再保存。", [
                         cardIdx, format_currency(cardSumTotal), linkedTaxNo, format_currency(taxTargetTotal),
                     ]));
