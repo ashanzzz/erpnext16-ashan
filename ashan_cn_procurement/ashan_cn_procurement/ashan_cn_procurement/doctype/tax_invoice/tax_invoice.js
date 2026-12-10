@@ -19,7 +19,7 @@ frappe.ui.form.on('Tax Invoice', {
                         }
                     ], function(values) {
                         frappe.call({
-                            method: 'ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.abandon_tax_invoice',
+                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.abandon_tax_invoice',
                             args: {
                                 invoice_no: frm.doc.invoice_no,
                                 reason: values.reason,
@@ -38,7 +38,7 @@ frappe.ui.form.on('Tax Invoice', {
                 frm.add_custom_button(__('恢复为待录入'), function() {
                     frappe.confirm(__('确定将此发票恢复为待录入状态？系统将重新进行采购发票匹配。'), function() {
                         frappe.call({
-                            method: 'ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.restore_tax_invoice',
+                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.restore_tax_invoice',
                             args: { invoice_no: frm.doc.invoice_no },
                             callback: function(r) {
                                 if (r.message && r.message.ok) {
@@ -53,7 +53,7 @@ frappe.ui.form.on('Tax Invoice', {
 
             frm.add_custom_button(__('重新匹配 Purchase Invoice'), function() {
                 frappe.call({
-                    method: 'ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.rematch_tax_invoice',
+                    method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.rematch_tax_invoice',
                     args: { invoice_no: frm.doc.invoice_no },
                     callback: function(r) {
                         frappe.show_alert({ message: __('匹配状态已更新'), indicator: 'blue' });
@@ -66,7 +66,7 @@ frappe.ui.form.on('Tax Invoice', {
                 frm.add_custom_button(__('清理 PDF 附件'), function() {
                     frappe.confirm(__('仅删除原始 PDF 附件，发票号码、金额、明细与匹配记录将永久保留。确认清理？'), function() {
                         frappe.call({
-                            method: 'ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.delete_tax_invoice_pdf',
+                            method: 'ashan_cn_procurement.ashan_cn_procurement.page.tax_invoice_center.tax_invoice_center.delete_tax_invoice_pdf',
                             args: { invoice_no: frm.doc.invoice_no },
                             callback: function(r) {
                                 if (r.message && r.message.ok) {

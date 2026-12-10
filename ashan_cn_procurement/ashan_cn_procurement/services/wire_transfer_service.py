@@ -1690,6 +1690,7 @@ def create_wire_transfer_payment_entry(
     }
 
 
+@frappe.whitelist(methods=["POST"])
 def submit_draft_wire_transfer(pi_name: str) -> dict:
     """Submit a draft wire transfer purchase invoice and linked purchase receipt."""
     assert_doctype_permission("Purchase Invoice", "submit")

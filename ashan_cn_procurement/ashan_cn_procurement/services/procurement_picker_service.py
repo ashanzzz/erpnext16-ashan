@@ -4226,6 +4226,7 @@ def get_pending_payment_reimbursement_rows(companies: list[str], filters: dict) 
     return {"companies": companies, "count": len(rows), "rows": rows, "total_outstanding": flt(total_outstanding, 2)}
 
 
+@frappe.whitelist()
 def get_pending_payment_invoices(
     company: str | None = None,
     filters: dict | str | None = None,

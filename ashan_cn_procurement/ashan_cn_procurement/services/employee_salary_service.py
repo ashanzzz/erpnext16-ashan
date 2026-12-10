@@ -841,6 +841,7 @@ def generate_next_employee_no(company):
 	return f"{prefix}{next_seq:04d}"
 
 
+@frappe.whitelist(methods=["POST"])
 def create_employee_salary_profile(**kwargs):
 	"""新建员工薪酬档案"""
 	target_company = _require_company(kwargs.get("company"))
