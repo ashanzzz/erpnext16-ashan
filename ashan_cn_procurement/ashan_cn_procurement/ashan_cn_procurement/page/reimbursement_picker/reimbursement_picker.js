@@ -6036,6 +6036,7 @@ class ReimbursementPicker {
                         source_pi_item: ($row.attr("data-source-pi-item") || "").trim(),
                         source_tax_invoice: ($row.attr("data-source-tax-invoice") || "").trim(),
                         source_tax_item: ($row.attr("data-source-tax-item") || "").trim(),
+                        fuel_locked: $row.attr("data-fuel-locked") === "1",
                     });
                 }
             });

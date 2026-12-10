@@ -1293,7 +1293,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "source_pi_item": (row.get("source_pi_item") or "").strip(),
                 "source_tax_invoice": (row.get("source_tax_invoice") or tax_invoice_no or "").strip(),
                 "source_tax_item": (row.get("source_tax_item") or "").strip(),
-                "fuel_locked": bool(row.get("fuel_locked")),
+                "fuel_locked": bool((row.get("source_tax_item") or "").strip()),
                 "is_stock_item": is_stock,
                 "warehouse": default_warehouse if is_stock else None,
             })
@@ -1909,7 +1909,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             supp_display = OTHER_SUPPLIER if (item.supplier or "").strip() == LEGACY_OTHER_SUPPLIER else (item.supplier or "")
             invoices_map[inv_key] = {
                 "source_pi": effective_source_pi,
-                "tax_invoice_no": ti_meta.name if ti_meta else "",
+                "tax_invoice_no": ti_meta.name if ti_meta else ((getattr(item, "source_tax_invoice", None) or "").strip()),
                 "tax_invoice_tax_amount": flt(ti_meta.tax_amount or 0.0, 2) if ti_meta else 0.0,
                 "tax_invoice_total": flt(
                     (ti_meta.payable_total if ti_meta.payable_total is not None else ti_meta.invoice_grand_total)
@@ -1948,8 +1948,8 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             "item_name": item.item_name,
             "spec": item.description or "",
             "uom": "升" if fuel_locked else "个",
-            "qty": flt(item.qty, 2),
-            "rate": flt(item.rate, 2),
+            "qty": flt(item.qty, 4 if fuel_locked else 2),
+            "rate": flt(item.rate, 6 if fuel_locked else 2),
             "tax_rate": tax_rate,
             "amount": net_amount,
             "tax_amount": tax_amount,
@@ -2830,9 +2830,7 @@ def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[d
         source_name = (mapping.get("item_name") or fuel_line["item_name"]).strip()
         source_spec = (mapping.get("spec_model") or fuel_line["spec_model"]).strip()
         source_uom = (mapping.get("uom") or fuel_line["uom"]).strip()
-        expected_tax_rate = flt(getattr(source, "tax_rate", 0) or 0, 2)
-        if expected_tax_rate <= 0 and fuel_line["amount"] > 0 and fuel_line["tax_amount"] > 0:
-            expected_tax_rate = flt(fuel_line["tax_amount"] / fuel_line["amount"] * 100, 2)
+        expected_tax_rate = flt(_resolve_tax_invoice_row_tax_rate(source), 2)
         if row.get("item_code") != mapping.get("item_code"):
             frappe.throw(_("税局发票【{0}】成品油物料号已被修改，不能保存。" ).format(tax_invoice.name))
         if (row.get("item_name") or "").strip() != source_name:
@@ -2849,6 +2847,23 @@ def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[d
         expected_remark = (getattr(source, "source_note", None) or tax_invoice.display_summary or getattr(source, "item_name", "") or "").strip()
         if (row.get("remarks") or "").strip() != expected_remark:
             frappe.throw(_("税局发票【{0}】成品油明细备注已被修改，不能保存。" ).format(tax_invoice.name))
+
+
+def _resolve_tax_invoice_row_tax_rate(row) -> float:
+    """税局明细的税率字段是文本（如 ``13%``），统一解析成百分比数值。"""
+    raw = getattr(row, "tax_rate", None)
+    if raw in (None, ""):
+        raw = getattr(row, "tax_rate_text", None)
+    if isinstance(raw, str):
+        raw = raw.replace("%", "").replace("％", "").strip()
+    value = flt(raw or 0, 2)
+    if value > 0:
+        return value
+    amount = flt(getattr(row, "amount", 0) or 0, 2)
+    tax_amount = flt(getattr(row, "tax_amount", 0) or 0, 2)
+    if amount > 0 and tax_amount > 0:
+        return flt(tax_amount / amount * 100.0, 2)
+    return 0.0
 
 
 def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
@@ -2904,9 +2919,7 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
             )
         amt = flt(getattr(row, "amount", 0.0) or 0.0, 2)
         tax_amt = flt(getattr(row, "tax_amount", 0.0) or 0.0, 2)
-        tax_rate = flt(getattr(row, "tax_rate", 0.0) or 0.0, 2)
-        if tax_rate <= 0.0 and tax_amt > 0.0 and amt > 0.0:
-            tax_rate = flt(tax_amt / amt * 100.0, 2)
+        tax_rate = _resolve_tax_invoice_row_tax_rate(row)
         qty = flt(getattr(row, "quantity", None) or 1.0, 4) or 1.0
         rate = flt(getattr(row, "unit_price", None) or (amt / qty if qty > 0 else amt), 4)
         line_total = flt(getattr(row, "line_total", None) or (amt + tax_amt), 2)
