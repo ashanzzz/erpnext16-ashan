@@ -818,6 +818,40 @@
       "permission_guard": "assert_company_access + Purchase Invoice check_permission('read') + get_purchase_invoices_quota_map",
       "company_scope": "required",
       "reason": "Build pre-filled Settlement Modal cards from submitted Purchase Invoices with remaining quota and locked source remarks."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.get_pending_payment_invoices",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "_assert_stage_access('pi_to_pay', 'read') plus _resolve_companies company scope",
+      "company_scope": "required",
+      "reason": "Expose existing Stage 4 payment detail query already called by procurement_workbench.js."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.employee_salary_service.create_employee_salary_profile",
+      "domain": "payroll_qifu",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "_check_payroll_permission('write', target_company) plus _require_company and _validate_payload_company",
+      "company_scope": "required",
+      "reason": "Expose existing Qifu employee salary profile creation API already called via POST from qifu_hr_salary_workbench.js."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.wire_transfer_service.submit_draft_wire_transfer",
+      "domain": "other_business",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "assert_doctype_permission('Purchase Invoice', 'submit') plus assert_company_access and assert_standard_lifecycle_permissions",
+      "company_scope": "required",
+      "reason": "Expose existing draft wire transfer submission API called by wire_transfer_picker.js drawer action."
     }
   ]
 }
