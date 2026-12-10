@@ -1038,6 +1038,10 @@ def get_procurement_flow_node_records(
             per_bill = flt(r.per_billed)
             if r.docstatus == 0:
                 status_label = "草稿"
+            elif per_rec < 99.9 and per_bill >= 99.9:
+                status_label = "已开票 · 待入库"
+            elif per_rec < 99.9 and per_bill > 0.01:
+                status_label = "采购中 · 部分开票"
             elif per_rec < 99.9:
                 status_label = "采购中 · 待入库"
             elif per_bill < 99.9:
@@ -1060,7 +1064,7 @@ def get_procurement_flow_node_records(
                 "steps": [
                     {"label": "采购下单", "state": "active" if r.docstatus == 0 else "done"},
                     {"label": "采购入库", "state": "done" if per_rec >= 99.9 else ("active" if r.docstatus == 1 else "pending")},
-                    {"label": "采购发票", "state": "done" if per_bill >= 99.9 else ("active" if per_rec > 0 else "pending")},
+                    {"label": "采购发票", "state": "done" if per_bill >= 99.9 else ("active" if (per_rec > 0 or per_bill > 0) else "pending")},
                     {"label": "结算付款", "state": "pending"},
                 ],
             })

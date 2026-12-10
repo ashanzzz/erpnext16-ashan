@@ -56,7 +56,275 @@ def ensure_other_supplier() -> str:
 
 
 class AshanPurchaseInvoice(PurchaseInvoice):
-    """Allow cross-supplier Purchase Receipt billing exclusively for 无发票 + 无票供应商."""
+    """Allow cross-supplier Purchase Receipt billing and tax-inclusive PO/PR tax separation."""
+
+    @staticmethod
+    def _is_tax_inclusive_ref_match(pi_row, parent_total_taxes, ref_rate, ref_amount=None):
+        """Return True when a Purchase Invoice item cleanly separates tax out of a zero-tax PO/PR row."""
+        if flt(parent_total_taxes) > 0.0001:
+            return False
+        has_separated_tax = flt(pi_row.get("custom_tax_rate")) > 0 or flt(pi_row.get("custom_tax_amount")) > 0
+        if not has_separated_tax:
+            return False
+        gross_rate = flt(pi_row.get("custom_gross_rate"))
+        gross_amt = flt(pi_row.get("custom_gross_amount"))
+        qty = flt(pi_row.get("qty"))
+        if gross_rate > 0 and abs(gross_rate - flt(ref_rate)) < 0.02:
+            return True
+        if qty > 0 and gross_amt > 0 and abs(gross_amt - flt(qty * flt(ref_rate), 2)) <= 0.05:
+            return True
+        if ref_amount is not None and gross_amt > 0 and qty > 0 and abs(gross_amt - flt(ref_amount)) <= 0.05:
+            if abs(gross_amt / qty - flt(ref_rate)) < 0.05:
+                return True
+        return False
+
+    @classmethod
+    def _resolve_effective_billed_amt(cls, pii, parent_total_taxes, ref_rate, ref_amount=None) -> float:
+        """Return custom_gross_amount when a tax-split PI bills a zero-tax inclusive PO/PR row."""
+        billed = flt(pii.get("amount"))
+        if (
+            ref_rate is not None
+            and (
+                abs(flt(ref_rate) - flt(pii.get("rate"))) >= 0.01
+                or (ref_amount is not None and abs(flt(ref_amount) - flt(pii.get("amount"))) >= 0.01)
+            )
+            and cls._is_tax_inclusive_ref_match(pii, parent_total_taxes, ref_rate, ref_amount)
+        ):
+            return flt(pii.get("custom_gross_amount"))
+        return billed
+
+    @staticmethod
+    def _fetch_ref_taxes_and_items(ref_dt, parent_names, detail_names):
+        if ref_dt == "Purchase Order":
+            parents = frappe.db.sql(
+                """
+                SELECT name, total_taxes_and_charges
+                FROM `tabPurchase Order`
+                WHERE name IN %(names)s
+                """,
+                {"names": tuple(parent_names)},
+                as_dict=True,
+            )
+            items = frappe.db.sql(
+                """
+                SELECT name, parent, rate, amount
+                FROM `tabPurchase Order Item`
+                WHERE name IN %(names)s
+                """,
+                {"names": tuple(detail_names)},
+                as_dict=True,
+            )
+        elif ref_dt == "Purchase Receipt":
+            parents = frappe.db.sql(
+                """
+                SELECT name, total_taxes_and_charges
+                FROM `tabPurchase Receipt`
+                WHERE name IN %(names)s
+                """,
+                {"names": tuple(parent_names)},
+                as_dict=True,
+            )
+            items = frappe.db.sql(
+                """
+                SELECT name, parent, rate, amount
+                FROM `tabPurchase Receipt Item`
+                WHERE name IN %(names)s
+                """,
+                {"names": tuple(detail_names)},
+                as_dict=True,
+            )
+        else:
+            parents, items = [], []
+
+        return (
+            {row.name: flt(row.total_taxes_and_charges) for row in parents},
+            {row.name: row for row in items},
+        )
+
+    def validate_rate_with_reference_doc(self, ref_details):
+        for ref_dt, ref_dn_field, ref_link_field in ref_details:
+            linked_items = [
+                d for d in (self.get("items") or []) if d.get(ref_dn_field) and d.get(ref_link_field)
+            ]
+            if not linked_items:
+                continue
+
+            parent_names = sorted({d.get(ref_dn_field) for d in linked_items})
+            detail_names = sorted({d.get(ref_link_field) for d in linked_items})
+            parent_taxes, ref_rows = self._fetch_ref_taxes_and_items(ref_dt, parent_names, detail_names)
+
+            saved_rates = []
+            try:
+                for d in linked_items:
+                    ref_row = ref_rows.get(d.get(ref_link_field))
+                    if not ref_row:
+                        continue
+                    p_tax = parent_taxes.get(d.get(ref_dn_field), 0.0)
+                    if self._is_tax_inclusive_ref_match(d, p_tax, ref_row.rate, ref_row.amount):
+                        saved_rates.append((d, d.rate))
+                        d.rate = ref_row.rate
+                super().validate_rate_with_reference_doc([[ref_dt, ref_dn_field, ref_link_field]])
+            finally:
+                for d, orig_rate in saved_rates:
+                    d.rate = orig_rate
+
+    def get_pr_details_billed_amt(self):
+        pr_details = sorted({d.get("pr_detail") for d in (self.get("items") or []) if d.get("pr_detail")})
+        if not pr_details:
+            return {}
+
+        pri_rows_list = frappe.db.sql(
+            """
+            SELECT name, parent, rate, amount
+            FROM `tabPurchase Receipt Item`
+            WHERE name IN %(names)s
+            """,
+            {"names": tuple(pr_details)},
+            as_dict=True,
+        )
+        pri_rows = {row.name: row for row in pri_rows_list}
+        pr_names = sorted({row.parent for row in pri_rows.values() if row.parent})
+        pr_taxes = (
+            {
+                row.name: flt(row.total_taxes_and_charges)
+                for row in frappe.db.sql(
+                    """
+                    SELECT name, total_taxes_and_charges
+                    FROM `tabPurchase Receipt`
+                    WHERE name IN %(names)s
+                    """,
+                    {"names": tuple(pr_names)},
+                    as_dict=True,
+                )
+            }
+            if pr_names
+            else {}
+        )
+        pii_rows = frappe.db.sql(
+            """
+            SELECT pr_detail, qty, rate, amount,
+                   custom_tax_rate, custom_tax_amount,
+                   custom_gross_rate, custom_gross_amount
+            FROM `tabPurchase Invoice Item`
+            WHERE pr_detail IN %(names)s AND docstatus = 1
+            """,
+            {"names": tuple(pr_details)},
+            as_dict=True,
+        )
+
+        pr_details_billed_amt = {}
+        for pii in pii_rows:
+            pri = pri_rows.get(pii.pr_detail)
+            billed = self._resolve_effective_billed_amt(
+                pii,
+                pr_taxes.get(pri.parent, 0.0) if pri else 0.0,
+                pri.rate if pri else None,
+                pri.amount if pri else None,
+            )
+            pr_details_billed_amt[pii.pr_detail] = pr_details_billed_amt.get(pii.pr_detail, 0.0) + billed
+
+        return pr_details_billed_amt
+
+    def on_submit(self):
+        from ashan_cn_procurement.services.procurement_picker_service import (
+            backfill_po_from_purchase_invoice,
+        )
+
+        backfill_po_from_purchase_invoice(self)
+        super().on_submit()
+
+    def update_billing_status_in_pr(self, update_modified=True):
+        super().update_billing_status_in_pr(update_modified=update_modified)
+        if self.is_return and not self.update_billed_amount_in_purchase_receipt:
+            return
+        po_details = sorted({
+            d.get("po_detail")
+            for d in (self.get("items") or [])
+            if d.get("po_detail") and not d.get("pr_detail")
+        })
+        if po_details:
+            reconcile_po_billed_amt_on_prs(po_details, update_modified=update_modified)
+
+    def update_qty(self, update_modified=True):
+        super().update_qty(update_modified=update_modified)
+        po_details = sorted({d.get("po_detail") for d in (self.get("items") or []) if d.get("po_detail")})
+        if not po_details or not getattr(self, "status_updater", None):
+            return
+
+        poi_rows_list = frappe.db.sql(
+            """
+            SELECT name, parent, rate, amount
+            FROM `tabPurchase Order Item`
+            WHERE name IN %(names)s
+            """,
+            {"names": tuple(po_details)},
+            as_dict=True,
+        )
+        poi_rows = {row.name: row for row in poi_rows_list}
+        po_names = sorted({row.parent for row in poi_rows.values() if row.parent})
+        po_taxes = (
+            {
+                row.name: flt(row.total_taxes_and_charges)
+                for row in frappe.db.sql(
+                    """
+                    SELECT name, total_taxes_and_charges
+                    FROM `tabPurchase Order`
+                    WHERE name IN %(names)s
+                    """,
+                    {"names": tuple(po_names)},
+                    as_dict=True,
+                )
+            }
+            if po_names
+            else {}
+        )
+        tax_inclusive_po_details = [
+            name for name, row in poi_rows.items() if po_taxes.get(row.parent, 0.0) <= 0.0001
+        ]
+        if not tax_inclusive_po_details:
+            return
+
+        pii_rows = frappe.db.sql(
+            """
+            SELECT pii.po_detail, pii.parent, pii.qty, pii.rate, pii.amount,
+                   pii.custom_tax_rate, pii.custom_tax_amount,
+                   pii.custom_gross_rate, pii.custom_gross_amount
+            FROM `tabPurchase Invoice Item` pii
+            INNER JOIN `tabPurchase Invoice` pi ON pi.name = pii.parent
+            WHERE pii.po_detail IN %(po_details)s
+              AND (pi.docstatus = 1 OR pi.name = %(cur_name)s)
+              AND (pi.is_return = 0 OR pi.update_billed_amount_in_purchase_order = 1)
+            """,
+            {"po_details": tuple(tax_inclusive_po_details), "cur_name": self.name or ""},
+            as_dict=True,
+        )
+        if cint(self.docstatus) != 1:
+            pii_rows = [r for r in pii_rows if r.parent != self.name]
+
+        totals_by_po_detail = {name: 0.0 for name in tax_inclusive_po_details}
+        for pii in pii_rows:
+            poi = poi_rows.get(pii.po_detail)
+            billed = self._resolve_effective_billed_amt(
+                pii,
+                0.0,
+                poi.rate if poi else None,
+                poi.amount if poi else None,
+            )
+            totals_by_po_detail[pii.po_detail] += billed
+
+        changed = False
+        for po_detail, total_billed in totals_by_po_detail.items():
+            frappe.db.set_value(
+                "Purchase Order Item",
+                po_detail,
+                "billed_amt",
+                total_billed,
+                update_modified=update_modified,
+            )
+            changed = True
+
+        if changed:
+            self._update_percent_field_in_targets(self.status_updater[0], update_modified)
 
     def validate_with_previous_doc(self):
         inv_type = (self.get("custom_invoice_type") or "").strip()
@@ -97,6 +365,147 @@ class AshanPurchaseInvoice(PurchaseInvoice):
                 )
             return
         super().validate_with_previous_doc()
+
+
+def reconcile_po_billed_amt_on_prs(po_details: list[str], pr_doc=None, update_modified: bool = True) -> list[str]:
+    """Align PR.billed_amt when tax-inclusive PRs are billed via PO-level tax-separated Purchase Invoices."""
+    po_detail_names = sorted({str(x).strip() for x in (po_details or []) if str(x or "").strip()})
+    if not po_detail_names:
+        return []
+
+    pr_details = frappe.db.sql(
+        """
+        SELECT pri.name, pri.parent, pri.qty, pri.amount, pri.rate, pri.billed_amt,
+               pri.purchase_order_item, COALESCE(pr.total_taxes_and_charges, 0) AS pr_total_taxes
+        FROM `tabPurchase Receipt Item` pri
+        INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
+        WHERE pri.purchase_order_item IN %(po_details)s
+          AND pr.docstatus = 1
+          AND pr.is_return = 0
+        ORDER BY TIMESTAMP(pr.posting_date, pr.posting_time) ASC, pr.name ASC, pri.idx ASC
+        """,
+        {"po_details": tuple(po_detail_names)},
+        as_dict=True,
+    )
+    if not pr_details:
+        return []
+
+    if not any(flt(r.pr_total_taxes) <= 0.0001 for r in pr_details):
+        return []
+
+    po_pii_rows = frappe.db.sql(
+        """
+        SELECT pii.name, pii.po_detail, pii.qty, pii.rate, pii.amount,
+               pii.custom_tax_rate, pii.custom_tax_amount,
+               pii.custom_gross_rate, pii.custom_gross_amount
+        FROM `tabPurchase Invoice Item` pii
+        INNER JOIN `tabPurchase Invoice` pi ON pi.name = pii.parent
+        WHERE pii.po_detail IN %(po_details)s
+          AND pi.docstatus = 1
+          AND COALESCE(pii.pr_detail, '') = ''
+          AND pi.update_stock = 0
+          AND (pi.is_return = 0 OR pi.update_billed_amount_in_purchase_order = 1)
+        ORDER BY pi.posting_date ASC, pi.name ASC, pii.idx ASC
+        """,
+        {"po_details": tuple(po_detail_names)},
+        as_dict=True,
+    )
+    if not po_pii_rows or not any(
+        flt(r.custom_tax_rate) > 0 or flt(r.custom_tax_amount) > 0 for r in po_pii_rows
+    ):
+        return []
+
+    from erpnext.accounts.doctype.purchase_invoice.purchase_invoice import (
+        set_qty_and_amount_net_of_returns,
+    )
+    from erpnext.stock.doctype.purchase_receipt.purchase_receipt import (
+        update_billing_percentage,
+    )
+
+    set_qty_and_amount_net_of_returns(pr_details)
+    pri_names = [row.name for row in pr_details]
+    pr_row_map = {row.name: row for row in pr_details}
+    direct_pii_rows = frappe.db.sql(
+        """
+        SELECT pii.pr_detail, pii.qty, pii.rate, pii.amount,
+               pii.custom_tax_rate, pii.custom_tax_amount,
+               pii.custom_gross_rate, pii.custom_gross_amount
+        FROM `tabPurchase Invoice Item` pii
+        INNER JOIN `tabPurchase Invoice` pi ON pi.name = pii.parent
+        WHERE pii.pr_detail IN %(pri_names)s
+          AND pi.docstatus = 1
+        """,
+        {"pri_names": tuple(pri_names)},
+        as_dict=True,
+    )
+    direct_billed_map: dict[str, float] = {}
+    for pii in direct_pii_rows:
+        pri = pr_row_map.get(pii.pr_detail)
+        eff = AshanPurchaseInvoice._resolve_effective_billed_amt(
+            pii,
+            flt(pri.pr_total_taxes) if pri else 0.0,
+            pri.rate if pri else None,
+            pri.amount if pri else None,
+        )
+        direct_billed_map[pii.pr_detail] = direct_billed_map.get(pii.pr_detail, 0.0) + eff
+
+    po_pool: dict[str, list] = {}
+    for r in po_pii_rows:
+        r._rem_factor = 1.0
+        po_pool.setdefault(r.po_detail, []).append(r)
+
+    updated_prs: list[str] = []
+    for pri in pr_details:
+        direct_billed = flt(direct_billed_map.get(pri.name, 0.0))
+        new_billed = direct_billed
+        pool_rows = po_pool.get(pri.purchase_order_item, [])
+        if pool_rows and direct_billed < flt(pri.net_amount):
+            rem_qty_sum = sum(flt(r.qty) * r._rem_factor for r in pool_rows if r._rem_factor > 1e-9)
+            eff_amt_sum = sum(
+                AshanPurchaseInvoice._resolve_effective_billed_amt(
+                    r, flt(pri.pr_total_taxes), pri.rate, pri.amount
+                ) * r._rem_factor
+                for r in pool_rows
+                if r._rem_factor > 1e-9
+            )
+            if eff_amt_sum > 0.0001:
+                if not direct_billed and rem_qty_sum > flt(pri.net_qty) > 0:
+                    add_amt = flt(eff_amt_sum * flt(pri.net_qty)) / flt(rem_qty_sum)
+                    consume_ratio = min(1.0, flt(pri.net_qty) / flt(rem_qty_sum))
+                else:
+                    pending_to_bill = flt(pri.net_amount) - direct_billed
+                    add_amt = min(pending_to_bill, eff_amt_sum)
+                    consume_ratio = min(1.0, add_amt / eff_amt_sum)
+                new_billed += add_amt
+                for r in pool_rows:
+                    r._rem_factor = max(0.0, r._rem_factor * (1.0 - consume_ratio))
+
+        if abs(flt(pri.billed_amt) - flt(new_billed)) > 0.005:
+            new_billed_val = flt(new_billed, frappe.get_precision("Purchase Receipt Item", "billed_amt") or 2)
+            if pr_doc and pri.parent == pr_doc.name:
+                target_row = next((it for it in pr_doc.items if it.name == pri.name), None)
+                if target_row:
+                    target_row.db_set("billed_amt", new_billed_val, update_modified=update_modified)
+            else:
+                frappe.db.set_value(
+                    "Purchase Receipt Item",
+                    pri.name,
+                    "billed_amt",
+                    new_billed_val,
+                    update_modified=update_modified,
+                )
+            updated_prs.append(pri.parent)
+
+    adjust_incoming_rate = frappe.db.get_single_value(
+        "Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate"
+    )
+    for pr_name in set(updated_prs):
+        target_pr = pr_doc if (pr_doc and pr_name == pr_doc.name) else frappe.get_lazy_doc("Purchase Receipt", pr_name)
+        update_billing_percentage(
+            target_pr, update_modified=update_modified, adjust_incoming_rate=adjust_incoming_rate
+        )
+
+    return sorted(set(updated_prs))
 
 
 def enforce_no_invoice_supplier_and_zero_tax(doc):
@@ -321,84 +730,115 @@ def calculate_china_line_taxes(doc, method=None):
     def to_base(value, precision=2):
         return flt(flt(value) * conversion_rate, precision)
 
+    def _is_vat_tax_row(t, target_vat_acc):
+        return bool(
+            (target_vat_acc and t.account_head == target_vat_acc)
+            or "进项" in (t.description or "")
+            or "VAT" in (t.description or "")
+        )
+
+    def _assign_item_amounts(it, net_r, net_a, gross_r, gross_a, tax_a):
+        it.custom_gross_rate = gross_r
+        it.custom_gross_amount = gross_a
+        it.rate = net_r
+        it.base_rate = to_base(net_r, 9)
+        it.amount = net_a
+        it.base_amount = to_base(net_a, 2)
+        it.net_rate = net_r
+        it.net_amount = net_a
+        it.base_net_rate = to_base(net_r, 9)
+        it.base_net_amount = to_base(net_a, 2)
+        it.custom_tax_amount = tax_a
+
     for item in doc.items:
         qty = flt(item.qty) or 1.0
-        tax_rate = 0.0 if is_no_invoice else (
-            flt(item.custom_tax_rate) if (item.custom_tax_rate is not None and item.custom_tax_rate != "") else 13.0
-        )
+        has_explicit_tax_rate = item.custom_tax_rate is not None and item.custom_tax_rate != ""
+        tax_rate = 0.0 if is_no_invoice else (flt(item.custom_tax_rate) if has_explicit_tax_rate else 13.0)
         item.custom_tax_rate = tax_rate
 
+        pres_net = flt(item.amount, 2)
+        pres_tax = flt(item.custom_tax_amount, 2)
+        pres_gross = flt(item.custom_gross_amount, 2)
+        has_pres_tax = item.custom_tax_amount is not None and item.custom_tax_amount != ""
+        tax_matches_rate = (
+            abs(pres_tax) <= 0.01
+            if tax_rate == 0.0
+            else abs(pres_tax - flt(pres_net * (tax_rate / 100.0), 2)) <= 0.05
+        )
+
+        # 0. 调用方显式传入对齐的净额/税额/价税合计三元组（保留税票尾差微调，不丢失 0% 或 9 位单价精度）
+        if (
+            pres_net > 0
+            and has_pres_tax
+            and pres_gross > 0
+            and abs((pres_net + pres_tax) - pres_gross) <= 0.02
+            and (not is_no_invoice or pres_tax == 0)
+            and tax_matches_rate
+        ):
+            net_amount = pres_net
+            tax_amount = flt(pres_gross - net_amount, 2)
+            gross_amount = pres_gross
+            net_rate = (
+                flt(item.rate, 9)
+                if flt(item.rate) > 0 and abs(flt(qty * flt(item.rate), 2) - net_amount) <= 0.02
+                else flt(net_amount / qty, 9)
+            )
+            gross_rate = (
+                flt(item.custom_gross_rate, 9)
+                if flt(item.custom_gross_rate) > 0
+                and abs(flt(qty * flt(item.custom_gross_rate), 2) - gross_amount) <= 0.02
+                else flt(gross_amount / qty, 9)
+            )
+            _assign_item_amounts(item, net_rate, net_amount, gross_rate, gross_amount, tax_amount)
+
         # 1. 录入了价税合计 (custom_gross_amount)
-        if flt(item.custom_gross_amount) > 0 and (not flt(item.custom_gross_rate) or flt(item.custom_gross_amount) != flt(qty * flt(item.custom_gross_rate), 2)):
+        elif flt(item.custom_gross_amount) > 0 and (
+            not flt(item.custom_gross_rate)
+            or abs(flt(item.custom_gross_amount, 2) - flt(qty * flt(item.custom_gross_rate), 2)) > 0.01
+        ):
             gross_amount = flt(item.custom_gross_amount, 2)
-            gross_rate = flt(gross_amount / qty, 4)
-            pres_net = flt(item.amount, 2)
-            pres_tax = flt(item.custom_tax_amount, 2)
-            if pres_net > 0 and pres_tax > 0 and abs((pres_net + pres_tax) - gross_amount) <= 0.02:
+            gross_rate = flt(gross_amount / qty, 9)
+            if (
+                not is_no_invoice
+                and pres_net > 0
+                and pres_tax > 0
+                and abs((pres_net + pres_tax) - gross_amount) <= 0.02
+                and (not has_explicit_tax_rate or tax_rate > 0)
+                and (not has_explicit_tax_rate or tax_matches_rate)
+            ):
                 net_amount = pres_net
                 tax_amount = flt(gross_amount - net_amount, 2)
                 if tax_rate <= 0 and net_amount > 0 and tax_amount > 0:
                     tax_rate = flt(tax_amount / net_amount * 100.0, 2)
                     item.custom_tax_rate = tax_rate
             else:
-                net_amount = flt(gross_amount / (1.0 + tax_rate / 100.0), 2) if tax_rate >= 0 else gross_amount
+                net_amount = flt(gross_amount / (1.0 + tax_rate / 100.0), 2) if tax_rate > 0 else gross_amount
                 tax_amount = flt(gross_amount - net_amount, 2)
-            net_rate = flt(net_amount / qty, 4)
-
-            item.custom_gross_rate = gross_rate
-            item.rate = net_rate
-            item.base_rate = to_base(net_rate, 4)
-            item.amount = net_amount
-            item.base_amount = to_base(net_amount, 2)
-            item.net_rate = net_rate
-            item.net_amount = net_amount
-            item.base_net_rate = to_base(net_rate, 4)
-            item.base_net_amount = to_base(net_amount, 2)
-            item.custom_tax_amount = tax_amount
+            net_rate = flt(net_amount / qty, 9)
+            _assign_item_amounts(item, net_rate, net_amount, gross_rate, gross_amount, tax_amount)
 
         # 2. 录入了含税单价 (custom_gross_rate)
         elif flt(item.custom_gross_rate) > 0:
-            gross_rate = flt(item.custom_gross_rate)
+            gross_rate = flt(item.custom_gross_rate, 9)
             gross_amount = flt(qty * gross_rate, 2)
-            net_amount = flt(gross_amount / (1.0 + tax_rate / 100.0), 2) if tax_rate >= 0 else gross_amount
-            net_rate = flt(net_amount / qty, 4)
+            net_amount = flt(gross_amount / (1.0 + tax_rate / 100.0), 2) if tax_rate > 0 else gross_amount
+            net_rate = flt(net_amount / qty, 9)
             tax_amount = flt(gross_amount - net_amount, 2)
-
-            item.rate = net_rate
-            item.base_rate = to_base(net_rate, 4)
-            item.amount = net_amount
-            item.base_amount = to_base(net_amount, 2)
-            item.net_rate = net_rate
-            item.net_amount = net_amount
-            item.base_net_rate = to_base(net_rate, 4)
-            item.base_net_amount = to_base(net_amount, 2)
-            item.custom_gross_amount = gross_amount
-            item.custom_tax_amount = tax_amount
+            _assign_item_amounts(item, net_rate, net_amount, gross_rate, gross_amount, tax_amount)
 
         # 3. 录入了不含税单价 (rate)
         elif flt(item.rate) > 0:
-            net_rate = flt(item.rate)
+            net_rate = flt(item.rate, 9)
             net_amount = flt(qty * net_rate, 2)
-            pres_tax = flt(item.custom_tax_amount, 2)
-            if tax_rate <= 0 and pres_tax > 0 and net_amount > 0:
+            if not is_no_invoice and not has_explicit_tax_rate and pres_tax > 0 and net_amount > 0:
                 tax_amount = pres_tax
                 tax_rate = flt(tax_amount / net_amount * 100.0, 2)
                 item.custom_tax_rate = tax_rate
             else:
                 tax_amount = flt(net_amount * (tax_rate / 100.0), 2)
             gross_amount = flt(net_amount + tax_amount, 2)
-            gross_rate = flt(gross_amount / qty, 4)
-
-            item.base_rate = to_base(net_rate, 4)
-            item.amount = net_amount
-            item.base_amount = to_base(net_amount, 2)
-            item.net_rate = net_rate
-            item.net_amount = net_amount
-            item.base_net_rate = to_base(net_rate, 4)
-            item.base_net_amount = to_base(net_amount, 2)
-            item.custom_gross_rate = gross_rate
-            item.custom_gross_amount = gross_amount
-            item.custom_tax_amount = tax_amount
+            gross_rate = flt(gross_amount / qty, 9)
+            _assign_item_amounts(item, net_rate, net_amount, gross_rate, gross_amount, tax_amount)
 
         net_total += flt(item.amount, 2)
         total_tax += flt(item.custom_tax_amount, 2)
@@ -416,9 +856,12 @@ def calculate_china_line_taxes(doc, method=None):
     # 同步原生 taxes 子表
     vat_acc = get_company_vat_account(doc.company)
     if total_tax > 0 and vat_acc:
+        kept_taxes = []
         has_vat = False
-        for t in (doc.taxes or []):
-            if t.account_head == vat_acc or "进项" in (t.description or "") or "VAT" in (t.description or ""):
+        for t in doc.taxes or []:
+            if _is_vat_tax_row(t, vat_acc):
+                if has_vat:
+                    continue
                 t.charge_type = "Actual"
                 t.account_head = vat_acc
                 t.tax_amount = total_tax
@@ -429,8 +872,11 @@ def calculate_china_line_taxes(doc, method=None):
                 t.base_total = to_base(grand_total)
                 t.description = "进项税额 (增值税)"
                 has_vat = True
-                break
-        
+            kept_taxes.append(t)
+
+        if len(kept_taxes) != len(doc.taxes or []):
+            doc.set("taxes", kept_taxes)
+
         if not has_vat:
             doc.append("taxes", {
                 "charge_type": "Actual",
@@ -445,6 +891,10 @@ def calculate_china_line_taxes(doc, method=None):
                 "category": "Total",
                 "add_deduct_tax": "Add"
             })
+    elif total_tax <= 0 and (doc.taxes or []):
+        kept_taxes = [t for t in (doc.taxes or []) if not _is_vat_tax_row(t, vat_acc)]
+        if len(kept_taxes) != len(doc.taxes or []):
+            doc.set("taxes", kept_taxes)
     
     doc.total_taxes_and_charges = total_tax
     doc.base_total_taxes_and_charges = to_base(total_tax)

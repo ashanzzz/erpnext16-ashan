@@ -414,6 +414,388 @@ class TestProcurementPicker(unittest.TestCase):
         finally:
             frappe.db.rollback()
 
+    def test_05_unreceived_po_invoicing_and_mixed_pr_flows(self):
+        """Verify unreceived PO invoicing, free-item exclusion, mixed PR+PO PI, and FIFO PR reconciliation."""
+        from ashan_cn_procurement.overrides.purchase_invoice_tax import NO_INVOICE_SUPPLIER
+        from ashan_cn_procurement.services.procurement_picker_service import (
+            get_pending_purchase_receipt_docs,
+            get_pending_purchase_receipt_items,
+            make_purchase_invoices_from_pr_items,
+            make_purchase_receipts_from_po_items,
+        )
+
+        item_codes = frappe.get_all(
+            "Item",
+            filters={"is_stock_item": 1, "disabled": 0},
+            pluck="name",
+            limit=2,
+        )
+        warehouse = frappe.db.get_value("Warehouse", {"company": self.company, "is_group": 0}, "name")
+        sup = frappe.db.get_value(
+            "Supplier",
+            {"disabled": 0, "name": ["!=", NO_INVOICE_SUPPLIER]},
+            "name",
+        )
+        self.assertTrue(len(item_codes) >= 1 and warehouse and sup)
+        item_a = item_codes[0]
+        item_free = item_codes[1] if len(item_codes) > 1 else item_codes[0]
+
+        try:
+            # 1) Unreceived PO with regular row + free item row
+            po1 = frappe.get_doc({
+                "doctype": "Purchase Order",
+                "company": self.company,
+                "supplier": sup,
+                "transaction_date": "2026-11-18",
+                "schedule_date": "2026-11-18",
+                "items": [
+                    {
+                        "item_code": item_a,
+                        "qty": 10,
+                        "rate": 100,
+                        "schedule_date": "2026-11-18",
+                        "warehouse": warehouse,
+                    },
+                    {
+                        "item_code": item_free,
+                        "qty": 2,
+                        "rate": 0,
+                        "is_free_item": 1,
+                        "schedule_date": "2026-11-18",
+                        "warehouse": warehouse,
+                    },
+                ],
+            })
+            po1.insert()
+            po1.submit()
+            poi_main = po1.items[0]
+            poi_free = po1.items[1]
+
+            docs_all = get_pending_purchase_receipt_docs(
+                self.company, {"po_names": [po1.name], "source_type": "po"}
+            )["rows"]
+            self.assertEqual(len(docs_all), 1)
+            self.assertEqual(docs_all[0]["source_doctype"], "Purchase Order")
+            self.assertEqual(flt(docs_all[0]["pending_qty"], 2), 10.0)
+            self.assertEqual(docs_all[0]["unbilled_item_count"], 1)
+
+            self.assertEqual(
+                len(get_pending_purchase_receipt_docs(self.company, {"po_names": [po1.name], "source_type": "pr"})["rows"]),
+                0,
+            )
+
+            items_po = get_pending_purchase_receipt_items(
+                self.company, {"po_names": [po1.name], "source_type": "po"}
+            )["rows"]
+            self.assertEqual([r["poi_name"] for r in items_po], [poi_main.name])
+
+            # Free PO item must be blocked from invoicing
+            with self.assertRaises(frappe.ValidationError):
+                make_purchase_invoices_from_pr_items(
+                    self.company,
+                    selected_items=[{
+                        "source_doctype": "Purchase Order",
+                        "poi_name": poi_free.name,
+                        "po_name": po1.name,
+                        "qty": 2,
+                        "this_qty": 2,
+                        "rate": 10,
+                        "tax_rate": 13,
+                    }],
+                    bill_no="FP-FREE-BLOCK",
+                    bill_date="2026-11-18",
+                    invoice_type="专用发票",
+                )
+
+            # 2) Partial PR (4 pcs) -> PO remaining unreceived unbilled qty drops to 6 (no overlap!)
+            pr1_res = make_purchase_receipts_from_po_items(
+                self.company,
+                selected_items=[{"poi_name": poi_main.name, "this_qty": 4, "rate": 100}],
+                warehouse_override=warehouse,
+                posting_date="2026-11-19",
+            )
+            pr1_name = pr1_res["receipts"][0]["name"]
+            pr1 = frappe.get_doc("Purchase Receipt", pr1_name)
+            pri_main = pr1.items[0]
+
+            mixed_rows = get_pending_purchase_receipt_items(
+                self.company,
+                {"pr_names": [pr1.name], "po_names": [po1.name], "source_type": "all"},
+            )["rows"]
+            pr_rows = [r for r in mixed_rows if r.get("pri_name") == pri_main.name]
+            po_rows = [r for r in mixed_rows if r.get("poi_name") == poi_main.name]
+            self.assertEqual(len(pr_rows), 1)
+            self.assertEqual(len(po_rows), 1)
+            self.assertEqual(flt(pr_rows[0]["pending_qty"], 2), 4.0)
+            self.assertEqual(flt(po_rows[0]["pending_qty"], 2), 6.0)
+
+            # 3) Mixed single Purchase Invoice covering PR1 (4 pcs) + unreceived PO1 (6 pcs)
+            mix_res = make_purchase_invoices_from_pr_items(
+                self.company,
+                selected_items=[
+                    {
+                        "source_doctype": "Purchase Receipt",
+                        "pri_name": pri_main.name,
+                        "pr_name": pr1.name,
+                        "qty": 4,
+                        "this_qty": 4,
+                        "rate": 100,
+                        "tax_rate": 13,
+                    },
+                    {
+                        "source_doctype": "Purchase Order",
+                        "poi_name": poi_main.name,
+                        "po_name": po1.name,
+                        "qty": 6,
+                        "this_qty": 6,
+                        "rate": 100,
+                        "tax_rate": 13,
+                    },
+                ],
+                bill_no="FP-MIX-20261119",
+                bill_date="2026-11-19",
+                invoice_type="专用发票",
+            )
+            self.assertTrue(mix_res["success"])
+            self.assertEqual(len(mix_res["invoices"]), 1)
+            pi_mix = frappe.get_doc("Purchase Invoice", mix_res["invoices"][0]["name"])
+            self.assertEqual(pi_mix.docstatus, 1)
+            self.assertEqual(pi_mix.update_stock, 0)
+            self.assertEqual(len(pi_mix.items), 2)
+            self.assertEqual(pi_mix.items[0].pr_detail, pri_main.name)
+            self.assertFalse(pi_mix.items[1].pr_detail)
+            self.assertEqual(pi_mix.items[1].po_detail, poi_main.name)
+
+            po1.reload()
+            pr1.reload()
+            self.assertEqual(flt(po1.per_billed, 2), 100.0)
+            self.assertEqual(flt(pr1.per_billed, 2), 100.0)
+
+            # 4) Receive remaining 6 pcs AFTER PO was already billed -> PR2 auto-reconciles billed_amt
+            pr2_res = make_purchase_receipts_from_po_items(
+                self.company,
+                selected_items=[{"poi_name": poi_main.name, "this_qty": 6, "rate": 100}],
+                warehouse_override=warehouse,
+                posting_date="2026-11-20",
+            )
+            pr2 = frappe.get_doc("Purchase Receipt", pr2_res["receipts"][0]["name"])
+            self.assertEqual(flt(pr2.items[0].billed_amt, 2), 600.0)
+            self.assertEqual(flt(pr2.per_billed, 2), 100.0)
+
+            # 5) Tax-inclusive PO (113 gross, 0 tax) billed with split 100 + 13 PI before PR -> PR billed_amt == 113
+            po_incl = frappe.get_doc({
+                "doctype": "Purchase Order",
+                "company": self.company,
+                "supplier": sup,
+                "transaction_date": "2026-11-21",
+                "schedule_date": "2026-11-21",
+                "items": [{
+                    "item_code": item_a,
+                    "qty": 1,
+                    "rate": 113,
+                    "schedule_date": "2026-11-21",
+                    "warehouse": warehouse,
+                }],
+            })
+            po_incl.insert()
+            po_incl.submit()
+
+            pi_split_res = make_purchase_invoices_from_pr_items(
+                self.company,
+                selected_items=[{
+                    "source_doctype": "Purchase Order",
+                    "poi_name": po_incl.items[0].name,
+                    "po_name": po_incl.name,
+                    "qty": 1,
+                    "this_qty": 1,
+                    "rate": 100,
+                    "tax_rate": 13,
+                }],
+                bill_no="FP-SPLIT-20261121",
+                bill_date="2026-11-21",
+                invoice_type="专用发票",
+            )
+            pi_split = frappe.get_doc("Purchase Invoice", pi_split_res["invoices"][0]["name"])
+            self.assertEqual(flt(pi_split.items[0].custom_gross_amount, 2), 113.0)
+
+            pr_incl_res = make_purchase_receipts_from_po_items(
+                self.company,
+                selected_items=[{"poi_name": po_incl.items[0].name, "this_qty": 1, "rate": 113}],
+                warehouse_override=warehouse,
+                posting_date="2026-11-22",
+            )
+            pr_incl = frappe.get_doc("Purchase Receipt", pr_incl_res["receipts"][0]["name"])
+            self.assertEqual(flt(pr_incl.items[0].billed_amt, 2), 113.0)
+            self.assertEqual(flt(pr_incl.per_billed, 2), 100.0)
+        finally:
+            frappe.db.rollback()
+
+    def test_06_zero_rate_po_backfill_and_no_invoice_po_rules(self):
+        """Verify 0-rate PO backfill from PI, 无票供应商 PO exclusion/auto-PR-PI, and penetrated 无发票 PO."""
+        from ashan_cn_procurement.overrides.purchase_invoice_tax import (
+            NO_INVOICE_SUPPLIER,
+            ensure_no_invoice_supplier,
+        )
+        from ashan_cn_procurement.services.procurement_flow_overview_service import (
+            get_procurement_flow_node_records,
+        )
+        from ashan_cn_procurement.services.procurement_picker_service import (
+            get_pending_purchase_receipt_docs,
+            get_pending_purchase_receipt_items,
+            get_procurement_picker_overview_kpis,
+            make_purchase_invoices_from_pr_items,
+            make_purchase_receipts_from_po_items,
+        )
+
+        ensure_no_invoice_supplier()
+        item_code = frappe.db.get_value("Item", {"is_stock_item": 1, "disabled": 0}, "name")
+        warehouse = frappe.db.get_value("Warehouse", {"company": self.company, "is_group": 0}, "name")
+        sup = frappe.db.get_value(
+            "Supplier",
+            {"disabled": 0, "name": ["!=", NO_INVOICE_SUPPLIER]},
+            "name",
+        )
+        self.assertTrue(item_code and warehouse and sup)
+
+        try:
+            # 1) Zero-rate non-free PO is billable in pr_to_pi and backfills PO price on PI submit
+            kpi_before = get_procurement_picker_overview_kpis(self.company)["kpis"]["pr_to_pi"]["count"]
+            po_zero = frappe.get_doc({
+                "doctype": "Purchase Order",
+                "company": self.company,
+                "supplier": sup,
+                "transaction_date": "2026-11-23",
+                "schedule_date": "2026-11-23",
+                "items": [{
+                    "item_code": item_code,
+                    "qty": 5,
+                    "rate": 0,
+                    "is_free_item": 0,
+                    "schedule_date": "2026-11-23",
+                    "warehouse": warehouse,
+                }],
+            })
+            po_zero.insert()
+            po_zero.submit()
+
+            kpi_after = get_procurement_picker_overview_kpis(self.company)["kpis"]["pr_to_pi"]["count"]
+            self.assertGreaterEqual(kpi_after, kpi_before + 1)
+
+            zero_rows = get_pending_purchase_receipt_items(
+                self.company, {"po_names": [po_zero.name], "source_type": "po"}
+            )["rows"]
+            self.assertEqual(len(zero_rows), 1)
+            self.assertEqual(flt(zero_rows[0]["pending_qty"], 2), 5.0)
+            self.assertEqual(flt(zero_rows[0]["rate"], 2), 0.0)
+
+            pi_zero_res = make_purchase_invoices_from_pr_items(
+                self.company,
+                selected_items=[{
+                    "source_doctype": "Purchase Order",
+                    "poi_name": po_zero.items[0].name,
+                    "po_name": po_zero.name,
+                    "qty": 5,
+                    "this_qty": 5,
+                    "rate": 25.0,
+                    "tax_rate": 13.0,
+                }],
+                bill_no="FP-ZERO-PO-01",
+                bill_date="2026-11-23",
+                invoice_type="专用发票",
+            )
+            pi_zero_name = pi_zero_res["invoices"][0]["name"]
+            po_zero.reload()
+            self.assertEqual(flt(po_zero.items[0].rate, 2), 25.0)
+            self.assertEqual(flt(po_zero.items[0].amount, 2), 125.0)
+            self.assertEqual(flt(po_zero.per_billed, 2), 100.0)
+            po_comments = frappe.get_all(
+                "Comment",
+                filters={"reference_doctype": "Purchase Order", "reference_name": po_zero.name},
+                pluck="content",
+            )
+            self.assertTrue(any(pi_zero_name in (c or "") for c in po_comments))
+
+            # 2) 无票供应商 PO is excluded from unreceived pr_to_pi queue, auto-bills on PR submit
+            po_no_inv = frappe.get_doc({
+                "doctype": "Purchase Order",
+                "company": self.company,
+                "supplier": NO_INVOICE_SUPPLIER,
+                "transaction_date": "2026-11-24",
+                "schedule_date": "2026-11-24",
+                "items": [{
+                    "item_code": item_code,
+                    "qty": 2,
+                    "rate": 60,
+                    "schedule_date": "2026-11-24",
+                    "warehouse": warehouse,
+                }],
+            })
+            po_no_inv.insert()
+            po_no_inv.submit()
+
+            self.assertEqual(
+                len(get_pending_purchase_receipt_docs(self.company, {"po_names": [po_no_inv.name], "source_type": "all"})["rows"]),
+                0,
+            )
+
+            pr_auto = make_purchase_receipts_from_po_items(
+                self.company,
+                selected_items=[{"poi_name": po_no_inv.items[0].name, "this_qty": 2, "rate": 60}],
+                warehouse_override=warehouse,
+                posting_date="2026-11-24",
+                no_invoice_supplier=0,
+            )
+            self.assertEqual(len(pr_auto.get("generated_invoices") or []), 1)
+            auto_pi = frappe.get_doc("Purchase Invoice", pr_auto["generated_invoices"][0])
+            self.assertEqual(auto_pi.supplier, NO_INVOICE_SUPPLIER)
+            self.assertEqual(flt(auto_pi.total_taxes_and_charges, 2), 0.0)
+
+            # 3) Normal PO penetrated into pr_to_pi with invoice_type="无发票" + flow overview status
+            po_pen = frappe.get_doc({
+                "doctype": "Purchase Order",
+                "company": self.company,
+                "supplier": sup,
+                "transaction_date": "2026-11-25",
+                "schedule_date": "2026-11-25",
+                "items": [{
+                    "item_code": item_code,
+                    "qty": 2,
+                    "rate": 80,
+                    "schedule_date": "2026-11-25",
+                    "warehouse": warehouse,
+                }],
+            })
+            po_pen.insert()
+            po_pen.submit()
+
+            pi_pen_res = make_purchase_invoices_from_pr_items(
+                self.company,
+                selected_items=[{
+                    "source_doctype": "Purchase Order",
+                    "poi_name": po_pen.items[0].name,
+                    "po_name": po_pen.name,
+                    "qty": 2,
+                    "this_qty": 2,
+                    "rate": 80,
+                }],
+                bill_date="2026-11-25",
+                invoice_type="无发票",
+                no_invoice_supplier=1,
+            )
+            pi_pen = frappe.get_doc("Purchase Invoice", pi_pen_res["invoices"][0]["name"])
+            self.assertEqual(pi_pen.supplier, NO_INVOICE_SUPPLIER)
+            self.assertEqual(pi_pen.custom_invoice_type, "无发票")
+            self.assertEqual(pi_pen.bill_no or "", "")
+            self.assertEqual(flt(pi_pen.total_taxes_and_charges, 2), 0.0)
+            self.assertEqual(flt(pi_pen.grand_total, 2), 160.0)
+
+            node_res = get_procurement_flow_node_records("po", company=self.company, scope="company")
+            po_rows = [r for r in (node_res.get("rows") or []) if r.get("docname") == po_pen.name]
+            self.assertEqual(len(po_rows), 1)
+            self.assertEqual(po_rows[0].get("status_label"), "已开票 · 待入库")
+        finally:
+            frappe.db.rollback()
+
 
 def run_tests():
     suite = unittest.TestLoader().loadTestsFromTestCase(TestProcurementPicker)

@@ -9,6 +9,9 @@ frappe.listview_settings['Purchase Order'] = {
         listview.page.add_inner_button(__("收货入库"), function() {
             frappe.set_route("material-receipt-workbench", "po_to_pr");
         });
+        listview.page.add_inner_button(__("发票登记"), function() {
+            frappe.set_route("procurement-execution-workbench", "pr_to_pi");
+        });
     },
 
     formatters: {
