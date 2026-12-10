@@ -1135,6 +1135,30 @@ def _ensure_item(item_name: str, uom: str = "个", spec: str = "") -> str:
     return item_doc.name
 
 
+def _retire_reimbursement_for_replacement(rr_name: str, company: str) -> None:
+    """Retire the settlement being replaced inside the caller's transaction.
+
+    This must run in the SAME transaction as the replacement insert. ``delete_reimbursement_bundle``
+    cancels (submitted) or deletes (draft) the old document; if the replacement
+    then fails, the whole request transaction rolls back and the original
+    document survives untouched — which is why the caller must never delete the
+    old document in a separate request.
+    """
+    clean_name = (rr_name or "").strip()
+    if not clean_name or not frappe.db.exists("Reimbursement Request", clean_name):
+        return
+
+    existing_company = frappe.db.get_value("Reimbursement Request", clean_name, "company")
+    if existing_company and company and existing_company != company:
+        frappe.throw(
+            _("整算单【{0}】属于【{1}】，与本次整算所属公司【{2}】不一致，禁止跨公司替换。").format(
+                clean_name, existing_company, company
+            )
+        )
+
+    delete_reimbursement_bundle(clean_name)
+
+
 def _create_manual_multi_invoice_reimbursement_inner(
     company: str,
     posting_date: str | None = None,
@@ -1147,6 +1171,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
     fold_remark: str | None = None,
     expense_mode: str | None = None,
     reimbursement_payee: str | None = None,
+    replace_rr_name: str | None = None,
 ) -> dict:
     """Create Reimbursement Request and linked Purchase Invoices & Receipts (NO PO)."""
     assert_company_access(company)
@@ -1192,6 +1217,11 @@ def _create_manual_multi_invoice_reimbursement_inner(
         if not auto_receive_stock:
             frappe.throw(_("开启【自动全部出库】时必须同时开启自动生成采购入库单。"))
         assert_standard_lifecycle_permissions("Stock Entry", create=True, submit=True)
+
+    # 编辑既有整算单 = 同事务替换：先退役旧单，再在同一事务内创建新单。
+    # 任一步失败都会整体回滚，旧单原样保留（绝不允许先删除再新建）。
+    if replace_rr_name:
+        _retire_reimbursement_for_replacement(replace_rr_name, company)
 
     default_warehouse = frappe.db.get_value("Stock Settings", None, "default_warehouse")
     if not default_warehouse:
@@ -1836,9 +1866,33 @@ def create_manual_multi_invoice_reimbursement(
     fold_remark: str | None = None,
     expense_mode: str | None = None,
     reimbursement_payee: str | None = None,
+    replace_rr_name: str | None = None,
 ) -> dict:
-    """Whitelisted wrapper for multi-invoice settlement with deadlock resilience."""
+    """Whitelisted wrapper for multi-invoice settlement with deadlock resilience.
+
+    When ``replace_rr_name`` is set the call replaces an existing settlement:
+    retirement of the old document and creation of the new one happen in ONE
+    transaction, so a failure rolls back to the original instead of losing it.
+    """
     import time
+
+    if replace_rr_name:
+        # 替换场景禁止事务内重试：死锁会回滚整个事务，重试毫无意义且可能丢失原单。
+        return _create_manual_multi_invoice_reimbursement_inner(
+            company=company,
+            posting_date=posting_date,
+            title=title,
+            auto_receive_stock=auto_receive_stock,
+            auto_issue_stock=auto_issue_stock,
+            is_draft=is_draft,
+            invoices=invoices,
+            collapse_in_bill=collapse_in_bill,
+            fold_remark=fold_remark,
+            expense_mode=expense_mode,
+            reimbursement_payee=reimbursement_payee,
+            replace_rr_name=replace_rr_name,
+        )
+
     for attempt in range(3):
         try:
             return _create_manual_multi_invoice_reimbursement_inner(
@@ -2256,22 +2310,20 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
         draft_pi_cleanup = []
         draft_pr_cleanup = []
 
-    # 3. 清理当前报销单对应的预留/占用记录（绝不误删同一采购发票下其他整算单的占用）
-    try:
-        if frappe.db.table_exists("Reimbursement Source Reservation"):
-            frappe.db.sql("""
-                DELETE FROM `tabReimbursement Source Reservation`
-                WHERE reimbursement_request = %s
-            """, (rr_name,))
-    except Exception:
-        pass
+    # 3. 预留/占用记录是审计底稿：只允许置为 Released（由 RR 的 on_cancel /
+    #    on_trash 生命周期钩子统一释放），绝不物理删除，也不吞掉释放异常。
+    #    这里不再额外处理，避免与钩子重复或掩盖失败。
 
     # 4. 如果是已过账单据作废，绝不物理删除，严格遵循官方审计底稿留存铁律！
     if rr.docstatus == 2:
         try:
             rr.add_comment("Comment", _("【审计追踪】整算单已成功作废；采购发票与采购入库单为独立业务事实，未随之作废。单据保留作为官方审计底稿。"))
         except Exception:
-            pass
+            # 作废本身已成功，不能因审计备注失败而回滚；但必须留下可追溯的错误日志。
+            frappe.log_error(
+                title=_("整算单作废审计备注写入失败"),
+                message=frappe.get_traceback(),
+            )
         return {
             "success": True,
             "cancelled_rr": rr_name,

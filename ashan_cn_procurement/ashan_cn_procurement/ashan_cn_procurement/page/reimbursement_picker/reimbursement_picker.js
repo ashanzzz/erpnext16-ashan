@@ -6130,15 +6130,6 @@ class ReimbursementPicker {
         }
 
         try {
-            if (rrName) {
-                await frappe.call({
-                    method: REIM_API.delete_bundle,
-                    type: "POST",
-                    args: { rr_name: rrName },
-                });
-                this.creation.current_rr_name = null;
-            }
-
             const r = await frappe.call({
                 method: REIM_API.create_manual,
                 type: "POST",
@@ -6154,6 +6145,9 @@ class ReimbursementPicker {
                     fold_remark: foldRemark,
                     is_draft: isDraft ? 1 : 0,
                     invoices: JSON.stringify(invoicePayload),
+                    // 编辑 = 同事务替换：后端先退役旧单再创建新单，任一步失败整体回滚，
+                    // 绝不允许前端先删除旧单再新建（失败会永久丢单）。
+                    replace_rr_name: rrName || "",
                 },
             });
 

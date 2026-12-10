@@ -24,11 +24,15 @@ from frappe.utils import cint, flt, getdate, nowdate
 from ashan_cn_procurement.reimbursement.service import (
     _allocate_invoice_remaining,
     _build_quota_conflict_message,
+    assert_settlement_sources_settleable,
     get_purchase_invoice_item_candidates,
     get_purchase_invoices_quota_map,
     get_rr_expense_mode_profile,
+    get_settlement_source_snapshot,
+    lock_purchase_invoices,
     normalize_names,
     normalize_requested_amounts,
+    release_reservations_for_purchase_invoices,
     resolve_valid_reimbursement_payee,
 )
 from ashan_cn_procurement.services.authorization_service import (
@@ -4620,6 +4624,7 @@ def make_reimbursement_from_invoices(
     fold_remark: str | None = None,
     requested_amounts: dict | str | None = None,
     reimbursement_payee: str | None = None,
+    posting_date: str | None = None,
 ) -> dict:
     """Create one submitted settlement request from selected invoice sources."""
     _assert_stage_access("pi_to_rr", "create")
@@ -4667,6 +4672,26 @@ def make_reimbursement_from_invoices(
         else ""
     )
 
+    # 结算来源校验必须在同一个临界区内完成：先对采购发票加行锁，再读取
+    # 已付/已占用状态，避免两个并发请求同时通过额度校验后重复占用（TOCTOU）。
+    lock_purchase_invoices(invoice_names)
+    source_snapshot = get_settlement_source_snapshot(target_company, invoice_names)
+    invalid_sources = sorted(
+        name
+        for name, row in source_snapshot.items()
+        if row.get("missing") or row.get("company") != target_company
+    )
+    if invalid_sources:
+        frappe.throw(
+            _("所选采购发票不存在或不属于当前公司【{0}】：{1}").format(
+                target_company, "、".join(invalid_sources)
+            )
+        )
+    # 有票/无票混装、已付清、未提交与资金轨冲突一律在落库前拦截。
+    assert_settlement_sources_settleable(source_snapshot, biz_mode)
+
+    settlement_posting_date = get_effective_work_date(posting_date)
+
     candidates = get_purchase_invoice_item_candidates(
         company=target_company,
         purchase_invoice_names=invoice_names,
@@ -4678,7 +4703,7 @@ def make_reimbursement_from_invoices(
 
     rr = frappe.new_doc("Reimbursement Request")
     rr.company = target_company
-    rr.posting_date = get_effective_work_date()
+    rr.posting_date = settlement_posting_date
     rr.title = (purpose or "").strip() or f"采购整算_{settlement_method}_{nowdate()}"
     apply_bill_folding_if_requested(
         rr,
@@ -4717,6 +4742,7 @@ def make_reimbursement_from_invoices(
         "reimbursement_name": rr.name,
         "company": target_company,
         "settlement_method": settlement_method,
+        "posting_date": settlement_posting_date,
         "invoice_count": len(invoice_names),
         "total_amount": flt(rr.get("total_amount") or sum(flt(c["row"]["amount"]) for c in candidates)),
         "message": _("成功生成并正式提交采购整算单：{0}").format(rr.name),
@@ -7912,11 +7938,11 @@ def delete_procurement_document(doctype: str, name: str, cascade: bool | int | s
 
         doc_to_del = frappe.get_doc(item_dt, item_nm)
 
-        # 1. Release reimbursement reservation if any
-        if item_dt == "Purchase Invoice" and frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-            frappe.db.delete("Reimbursement Source Reservation", {"source_purchase_invoice": item_nm})
-        elif item_dt == "Reimbursement Request" and frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-            frappe.db.delete("Reimbursement Source Reservation", {"reimbursement_request": item_nm})
+        # 1. Release (never delete) reimbursement reservations: they are audit
+        # records of who claimed which source. RR rows are released by their own
+        # on_cancel/on_trash lifecycle hooks below.
+        if item_dt == "Purchase Invoice":
+            release_reservations_for_purchase_invoices([item_nm])
 
         # 2. Cancel if submitted
         if doc_to_del.docstatus == 1:
