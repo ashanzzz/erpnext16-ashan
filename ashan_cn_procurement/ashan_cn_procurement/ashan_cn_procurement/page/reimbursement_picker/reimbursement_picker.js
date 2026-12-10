@@ -2562,12 +2562,25 @@ class ReimbursementPicker {
             const $card = $(this).closest(".reim-inv-card");
             const wasUnmatched = $card.attr("data-tax-seller-matched") === "0";
             const wasAddChecked = $card.find(".reim-add-tax-supp-check").is(":checked");
-            me.set_card_tax_lock_state($card, false);
-            if (wasUnmatched && wasAddChecked) {
-                $card.find(".modal-inv-supplier-input").val("其他供应商");
+            const fuelRows = $card.find("tr[data-fuel-locked='1']").length;
+            const doUnlink = () => {
+                me.set_card_tax_lock_state($card, false);
+                // 解除关联后不再保留税票来源标识，避免下次保存被当成税票派生行
+                $card.find("tr").removeAttr("data-source-tax-invoice data-source-tax-item");
+                if (wasUnmatched && wasAddChecked) {
+                    $card.find(".modal-inv-supplier-input").val("其他供应商");
+                }
+                me.recalculate_all();
+                me.mark_creation_dirty();
+            };
+            if (fuelRows) {
+                frappe.confirm(
+                    __("该发票含 {0} 行税局成品油明细。解除关联后这些明细仍保持锁定值，但不再校验税票 1:1。确认解除？", [fuelRows]),
+                    doUnlink
+                );
+                return;
             }
-            me.recalculate_all();
-            me.mark_creation_dirty();
+            doUnlink();
             frappe.show_alert({
                 message: __("已解除税局发票关联，可手动调整或重新匹配尾号。"),
                 indicator: "blue",
@@ -2621,8 +2634,18 @@ class ReimbursementPicker {
         });
 
         $wrapper.on("click", ".reim-btn-delete-inv", function () {
-            const invId = $(this).closest(".reim-inv-card").data("inv-id");
-            me.remove_invoice_card(invId);
+            const $card = $(this).closest(".reim-inv-card");
+            const fuelRows = $card.find("tr[data-fuel-locked='1']").length;
+            const doRemove = () => me.remove_invoice_card($card.data("inv-id"));
+            if (!fuelRows) {
+                doRemove();
+                return;
+            }
+            // 整张发票连同税局成品油明细一起移除是显式作废，需二次确认
+            frappe.confirm(
+                __("该发票含 {0} 行税局成品油明细，移除整张发票将同时放弃这些锁定明细。确认移除？", [fuelRows]),
+                doRemove
+            );
         });
 
         // 整算标题联动自动同步无采购流程行备注；手改某行备注后锁定该行不再被自动覆盖
@@ -2886,13 +2909,23 @@ class ReimbursementPicker {
             if (val === "无发票") {
                 $noInput.val("").prop("placeholder", "无发票 (系统自动编号)").prop("disabled", true);
                 $noReq.addClass("reim-v2-hidden");
-                $card.find(".modal-row-tax-rate").val("0").prop("disabled", true);
+                $card.find(".modal-row-tax-rate").each(function () {
+                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
+                        $(this).prop("disabled", true).prop("readonly", true);
+                        return;
+                    }
+                    $(this).val("0").prop("disabled", true);
+                });
             } else if (val === "普通发票") {
                 $noInput.prop("placeholder", "输入发票号码 (必填)...").prop("disabled", false);
                 $noReq.removeClass("reim-v2-hidden");
                 // 普通发票允许填写税率，默认设为 1%
-                $card.find(".modal-row-tax-rate").prop("disabled", false);
                 $card.find(".modal-row-tax-rate").each(function () {
+                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
+                        $(this).prop("disabled", true).prop("readonly", true);
+                        return;
+                    }
+                    $(this).prop("disabled", false);
                     if ($(this).val() === "0" || $(this).val() === "13" || !$(this).val()) {
                         $(this).val("1");
                     }
@@ -2901,8 +2934,12 @@ class ReimbursementPicker {
                 $noInput.prop("placeholder", "输入发票号码 (必填)...").prop("disabled", false);
                 $noReq.removeClass("reim-v2-hidden");
                 // 专用发票默认 13%
-                $card.find(".modal-row-tax-rate").prop("disabled", false);
                 $card.find(".modal-row-tax-rate").each(function () {
+                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
+                        $(this).prop("disabled", true).prop("readonly", true);
+                        return;
+                    }
+                    $(this).prop("disabled", false);
                     if ($(this).val() === "0" || $(this).val() === "1" || !$(this).val()) {
                         $(this).val("13");
                     }
@@ -2910,6 +2947,7 @@ class ReimbursementPicker {
             }
 
             $card.find(".modal-inv-tbody tr").each(function () {
+                if ($(this).attr("data-fuel-locked") === "1") return;
                 me.handle_row_calc("tax_rate", $(this), invId);
             });
             me.recalculate_invoice(invId);
@@ -3219,7 +3257,7 @@ class ReimbursementPicker {
         // Calculation Handlers
         $wrapper.on("input", ".modal-row-rate, .modal-row-tax-rate, .modal-row-amount-input, .modal-row-tax-amount-input, .modal-row-line-total-input", function () {
             const $row = $(this).closest("tr");
-            if ($row.find(".modal-row-item-input").prop("disabled")) {
+            if ($row.attr("data-fuel-locked") === "1") {
                 frappe.show_alert({ message: __("税局成品油发票明细已锁定，不能修改。"), indicator: "orange" });
                 return;
             }
@@ -3233,42 +3271,12 @@ class ReimbursementPicker {
 
         $wrapper.on("input", ".modal-row-qty", function () {
             const $row = $(this).closest("tr");
-            if ($row.find(".modal-row-item-input").prop("disabled")) {
+            if ($row.attr("data-fuel-locked") === "1") {
                 frappe.show_alert({ message: __("税局成品油发票明细已锁定，不能修改。"), indicator: "orange" });
                 return;
             }
             const invId = $(this).closest(".reim-inv-card").data("inv-id");
             me.handle_row_calc("qty", $row, invId);
-        });
-
-        $wrapper.on("input", ".modal-row-rate", function () {
-            const $row = $(this).closest("tr");
-            const invId = $(this).closest(".reim-inv-card").data("inv-id");
-            me.handle_row_calc("rate", $row, invId);
-        });
-
-        $wrapper.on("input", ".modal-row-tax-rate", function () {
-            const $row = $(this).closest("tr");
-            const invId = $(this).closest(".reim-inv-card").data("inv-id");
-            me.handle_row_calc("tax_rate", $row, invId);
-        });
-
-        $wrapper.on("input", ".modal-row-amount-input", function () {
-            const $row = $(this).closest("tr");
-            const invId = $(this).closest(".reim-inv-card").data("inv-id");
-            me.handle_row_calc("amount", $row, invId);
-        });
-
-        $wrapper.on("input", ".modal-row-tax-amount-input", function () {
-            const $row = $(this).closest("tr");
-            const invId = $(this).closest(".reim-inv-card").data("inv-id");
-            me.handle_row_calc("tax_amount", $row, invId);
-        });
-
-        $wrapper.on("input", ".modal-row-line-total-input", function () {
-            const $row = $(this).closest("tr");
-            const invId = $(this).closest(".reim-inv-card").data("inv-id");
-            me.handle_row_calc("line_total", $row, invId);
         });
     }
 
@@ -3506,7 +3514,16 @@ class ReimbursementPicker {
                 $cardTitle.text("支出信息与明细");
                 $cardBadge.text(`支出 #${invId}`);
                 $delBtn.text("移除明细").attr("title", "移除该项明细");
-                $card.find(".modal-row-tax-rate").val("0").prop("disabled", true);
+                $card.find(".modal-row-tax-rate").each(function () {
+                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
+                        $(this).prop("disabled", true).prop("readonly", true);
+                        return;
+                    }
+                    $(this).val("0").prop("disabled", true);
+                });
+                $card.find(".modal-inv-tbody tr[data-fuel-locked='1']").each(function () {
+                    $(this).find(".modal-row-tax-rate").prop("disabled", true);
+                });
             } else {
                 // 切换为有发票模式
                 $typeVal.val("专用发票");
@@ -3525,6 +3542,7 @@ class ReimbursementPicker {
             }
 
             $card.find(".modal-inv-tbody tr").each(function () {
+                if ($(this).attr("data-fuel-locked") === "1") return;
                 me.handle_row_calc("tax_rate", $(this), invId);
             });
             me.recalculate_invoice(invId);
@@ -3660,6 +3678,10 @@ class ReimbursementPicker {
             const $row = $(this);
             const $remarks = $row.find(".modal-row-remarks");
             if (!$remarks.length) return;
+            if ($row.attr("data-fuel-locked") === "1") {
+                skippedPoCount++;
+                return;
+            }
             if (me.is_row_po_locked($row) || $remarks.prop("readonly") || $remarks.prop("disabled")) {
                 skippedPoCount++;
                 return;
@@ -3706,9 +3728,14 @@ class ReimbursementPicker {
 
         let updatedCount = 0;
         let skippedPoCount = 0;
+        let skippedFuelCount = 0;
         const me = this;
         $wrap.find(".reim-inv-card .modal-inv-tbody tr").each(function () {
             const $row = $(this);
+            if ($row.attr("data-fuel-locked") === "1") {
+                skippedFuelCount++;
+                return;
+            }
             if (me.is_row_po_locked($row)) {
                 skippedPoCount++;
                 return;
@@ -3726,7 +3753,10 @@ class ReimbursementPicker {
         if (updatedCount > 0) {
             this.recalculate_all();
             this.mark_creation_dirty();
-            const skippedMsg = skippedPoCount > 0 ? `（已跳过 ${skippedPoCount} 行采购流程锁定明细）` : "";
+            const skippedParts = [];
+            if (skippedPoCount > 0) skippedParts.push(`${skippedPoCount} 行采购流程锁定明细`);
+            if (skippedFuelCount > 0) skippedParts.push(`${skippedFuelCount} 行税局成品油锁定明细`);
+            const skippedMsg = skippedParts.length ? `（已跳过 ${skippedParts.join("、")}）` : "";
             frappe.show_alert({
                 message: __("已将 [{0}] {1} 填入 {2} 行明细{3}", [selected.item_code, selected.item_name, updatedCount, skippedMsg]),
                 indicator: "green",
@@ -5584,6 +5614,8 @@ class ReimbursementPicker {
             $date.prop("readonly", true).addClass("is-tax-locked");
             // 仅锁定发票抬头与总税额/价税合计，放开明细行数量/单价/税率/税额与增删行，支持同票多税率及明细拆分
             $numInputs.prop("readonly", false).removeClass("is-tax-locked");
+            $card.find("tr[data-fuel-locked='1'] .modal-row-qty, tr[data-fuel-locked='1'] .modal-row-rate, tr[data-fuel-locked='1'] .modal-row-tax-rate, tr[data-fuel-locked='1'] .modal-row-amount-input, tr[data-fuel-locked='1'] .modal-row-tax-amount-input, tr[data-fuel-locked='1'] .modal-row-line-total-input")
+                .prop("disabled", true).prop("readonly", true).addClass("is-tax-locked");
             $addRowBtn.removeClass("is-hidden");
             $delRowBtns.removeClass("reim-v2-hidden");
             this.refresh_card_tax_lock_banner($card);

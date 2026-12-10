@@ -22,7 +22,10 @@ from ashan_cn_procurement.services.permission_query_service import (
     filter_rows_by_doctype_permission,
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
-from ashan_cn_procurement.services.reimbursement_fuel_grade import normalize_fuel_line
+from ashan_cn_procurement.services.reimbursement_fuel_grade import (
+    normalize_fuel_line,
+    normalize_grade_key,
+)
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
 from ashan_cn_procurement.overrides.purchase_invoice_tax import (
     LEGACY_OTHER_SUPPLIER,
@@ -2736,15 +2739,28 @@ def _get_configured_fuel_mapping(fuel_line: dict) -> dict | None:
         return None
     rows = frappe.get_single("Tax Invoice Settings").get("fuel_mappings") or []
     wanted_type = fuel_line.get("fuel_type") or ""
-    wanted_grade = (fuel_line.get("fuel_grade") or "").split("#", 1)[0].strip()
+    wanted_grade = normalize_grade_key(fuel_line.get("fuel_grade"))
     for row in rows:
         if not int(row.get("enabled") or 0):
             continue
         if row.get("fuel_type") != wanted_type:
             continue
-        configured_grade = str(row.get("fuel_grade") or "").translate(str.maketrans("０１２３４５６７８９－", "0123456789-")).replace("号", "").replace("#", "").strip().upper()
-        if configured_grade == wanted_grade.translate(str.maketrans("０１２３４５６７８９－", "0123456789-")).replace("号", "").replace("#", "").strip().upper():
-            return row.as_dict() if hasattr(row, "as_dict") else dict(row)
+        configured_grade = normalize_grade_key(row.get("fuel_grade"))
+        if configured_grade == wanted_grade:
+            mapping = row.as_dict() if hasattr(row, "as_dict") else dict(row)
+            item = frappe.db.get_value(
+                "Item",
+                mapping.get("item_code"),
+                ["item_name", "stock_uom", "is_stock_item", "disabled"],
+                as_dict=True,
+            )
+            if not item or item.get("disabled"):
+                frappe.throw(_("成品油映射物料不存在或已停用：{0}").format(mapping.get("item_code")))
+            if item.get("stock_uom") != "升" or int(item.get("is_stock_item") or 0):
+                frappe.throw(_("成品油映射物料必须为非库存升制物料：{0}").format(mapping.get("item_code")))
+            mapping["item_name"] = item.get("item_name") or mapping.get("item_name")
+            mapping["uom"] = item.get("stock_uom")
+            return mapping
     return None
 
 

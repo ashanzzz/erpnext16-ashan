@@ -81,6 +81,22 @@ def _clean_text(*values: Any) -> str:
     return re.sub(r"\s+", " ", merged).strip()
 
 
+def normalize_grade_key(value: Any) -> str:
+    """把配置里录入的油号归一成可比较的键：``92号``/``９２＃``/``-10`` -> ``92``/``-10``。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = text.translate(
+        str.maketrans(
+            "０１２３４５６７８９＃－（）　",
+            "0123456789#-() ",
+        )
+    )
+    text = text.replace("号", "").replace("#", "").replace(" ", "").replace("负", "-").strip().upper()
+    match = _GRADE_RE.search(text)
+    return match.group(1) if match else text
+
+
 def detect_fuel_type(text: str) -> str:
     """返回「汽油」「柴油」或空串。车用汽油/乙醇汽油统一归入汽油。"""
     if not text:

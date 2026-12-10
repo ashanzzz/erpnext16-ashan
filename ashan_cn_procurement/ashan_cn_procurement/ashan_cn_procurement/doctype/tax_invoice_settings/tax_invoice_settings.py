@@ -3,6 +3,7 @@
 
 from frappe.model.document import Document
 import frappe
+from ashan_cn_procurement.services.reimbursement_fuel_grade import normalize_grade_key
 from ashan_cn_procurement.services.tax_invoice_validation import (
 	get_buyer_validation_error,
 	normalize_buyer_name,
@@ -25,7 +26,7 @@ class TaxInvoiceSettings(Document):
 		seen_fuel_keys = set()
 		for mapping in self.get("fuel_mappings") or []:
 			fuel_type = (mapping.fuel_type or "").strip()
-			fuel_grade = str(mapping.fuel_grade or "").translate(str.maketrans("０１２３４５６７８９－", "0123456789-")).replace("号", "").replace("#", "").strip().upper()
+			fuel_grade = normalize_grade_key(mapping.fuel_grade)
 			if not fuel_grade:
 				frappe.throw(f"成品油映射“{fuel_type}”必须填写油号。")
 			mapping.fuel_grade = fuel_grade
