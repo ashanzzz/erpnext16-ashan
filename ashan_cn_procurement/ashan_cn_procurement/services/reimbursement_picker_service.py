@@ -22,7 +22,7 @@ from ashan_cn_procurement.services.permission_query_service import (
     filter_rows_by_doctype_permission,
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
-from ashan_cn_procurement.services.reimbursement_fuel_grade import normalize_fuel_line
+from ashan_cn_procurement.services.reimbursement_fuel_grade import is_fuel_line, normalize_fuel_line
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
 from ashan_cn_procurement.overrides.purchase_invoice_tax import (
     LEGACY_OTHER_SUPPLIER,
@@ -1245,15 +1245,20 @@ def _create_manual_multi_invoice_reimbursement_inner(
             rr_invoice_no = bill_no_raw
 
         items = inv.get("items") or []
-        if tax_invoice_no and not explicit_source_pi:
-            if not frappe.db.exists("Tax Invoice", tax_invoice_no):
-                frappe.throw(_("关联税局发票不存在：{0}").format(tax_invoice_no))
-            tax_invoice_doc = frappe.get_doc("Tax Invoice", tax_invoice_no)
-            tax_invoice_doc.check_permission("read")
-            if tax_invoice_doc.company != company:
+        linked_tax_invoices = [tax_invoice_no] if tax_invoice_no else []
+        for row in items:
+            row_ti = (row.get("source_tax_invoice") or "").strip()
+            if row_ti and row_ti not in linked_tax_invoices:
+                linked_tax_invoices.append(row_ti)
+        for ti_no in linked_tax_invoices:
+            if not frappe.db.exists("Tax Invoice", ti_no):
+                frappe.throw(_("关联税局发票不存在：{0}").format(ti_no))
+            ti_doc = frappe.get_doc("Tax Invoice", ti_no)
+            ti_doc.check_permission("read")
+            if ti_doc.company != company:
                 frappe.throw(_("关联税局发票所属公司与整算单公司不一致。"))
             if not is_draft or items:
-                _assert_tax_invoice_fuel_rows_immutable(tax_invoice_doc, items)
+                _assert_tax_invoice_fuel_rows_immutable(ti_doc, items)
         if not items and not is_draft:
             frappe.throw(_("发票 #{0} 没有任何物料明细。").format(inv_idx))
 
@@ -1335,8 +1340,12 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "tax_rate": tax_rate,
                 "tax_amount": tax_amount,
                 "line_total": line_total,
+                "discount_amount": flt(row.get("discount_amount") or 0, 2),
                 "remarks": (row.get("remarks") or "").strip(),
                 "source_pi_item": (row.get("source_pi_item") or "").strip(),
+                "source_tax_invoice": (row.get("source_tax_invoice") or tax_invoice_no or "").strip(),
+                "source_tax_item": (row.get("source_tax_item") or "").strip(),
+                "fuel_locked": bool((row.get("source_tax_item") or "").strip()),
                 "is_stock_item": is_stock,
                 "warehouse": default_warehouse if is_stock else None,
             })
@@ -1565,6 +1574,10 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     "qty": it["qty"],
                     "rate": it["rate"],
                     "amount": it["line_total"],
+                    "source_tax_invoice": it.get("source_tax_invoice") or "",
+                    "source_tax_item": it.get("source_tax_item") or "",
+                    "fuel_locked": 1 if it.get("fuel_locked") else 0,
+                    "discount_amount": it.get("discount_amount") or 0,
                     "invoice_no": existing_pi.bill_no or bill_no_raw,
                     "supplier": existing_pi.supplier,
                     "source_pi": existing_pi.name,
@@ -1614,6 +1627,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     "qty": it["qty"],
                     "rate": it["rate"],
                     "amount": it["amount"],
+                    "discount_amount": it.get("discount_amount") or 0,
                     "warehouse": it["warehouse"],
                     "description": it["remarks"] or it["item_name"],
                 })
@@ -1667,6 +1681,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "qty": it["qty"],
                 "rate": it["rate"],
                 "amount": it["amount"],
+                "discount_amount": it.get("discount_amount") or 0,
                 "purchase_receipt": pr_name if (it["is_stock_item"] and pr_name) else None,
                 "pr_detail": pr_item_map.get(it["item_code"]) if (it["is_stock_item"] and pr_name) else None,
                 "description": it["remarks"] or it["item_name"],
@@ -1717,6 +1732,10 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "qty": it["qty"],
                 "rate": it["rate"],
                 "amount": it["line_total"],
+                "source_tax_invoice": it.get("source_tax_invoice") or "",
+                "source_tax_item": it.get("source_tax_item") or "",
+                "fuel_locked": 1 if it.get("fuel_locked") else 0,
+                "discount_amount": it.get("discount_amount") or 0,
                 "invoice_no": rr_invoice_no,
                 "supplier": supplier_val,
                 "source_pi": pi.name,
@@ -1765,6 +1784,14 @@ def _create_manual_multi_invoice_reimbursement_inner(
             row_dict["tax_rate"] = r_it["tax_rate"]
         if _meta_has("Reimbursement Invoice Item", "tax_amount"):
             row_dict["tax_amount"] = r_it["tax_amount"]
+        if _meta_has("Reimbursement Invoice Item", "source_tax_invoice"):
+            row_dict["source_tax_invoice"] = r_it.get("source_tax_invoice") or ""
+        if _meta_has("Reimbursement Invoice Item", "source_tax_item"):
+            row_dict["source_tax_item"] = r_it.get("source_tax_item") or ""
+        if _meta_has("Reimbursement Invoice Item", "fuel_locked"):
+            row_dict["fuel_locked"] = r_it.get("fuel_locked") or 0
+        if _meta_has("Reimbursement Invoice Item", "discount_amount"):
+            row_dict["discount_amount"] = r_it.get("discount_amount") or 0
 
         rr.append("invoice_items", row_dict)
 
@@ -2015,11 +2042,19 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
                     matched_fuel_info = (card_tax_inv_no, src_key, fl)
                     break
 
-        is_fuel_locked = bool(matched_fuel_info) and not effective_source_pi
+        # 落库的税票来源优先：折扣行已并入油品行，靠金额反匹配会失配而误判为可编辑
+        persisted_src_inv = (getattr(item, "source_tax_invoice", None) or "").strip()
+        persisted_src_item = (getattr(item, "source_tax_item", None) or "").strip()
+        persisted_locked = bool(getattr(item, "fuel_locked", False) or persisted_src_item)
+        if persisted_locked:
+            is_fuel_locked = True
+            matched_fuel_info = (persisted_src_inv or card_tax_inv_no, persisted_src_item, None)
+        else:
+            is_fuel_locked = bool(matched_fuel_info) and not effective_source_pi
         item_code_out = (raw_pii.get("item_code") if raw_pii else "") or ""
-        uom_out = (raw_pii.get("uom") if raw_pii else "") or getattr(item, "uom", None) or "个"
-        qty_out = flt((raw_pii.get("qty") if raw_pii else None) or item.qty, 4) if is_fuel_locked else flt(item.qty, 2)
-        rate_out = flt((raw_pii.get("rate") if raw_pii else None) or item.rate, 6) if is_fuel_locked else flt(item.rate, 2)
+        uom_out = (getattr(item, "uom", None) or (raw_pii.get("uom") if raw_pii else "") or "个")
+        qty_out = flt(item.qty, 4) if is_fuel_locked else flt(item.qty, 2)
+        rate_out = flt(item.rate, 6) if is_fuel_locked else flt(item.rate, 2)
 
         invoices_map[inv_key]["items"].append({
             "item_code": item_code_out,
@@ -2037,9 +2072,19 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             "source_pi_item": effective_source_pi_item,
             "remark_locked": bool(is_fuel_locked or effective_source_pi or effective_source_pi_item),
             "fuel_locked": is_fuel_locked,
-            "source_tax_invoice": matched_fuel_info[0] if matched_fuel_info else "",
-            "source_tax_item": matched_fuel_info[1] if matched_fuel_info else "",
+            "source_tax_invoice": (matched_fuel_info[0] if matched_fuel_info else ""),
+            "source_tax_item": (matched_fuel_info[1] if matched_fuel_info else ""),
+            "discount_amount": flt(getattr(item, "discount_amount", 0) or 0, 2),
         })
+
+    # 税票头查不到时（草稿占位单号、票已对冲）用行合计兜底，避免回填 0 触发前端 1:1 误报
+    for inv_entry in invoices_map.values():
+        entry_items = inv_entry.get("items") or []
+        if not inv_entry.get("tax_invoice_total") and entry_items:
+            inv_entry["tax_invoice_total"] = flt(sum(flt(row.get("amount") or 0, 2) for row in entry_items), 2)
+            inv_entry["tax_invoice_tax_amount"] = flt(
+                sum(flt(row.get("tax_amount") or 0, 2) for row in entry_items), 2
+            )
 
     paid_amount = max(0.0, flt(rr.total_amount) - flt(rr.outstanding_amount))
     can_delete_perm = frappe.has_permission("Reimbursement Request", "delete", rr)
@@ -2780,6 +2825,9 @@ def _build_settlement_card_from_purchase_invoice(pi_doc, snapshot: dict | None =
                 "remark_locked": bool(locked_remark),
             })
 
+    if tax_inv is not None:
+        _align_pi_card_fuel_rows(card_items, tax_inv, pi_doc.name)
+
     inv_type = (
         (getattr(pi_doc, "custom_invoice_type", None) or "").strip()
         or ("无发票" if (pi_doc.supplier == NO_INVOICE_SUPPLIER or not is_real_invoice_no(pi_doc.bill_no)) else "专用发票")
@@ -2829,11 +2877,24 @@ def _get_configured_fuel_mapping(fuel_line: dict) -> dict | None:
     return None
 
 
-def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[dict]) -> None:
-    """Require every sourced fuel row to be present exactly once and match its tax invoice snapshot."""
-    source_rows = list(tax_invoice.get("items") or [])
-    source_fuel = {}
-    for source in source_rows:
+def _is_fuel_discount_row(fuel_line: dict | None, source) -> bool:
+    """成品油折扣行：票面数量为 0 且金额为负（加油优惠/折让），不单独建行。"""
+    if not fuel_line:
+        return False
+    if flt(fuel_line.get("quantity") or 0, 4) != 0:
+        return False
+    return flt(getattr(source, "amount", None) or 0, 2) < 0
+
+
+def _build_tax_invoice_fuel_snapshot(tax_invoice) -> dict[str, dict]:
+    """把税票成品油行整理成权威快照。
+
+    0 升折扣行按票面顺序并入相邻同标号油品行（累加到 amount/tax_amount/line_total，
+    并记下 discount_amount），这样采购发票既保住票面单价与升数，又不会出现 0 数量行。
+    """
+    entries = []
+    seen = set()
+    for source in tax_invoice.get("items") or []:
         fuel_line = normalize_fuel_line(
             item_name=getattr(source, "item_name", ""),
             spec_model=getattr(source, "spec_model", ""),
@@ -2847,64 +2908,198 @@ def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[d
         if not fuel_line:
             continue
         if fuel_line.get("unit_mismatch"):
-            frappe.throw(_("税局发票【{0}】成品油明细单位不是升，系统不能安全换算或锁定为升制物料。请先核对原票。").format(tax_invoice.name))
+            frappe.throw(_("税局发票【{0}】成品油明细单位不是升，系统不能安全换算或锁定为升制物料。请先核对原票。" ).format(tax_invoice.name))
         mapping = _get_configured_fuel_mapping(fuel_line)
         if not mapping:
-            frappe.throw(_("税局发票【{0}】油号【{1}】未配置整算物料映射。").format(tax_invoice.name, fuel_line.get("fuel_grade") or "未识别"))
+            frappe.throw(_("税局发票【{0}】油号【{1}】未配置整算物料映射。" ).format(tax_invoice.name, fuel_line.get("fuel_grade") or "未识别"))
         source_key = str(getattr(source, "name", "") or getattr(source, "idx", ""))
-        if not source_key or source_key in source_fuel:
-            frappe.throw(_("税局发票【{0}】成品油明细来源标识异常，不能生成整算单。").format(tax_invoice.name))
-        source_fuel[source_key] = (source, fuel_line, mapping)
+        if not source_key or source_key in seen:
+            frappe.throw(_("税局发票【{0}】成品油明细来源标识异常，不能生成整算单。" ).format(tax_invoice.name))
+        seen.add(source_key)
+        entries.append((source_key, source, fuel_line, mapping))
 
-    if not source_fuel:
+    snapshot: dict[str, dict] = {}
+    order: list[str] = []
+    pending_discounts: list[tuple] = []
+    for source_key, source, fuel_line, mapping in entries:
+        if _is_fuel_discount_row(fuel_line, source):
+            if order:
+                _apply_fuel_discount(snapshot[order[-1]], source)
+            else:
+                pending_discounts.append((source_key, source))
+            continue
+        snapshot[source_key] = {
+            "source_key": source_key,
+            "item_code": mapping.get("item_code") or "",
+            "item_name": (mapping.get("item_name") or fuel_line["item_name"]).strip(),
+            "spec": (fuel_line["spec_model"] or (mapping.get("spec_model") or "")).strip(),
+            "uom": (mapping.get("uom") or fuel_line["uom"]).strip(),
+            "qty": flt(fuel_line.get("quantity") or 0, 4),
+            "rate": flt(fuel_line.get("unit_price") or 0, 6),
+            "amount": flt(getattr(source, "amount", None) or 0, 2),
+            "tax_amount": flt(getattr(source, "tax_amount", None) or 0, 2),
+            "line_total": flt(getattr(source, "line_total", None) or 0, 2),
+            "tax_rate": flt(_resolve_tax_invoice_row_tax_rate(source), 2),
+            "discount_amount": 0.0,
+            "remark": (getattr(source, "source_note", None) or "").strip(),
+        }
+        order.append(source_key)
+        if pending_discounts:
+            for _key, discount_source in pending_discounts:
+                _apply_fuel_discount(snapshot[source_key], discount_source)
+            pending_discounts = []
+    return snapshot
+
+
+def _apply_fuel_discount(target: dict, discount_source) -> None:
+    """把一条 0 升折扣行并入目标油品行：净额减少、折扣额单独留痕。"""
+    discount_amount = flt(getattr(discount_source, "amount", None) or 0, 2)
+    target["amount"] = flt(target["amount"] + discount_amount, 2)
+    target["tax_amount"] = flt(target["tax_amount"] + flt(getattr(discount_source, "tax_amount", None) or 0, 2), 2)
+    target["line_total"] = flt(target["line_total"] + flt(getattr(discount_source, "line_total", None) or 0, 2), 2)
+    target["discount_amount"] = flt(target["discount_amount"] - discount_amount, 2)
+
+
+def _align_pi_card_fuel_rows(card_items: list[dict], tax_invoice, pi_name: str = "") -> None:
+    """导入既有采购发票时，成品油行必须与税局发票逐行一致，一致则认领税票来源并锁定。
+
+    以税票为权威快照，按油品物料 + 升数 + 金额 + 税额一对一匹配；任何缺行、多行、
+    数值不符都直接拒绝，避免 92#/95# 之间互换升数而总额仍然对得上。
+    """
+    snapshot = _build_tax_invoice_fuel_snapshot(tax_invoice)
+    if not snapshot:
+        return
+    used: set[int] = set()
+    unmatched: list[str] = []
+    for source_key, expected in snapshot.items():
+        match_idx = None
+        for idx, row in enumerate(card_items):
+            if idx in used:
+                continue
+            if not is_fuel_line(row.get("item_name", ""), row.get("spec", "")):
+                continue
+            if (row.get("item_code") or "") != expected["item_code"]:
+                continue
+            if flt(row.get("qty") or 0, 4) != flt(expected["qty"], 4):
+                continue
+            if flt(row.get("amount") or 0, 2) != flt(expected["amount"], 2):
+                continue
+            if flt(row.get("tax_amount") or 0, 2) != flt(expected["tax_amount"], 2):
+                continue
+            match_idx = idx
+            break
+        if match_idx is None:
+            unmatched.append(expected["item_name"])
+            continue
+        used.add(match_idx)
+        row = card_items[match_idx]
+        row.update({
+            "fuel_locked": True,
+            "source_tax_invoice": tax_invoice.name,
+            "source_tax_item": source_key,
+            "item_name": expected["item_name"],
+            "spec": expected["spec"],
+            "uom": expected["uom"],
+            "qty": flt(expected["qty"], 4),
+            "rate": flt(expected["rate"], 6),
+            "tax_rate": flt(expected["tax_rate"], 2),
+            "amount": flt(expected["amount"], 2),
+            "tax_amount": flt(expected["tax_amount"], 2),
+            "line_total": flt(expected["line_total"], 2),
+            "discount_amount": flt(expected.get("discount_amount") or 0, 2),
+        })
+        if expected.get("remark"):
+            row["remarks"] = expected["remark"]
+    if unmatched:
+        frappe.throw(
+            _("采购发票【{0}】的成品油明细与税局发票【{1}】不一致（{2}），不能导入整算。请改用税局发票重新生成，或先在采购发票侧修正。").format(
+                pi_name, tax_invoice.name, "、".join(unmatched)
+            )
+        )
+    extra_fuel = [
+        row for idx, row in enumerate(card_items)
+        if idx not in used and is_fuel_line(row.get("item_name", ""), row.get("spec", ""))
+    ]
+    if extra_fuel:
+        frappe.throw(
+            _("采购发票成品油明细与税局发票【{0}】行数不一致，不能导入整算。").format(tax_invoice.name)
+        )
+
+
+def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[dict]) -> None:
+    """Require every sourced fuel row to be present exactly once and match its tax invoice snapshot."""
+    snapshot = _build_tax_invoice_fuel_snapshot(tax_invoice)
+    if not snapshot:
         return
 
-    submitted_by_key = {}
+    submitted_by_key: dict[str, dict] = {}
     for row in submitted_items:
         source_invoice = (row.get("source_tax_invoice") or "").strip()
         source_key = (row.get("source_tax_item") or "").strip()
+        if not source_key:
+            submitted_fuel = normalize_fuel_line(
+                item_name=row.get("item_name", ""),
+                spec_model=row.get("spec", ""),
+                unit=row.get("uom", ""),
+                quantity=row.get("qty"),
+                unit_price=row.get("rate"),
+                amount=row.get("amount"),
+                tax_amount=row.get("tax_amount"),
+                line_total=row.get("line_total"),
+            )
+            if submitted_fuel:
+                frappe.throw(_("税局成品油明细不能新增、替换或伪造来源。"))
+            continue
         if source_invoice and source_invoice != tax_invoice.name:
             frappe.throw(_("成品油明细来源发票与整算单关联发票不一致。"))
-        if source_invoice == tax_invoice.name and source_key in source_fuel:
-            if source_key in submitted_by_key:
-                frappe.throw(_("税局成品油明细重复加入，不能生成整算单。"))
-            submitted_by_key[source_key] = row
+        if source_key not in snapshot:
+            frappe.throw(_("税局发票【{0}】成品油折扣行不能单独提交，应并入同标号油品行。" ).format(tax_invoice.name))
+        if source_key in submitted_by_key:
+            frappe.throw(_("税局成品油明细重复加入，不能生成整算单。"))
+        submitted_by_key[source_key] = row
 
-    if set(submitted_by_key) != set(source_fuel):
-        frappe.throw(_("税局发票【{0}】成品油明细被删除或来源被修改。请重新关联发票后保存。").format(tax_invoice.name))
+    if set(submitted_by_key) != set(snapshot):
+        frappe.throw(_("税局发票【{0}】成品油明细被删除或来源被修改。请重新关联发票后保存。" ).format(tax_invoice.name))
 
     checks = (
-        ("qty", "quantity", 4),
-        ("rate", "unit_price", 6),
+        ("qty", "qty", 4),
+        ("rate", "rate", 6),
         ("amount", "amount", 2),
         ("tax_amount", "tax_amount", 2),
         ("line_total", "line_total", 2),
     )
-    for source_key, row in submitted_by_key.items():
-        source, fuel_line, mapping = source_fuel[source_key]
-        assert mapping is not None
-        source_name = (mapping.get("item_name") or fuel_line["item_name"]).strip()
-        source_spec = (mapping.get("spec_model") or fuel_line["spec_model"]).strip()
-        source_uom = (mapping.get("uom") or fuel_line["uom"]).strip()
-        expected_tax_rate = flt(getattr(source, "tax_rate", 0) or 0, 2)
-        if expected_tax_rate <= 0 and fuel_line["amount"] > 0 and fuel_line["tax_amount"] > 0:
-            expected_tax_rate = flt(fuel_line["tax_amount"] / fuel_line["amount"] * 100, 2)
-        if row.get("item_code") != mapping.get("item_code"):
-            frappe.throw(_("税局发票【{0}】成品油物料号已被修改，不能保存。").format(tax_invoice.name))
-        if (row.get("item_name") or "").strip() != source_name:
-            frappe.throw(_("税局发票【{0}】成品油物料名称已被修改，不能保存。").format(tax_invoice.name))
-        if (row.get("spec") or "").strip() != source_spec or (row.get("uom") or "").strip() != source_uom:
-            frappe.throw(_("税局发票【{0}】成品油规格或单位已被修改，不能保存。").format(tax_invoice.name))
+    for source_key, expected in snapshot.items():
+        row = submitted_by_key[source_key]
+        if row.get("item_code") != expected["item_code"]:
+            frappe.throw(_("税局发票【{0}】成品油物料号已被修改，不能保存。" ).format(tax_invoice.name))
+        if (row.get("item_name") or "").strip() != expected["item_name"]:
+            frappe.throw(_("税局发票【{0}】成品油物料名称已被修改，不能保存。" ).format(tax_invoice.name))
+        if (row.get("spec") or "").strip() != expected["spec"] or (row.get("uom") or "").strip() != expected["uom"]:
+            frappe.throw(_("税局发票【{0}】成品油规格或单位已被修改，不能保存。" ).format(tax_invoice.name))
         for submitted_field, expected_field, precision in checks:
-            actual = flt(row.get(submitted_field) or 0, precision)
-            expected = flt(fuel_line.get(expected_field) or 0, precision)
-            if actual != expected:
-                frappe.throw(_("税局发票【{0}】成品油字段【{1}】已被修改，不能保存。").format(tax_invoice.name, submitted_field))
-        if flt(row.get("tax_rate") or 0, 2) != expected_tax_rate:
-            frappe.throw(_("税局发票【{0}】成品油税率已被修改，不能保存。").format(tax_invoice.name))
-        expected_remark = (getattr(source, "source_note", None) or tax_invoice.display_summary or getattr(source, "item_name", "") or "").strip()
-        if (row.get("remarks") or "").strip() != expected_remark:
-            frappe.throw(_("税局发票【{0}】成品油明细备注已被修改，不能保存。").format(tax_invoice.name))
+            if flt(row.get(submitted_field) or 0, precision) != flt(expected.get(expected_field) or 0, precision):
+                frappe.throw(_("税局发票【{0}】成品油字段【{1}】已被修改，不能保存。" ).format(tax_invoice.name, submitted_field))
+        if flt(row.get("tax_rate") or 0, 2) != flt(expected.get("tax_rate") or 0, 2):
+            frappe.throw(_("税局发票【{0}】成品油税率已被修改，不能保存。" ).format(tax_invoice.name))
+        # 票面备注为空时行备注由系统按摘要生成，摘要本身可变，不做不可变性比对
+        if expected.get("remark") and (row.get("remarks") or "").strip() != expected["remark"]:
+            frappe.throw(_("税局发票【{0}】成品油明细备注已被修改，不能保存。" ).format(tax_invoice.name))
+
+def _resolve_tax_invoice_row_tax_rate(row) -> float:
+    """税局明细的税率字段是文本（如 ``13%``），统一解析成百分比数值。"""
+    raw = getattr(row, "tax_rate", None)
+    if raw in (None, ""):
+        raw = getattr(row, "tax_rate_text", None)
+    if isinstance(raw, str):
+        raw = raw.replace("%", "").replace("％", "").strip()
+    value = flt(raw or 0, 2)
+    if value > 0:
+        return value
+    amount = flt(getattr(row, "amount", 0) or 0, 2)
+    tax_amount = flt(getattr(row, "tax_amount", 0) or 0, 2)
+    if amount > 0 and tax_amount > 0:
+        return flt(tax_amount / amount * 100.0, 2)
+    return 0.0
 
 
 def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
@@ -2919,13 +3114,38 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
     if spec_col != "description":
         item_fields.append("description")
 
+    snapshot = _build_tax_invoice_fuel_snapshot(tax_inv)
     raw_items = tax_inv.get("items") or []
     card_items = []
     for row in raw_items:
         raw_item_name = (getattr(row, "item_name", None) or "").strip()
         item_name = raw_item_name
-        # 成品油行先归一油号与升数，再按规范品名匹配物料档案，
-        # 否则 "*汽油*95号汽油" 这类带税收分类前缀的品名永远匹配不到物料。
+        source_key = str(getattr(row, "name", "") or getattr(row, "idx", ""))
+        snap = snapshot.get(source_key)
+        if snap is not None:
+            card_items.append({
+                "fuel_locked": True,
+                "source_tax_invoice": tax_inv.name,
+                "source_tax_item": source_key,
+                "item_code": snap["item_code"],
+                "item_name": snap["item_name"],
+                "spec": snap["spec"],
+                "uom": snap["uom"],
+                "qty": snap["qty"],
+                "rate": snap["rate"],
+                "tax_rate": snap["tax_rate"],
+                "amount": snap["amount"],
+                "tax_amount": snap["tax_amount"],
+                "line_total": snap["line_total"],
+                "discount_amount": snap.get("discount_amount") or 0.0,
+                "remarks": snap["remark"] or ((tax_inv.display_summary or "").strip()) or snap["item_name"],
+                "remark_is_default": True,
+                "source_pi": "",
+                "source_pi_item": "",
+                "remark_locked": False,
+            })
+            continue
+        # 成品油折扣行已并入同标号油品行，卡片不再单独展示
         fuel_line = normalize_fuel_line(
             item_name=item_name,
             spec_model=getattr(row, "spec_model", None),
@@ -2937,17 +3157,7 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
             line_total=getattr(row, "line_total", None),
         )
         if fuel_line:
-            if fuel_line.get("unit_mismatch"):
-                frappe.throw(_("税局发票【{0}】成品油行单位【{1}】不是升，不能自动映射到升制油品物料。").format(tax_inv.invoice_no, fuel_line.get("uom")))
-            fuel_mapping = _get_configured_fuel_mapping(fuel_line)
-            if not fuel_mapping:
-                frappe.throw(_("税局发票【{0}】的成品油油号【{1}】尚未在整算设置中配置物料。请先维护汽油/柴油油号对应物料。").format(tax_inv.invoice_no, fuel_line.get("fuel_grade")))
-            assert fuel_mapping is not None
-            item_name = fuel_mapping.get("item_name") or fuel_line["item_name"]
-            fuel_line["item_code"] = fuel_mapping.get("item_code") or ""
-            fuel_line["item_name"] = item_name
-            fuel_line["spec_model"] = fuel_mapping.get("spec_model") or fuel_line["spec_model"]
-            fuel_line["uom"] = fuel_mapping.get("uom") or fuel_line["uom"]
+            continue
         # Try matching exact catalog Item; keep item_code blank if not yet catalogued so user picks cleanly
         matched_item = None
         if item_name:
@@ -2996,6 +3206,7 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
             "amount": amt,
             "tax_amount": tax_amt,
             "line_total": line_total,
+            "discount_amount": 0.0,
             "remarks": (getattr(row, "source_note", None) or tax_inv.display_summary or raw_item_name or "").strip(),
             "remark_is_default": True,
             "source_pi": "",

@@ -19,6 +19,7 @@ if str(_APP_DIR) not in sys.path:
 from ashan_cn_procurement.services.reimbursement_fuel_grade import (  # noqa: E402
     is_fuel_line,
     normalize_fuel_line,
+    normalize_grade_key,
     resolve_fuel_grade,
 )
 
@@ -182,6 +183,73 @@ class TestFuelLineRecognition(unittest.TestCase):
         )
         # 规格列缺失时仍能从品名取到标号
         self.assertEqual(line["item_name"], "车用油-95#汽油")
+
+
+class TestFuelGradeKeyNormalization(unittest.TestCase):
+    """设置里录入的油号必须与发票解析出的油号落在同一个键上。"""
+
+    def test_common_input_forms_collapse_to_same_key(self):
+        for raw in ("92", "92#", "92号", "９２", "９２＃", " 92 号 "):
+            self.assertEqual(normalize_grade_key(raw), "92", raw)
+
+    def test_negative_diesel_forms_collapse(self):
+        for raw in ("-10", "-10#", "负10号", "－１０＃", "负10"):
+            self.assertEqual(normalize_grade_key(raw), "-10", raw)
+
+    def test_empty_value_returns_empty(self):
+        self.assertEqual(normalize_grade_key(None), "")
+        self.assertEqual(normalize_grade_key("   "), "")
+
+    def test_parsed_invoice_grade_matches_configured_grade(self):
+        # 发票解析出的 fuel_grade 形如 "95#"；设置里可能录入 "95号"
+        line = normalize_fuel_line(
+            item_name="*乙醇汽油*爱跑95号车用乙醇汽油(E10)(ⅥB)",
+            spec_model="95号",
+            unit="升",
+            quantity=37.21,
+            unit_price=7.82,
+            amount=291.09,
+            tax_amount=37.84,
+            line_total=328.93,
+        )
+        assert line is not None
+        self.assertEqual(
+            normalize_grade_key(line["fuel_grade"]),
+            normalize_grade_key("95号"),
+        )
+
+
+class TestFuelRowImmutabilityRules(unittest.TestCase):
+    """整行锁定的判定口径：单位非升必须拒绝、单价必须保持 6 位精度。"""
+
+    def test_real_invoice_unit_price_keeps_six_decimals(self):
+        line = normalize_fuel_line(
+            item_name="*汽油*95号汽油",
+            spec_model="95#",
+            unit="升",
+            quantity=500,
+            unit_price=7.16906,
+            amount=3584.53,
+            tax_amount=465.99,
+            line_total=4050.52,
+        )
+        assert line is not None
+        # 前端展示 6 位、服务端比对 6 位，不能在链路上被截成 7.17
+        self.assertEqual(round(line["unit_price"], 6), 7.16906)
+
+    def test_non_liter_unit_is_flagged_not_converted(self):
+        line = normalize_fuel_line(
+            item_name="*柴油*0号柴油",
+            spec_model="0#",
+            unit="公斤",
+            quantity=800,
+            unit_price=7.2,
+            amount=5760.0,
+        )
+        assert line is not None
+        self.assertTrue(line["unit_mismatch"])
+        self.assertEqual(line["uom"], "公斤")
+        self.assertAlmostEqual(line["quantity"], 800.0, places=4)
 
 
 if __name__ == "__main__":
