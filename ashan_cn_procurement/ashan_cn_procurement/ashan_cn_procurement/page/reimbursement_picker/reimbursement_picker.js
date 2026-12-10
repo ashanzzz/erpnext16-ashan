@@ -2565,8 +2565,12 @@ class ReimbursementPicker {
             const fuelRows = $card.find("tr[data-fuel-locked='1']").length;
             const doUnlink = () => {
                 me.set_card_tax_lock_state($card, false);
-                // 解除关联后不再保留税票来源标识，避免下次保存被当成税票派生行
-                $card.find("tr").removeAttr("data-source-tax-invoice data-source-tax-item");
+                // 解除关联后该行不再是税票派生行：来源标识与锁定态一并清除，避免 UI/落库状态不一致
+                $card.find("tr").removeAttr("data-source-tax-invoice data-source-tax-item data-fuel-locked");
+                $card.find("tr").each(function () {
+                    $(this).find(".modal-row-item, .modal-row-spec, .modal-row-uom, .modal-row-qty, .modal-row-rate, .modal-row-tax-rate, .modal-row-amount-input, .modal-row-tax-amount-input, .modal-row-line-total-input, .modal-row-remark")
+                        .prop("disabled", false).prop("readonly", false);
+                });
                 if (wasUnmatched && wasAddChecked) {
                     $card.find(".modal-inv-supplier-input").val("其他供应商");
                 }
@@ -2575,7 +2579,7 @@ class ReimbursementPicker {
             };
             if (fuelRows) {
                 frappe.confirm(
-                    __("该发票含 {0} 行税局成品油明细。解除关联后这些明细仍保持锁定值，但不再校验税票 1:1。确认解除？", [fuelRows]),
+                    __("该发票含 {0} 行税局成品油明细。解除关联后这些明细将变为可手工编辑，且不再校验税票 1:1。确认解除？", [fuelRows]),
                     doUnlink
                 );
                 return;
@@ -3466,6 +3470,25 @@ class ReimbursementPicker {
 
     handle_mode_switch(targetMode) {
         if (this.creation.mode === targetMode) return;
+        const $modeWrap = this.creation.$wrapper;
+        if ($modeWrap && !this._mode_switch_confirmed) {
+            const fuelRows = $modeWrap.find(".reim-inv-card[data-tax-invoice] tr[data-fuel-locked='1']").length;
+            if (fuelRows) {
+                const meConfirm = this;
+                frappe.confirm(
+                    __("切换模式会解除当前税局发票关联，其中 {0} 行成品油明细将脱离税票校验。确认切换？", [fuelRows]),
+                    function () {
+                        meConfirm._mode_switch_confirmed = true;
+                        try {
+                            meConfirm.handle_mode_switch(targetMode);
+                        } finally {
+                            meConfirm._mode_switch_confirmed = false;
+                        }
+                    }
+                );
+                return;
+            }
+        }
         this.creation.mode = targetMode;
 
         const $wrapper = this.creation.$wrapper;
@@ -3538,7 +3561,13 @@ class ReimbursementPicker {
                 $cardTitle.text("发票信息与采购明细");
                 $cardBadge.text(`发票 #${invId}`);
                 $delBtn.text("移除发票").attr("title", "移除该张发票");
-                $card.find(".modal-row-tax-rate").val("13").prop("disabled", false);
+                $card.find(".modal-row-tax-rate").each(function () {
+                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
+                        $(this).prop("disabled", true).prop("readonly", true);
+                        return;
+                    }
+                    $(this).val("13").prop("disabled", false);
+                });
             }
 
             $card.find(".modal-inv-tbody tr").each(function () {
