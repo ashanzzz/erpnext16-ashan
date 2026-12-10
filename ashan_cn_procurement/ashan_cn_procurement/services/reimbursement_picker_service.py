@@ -52,6 +52,47 @@ def _meta_has(doctype: str, fieldname: str) -> bool:
         return False
 
 
+def _sync_wl_item_series_if_needed() -> int:
+    """Keep tabSeries['WL-'] at or above the max numeric suffix in tabItem."""
+    row = frappe.db.sql(
+        """
+        SELECT COALESCE(MAX(CAST(SUBSTRING(name, 4) AS UNSIGNED)), 0) AS max_num
+        FROM `tabItem`
+        WHERE name REGEXP '^WL-[0-9]+$'
+        """,
+        as_dict=True,
+    )
+    max_num = int((row[0].get("max_num") if row else 0) or 0)
+    current_row = frappe.db.sql(
+        "SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE",
+        ("WL-",),
+        as_dict=True,
+    )
+    if not current_row:
+        frappe.db.sql(
+            "INSERT INTO `tabSeries` (`name`, `current`) VALUES (%s, %s)",
+            ("WL-", max_num),
+        )
+    elif int(current_row[0].get("current") or 0) < max_num:
+        frappe.db.sql(
+            "UPDATE `tabSeries` SET `current` = %s WHERE `name` = %s AND `current` < %s",
+            (max_num, "WL-", max_num),
+        )
+    return max_num
+
+
+def _apply_wl_autonaming(item_doc) -> None:
+    """Configure an unsaved Item doc to allocate its code from WL-.#####."""
+    _sync_wl_item_series_if_needed()
+    if frappe.db.get_default("item_naming_by") == "Naming Series":
+        item_doc.naming_series = "WL-.#####"
+        item_doc.item_code = ""
+    else:
+        from frappe.model.naming import make_autoname
+
+        item_doc.item_code = make_autoname("WL-.#####", "Item", item_doc)
+
+
 def _get_item_spec_column() -> str:
     """Return correct Item spec column based on schema."""
     return "custom_spec_model" if _meta_has("Item", "custom_spec_model") else "description"
@@ -759,27 +800,38 @@ def search_items_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict]
     """Search items for reimbursement modal autocomplete."""
     assert_doctype_permission("Item", "read")
     txt = (txt or "").strip()
-    spec_col = _get_item_spec_column()
-    has_spec = _meta_has("Item", "custom_spec_model")
+    has_legacy_guige = _meta_has("Item", "custom_guige_xinghao")
+    has_spec_model = _meta_has("Item", "custom_spec_model")
 
     filters = [["disabled", "=", 0]]
     or_filters = [
         ["name", "like", f"%{txt}%"],
         ["item_name", "like", f"%{txt}%"],
+        ["description", "like", f"%{txt}%"],
     ]
-    if has_spec:
+    fields = ["name AS item_code", "item_name", "description", "stock_uom AS uom", "is_stock_item"]
+    if has_legacy_guige:
+        or_filters.append(["custom_guige_xinghao", "like", f"%{txt}%"])
+        fields.append("custom_guige_xinghao")
+    if has_spec_model:
         or_filters.append(["custom_spec_model", "like", f"%{txt}%"])
-    else:
-        or_filters.append(["description", "like", f"%{txt}%"])
+        fields.append("custom_spec_model")
 
     items = frappe.get_list(
         "Item",
         filters=filters,
         or_filters=or_filters if txt else None,
-        fields=["name AS item_code", "item_name", f"{spec_col} AS spec", "stock_uom AS uom", "is_stock_item"],
+        fields=fields,
         limit=int(limit or 20),
         order_by="name ASC",
     )
+    for row in items:
+        desc_val = frappe.utils.strip_html(row.pop("description", None) or "").strip()
+        legacy_val = frappe.utils.strip_html(
+            row.pop("custom_guige_xinghao", None) or row.pop("custom_spec_model", None) or ""
+        ).strip()
+        item_name_val = (row.get("item_name") or "").strip()
+        row["spec"] = desc_val if (desc_val and desc_val != item_name_val) else (legacy_val or desc_val)
     return items
 
 
@@ -820,33 +872,31 @@ def get_suppliers_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict
 
 @frappe.whitelist(methods=["POST"])
 def quick_create_reimbursement_item(
-    item_code: str,
+    item_code: str = "",
     item_name: str | None = None,
     stock_uom: str = "个",
     spec: str = "",
     is_stock_item: int | bool = 0,
 ) -> dict:
-    """Quickly create a new Item in ERPNext for picker autocomplete."""
+    """Quickly create a new Item in ERPNext with auto-generated WL- code."""
     assert_doctype_permission("Item", "create")
-    item_code = (item_code or "").strip()
-    if not item_code:
-        frappe.throw(_("物料代码不能为空。"))
-    item_name = (item_name or item_code).strip()
+    raw_code = (item_code or "").strip()
+    resolved_name = (item_name or "").strip()
+    if not resolved_name and raw_code and raw_code != "WL-######":
+        resolved_name = raw_code
+    if not resolved_name:
+        frappe.throw(_("物料名称不能为空。"))
     stock_uom = _ensure_uom(stock_uom)
-
-    if frappe.db.exists("Item", item_code):
-        frappe.throw(_("物料代码 {0} 已存在，请直接选择。").format(item_code))
+    clean_spec = (spec or "").strip()
 
     doc = frappe.new_doc("Item")
-    doc.item_code = item_code
-    doc.item_name = item_name
+    doc.item_name = resolved_name
+    _apply_wl_autonaming(doc)
     doc.item_group = "All Item Groups"
     doc.stock_uom = stock_uom
     doc.is_stock_item = 1 if int(is_stock_item) else 0
-    if spec and _meta_has("Item", "custom_spec_model"):
-        doc.custom_spec_model = spec
-    elif spec:
-        doc.description = spec
+    if clean_spec:
+        doc.description = clean_spec
 
     doc.insert()
 
@@ -854,7 +904,7 @@ def quick_create_reimbursement_item(
         "success": True,
         "item_code": doc.name,
         "item_name": doc.item_name,
-        "spec": spec,
+        "spec": clean_spec,
         "uom": doc.stock_uom,
         "is_stock_item": bool(doc.is_stock_item),
     }
@@ -1071,15 +1121,14 @@ def _ensure_item(item_name: str, uom: str = "个", spec: str = "") -> str:
     assert_doctype_permission("Item", "create")
     uom_val = _ensure_uom(uom)
     item_doc = frappe.new_doc("Item")
-    item_doc.item_code = item_name
     item_doc.item_name = item_name
+    _apply_wl_autonaming(item_doc)
     item_doc.item_group = "All Item Groups"
     item_doc.stock_uom = uom_val
     item_doc.is_stock_item = 0
-    if spec and _meta_has("Item", "custom_spec_model"):
-        item_doc.custom_spec_model = spec
-    elif spec:
-        item_doc.description = spec
+    clean_spec = (spec or "").strip()
+    if clean_spec:
+        item_doc.description = clean_spec
 
     item_doc.insert()
     return item_doc.name

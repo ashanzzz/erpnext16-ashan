@@ -26,6 +26,7 @@ def after_migrate():
 	setup_stock_restricted_custom_fields()
 	setup_no_invoice_supplier_and_fields()
 	setup_procurement_line_remark_metadata()
+	setup_item_chinese_naming_series()
 	backfill_all_document_details()
 	backfill_material_request_pending_cache()
 	setup_mode_of_payment_defaults()
@@ -1095,6 +1096,68 @@ def setup_procurement_line_remark_metadata():
 			make_property_setter(dt, "description", "label", "规格", "Data", for_doctype=False, validate_fields_for_doctype=False)
 	except Exception as e:
 		frappe.logger("setup").warning(f"Setup procurement line remark metadata failed: {e}")
+
+
+def setup_item_chinese_naming_series():
+	"""
+	统一物料新建编码规则为 WL-.#####，并将 item_code 保持可见、只读、默认显示 WL-######。
+	"""
+	try:
+		row = frappe.db.sql(
+			"""
+			SELECT COALESCE(MAX(CAST(SUBSTRING(name, 4) AS UNSIGNED)), 0) AS max_num
+			FROM `tabItem`
+			WHERE name REGEXP '^WL-[0-9]+$'
+			""",
+			as_dict=True,
+		)
+		max_num = int((row[0].get("max_num") if row else 0) or 0)
+		current_row = frappe.db.sql(
+			"SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE",
+			("WL-",),
+			as_dict=True,
+		)
+		if not current_row:
+			frappe.db.sql(
+				"INSERT INTO `tabSeries` (`name`, `current`) VALUES (%s, %s)",
+				("WL-", max_num),
+			)
+		elif int(current_row[0].get("current") or 0) < max_num:
+			frappe.db.sql(
+				"UPDATE `tabSeries` SET `current` = %s WHERE `name` = %s AND `current` < %s",
+				(max_num, "WL-", max_num),
+			)
+
+		if frappe.db.get_single_value("Stock Settings", "item_naming_by") != "Naming Series":
+			stock_settings = frappe.get_single("Stock Settings")
+			stock_settings.item_naming_by = "Naming Series"
+			stock_settings.save()
+		frappe.db.set_default("item_naming_by", "Naming Series")
+
+		property_specs = [
+			("naming_series", "options", "WL-.#####", "Text"),
+			("naming_series", "default", "WL-.#####", "Text"),
+			("naming_series", "hidden", "1", "Check"),
+			("naming_series", "reqd", "0", "Check"),
+			("item_code", "hidden", "0", "Check"),
+			("item_code", "reqd", "0", "Check"),
+			("item_code", "read_only", "0", "Check"),
+			("item_code", "default", "WL-######", "Text"),
+		]
+		for fieldname, prop, val, prop_type in property_specs:
+			frappe.make_property_setter(
+				{
+					"doctype": "Item",
+					"fieldname": fieldname,
+					"property": prop,
+					"value": val,
+					"property_type": prop_type,
+				},
+				validate_fields_for_doctype=False,
+			)
+		frappe.clear_cache(doctype="Item")
+	except Exception as e:
+		frappe.logger("setup").warning(f"Setup item chinese naming series failed: {e}")
 
 
 def setup_default_print_templates():

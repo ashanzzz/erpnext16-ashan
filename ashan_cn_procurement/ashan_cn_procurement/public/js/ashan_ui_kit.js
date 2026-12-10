@@ -9165,6 +9165,177 @@
             + `</table>`;
     }
 
+    const ITEM_AUTOCODE_PLACEHOLDER = "WL-######";
+    const ITEM_NAMING_SERIES = "WL-.#####";
+
+    function enforce_item_form_wl_autocode(frm) {
+        if (!frm || !frm.doc || frm.doc.variant_of) return;
+        frm.set_df_property("naming_series", "hidden", 1);
+        frm.set_df_property("naming_series", "reqd", 0);
+        if (!frm.is_new()) {
+            frm.set_df_property("item_code", "hidden", 0);
+            return;
+        }
+        if (frm.doc.item_code && frm.doc.item_code !== ITEM_AUTOCODE_PLACEHOLDER && !frm.doc.item_name) {
+            frm.doc.item_name = frm.doc.item_code;
+            frm.refresh_field("item_name");
+        }
+        frm.doc.naming_series = ITEM_NAMING_SERIES;
+        frm.doc.item_code = ITEM_AUTOCODE_PLACEHOLDER;
+        frm.set_df_property("item_code", "hidden", 0);
+        frm.set_df_property("item_code", "read_only", 1);
+        frm.set_df_property("item_code", "reqd", 0);
+        frm.refresh_field("naming_series");
+        frm.refresh_field("item_code");
+    }
+
+    function install_item_autocode_standardization() {
+        const ItemQE = window.frappe?.ui?.form?.ItemQuickEntryForm;
+        if (ItemQE && !ItemQE._ashan_wl_wrapped) {
+            ItemQE._ashan_wl_wrapped = true;
+            const orig_set_meta = ItemQE.prototype.set_meta_and_mandatory_fields;
+            const orig_render_dialog = ItemQE.prototype.render_dialog;
+            const orig_update_doc = ItemQE.prototype.update_doc;
+
+            ItemQE.prototype.set_meta_and_mandatory_fields = function () {
+                orig_set_meta.apply(this, arguments);
+                if (this.doc?.variant_of) return;
+
+                const fields = Array.isArray(this.mandatory) ? this.mandatory : [];
+                let has_item_code = false;
+                fields.forEach((df) => {
+                    if (!df) return;
+                    if (df.fieldname === "item_code") {
+                        has_item_code = true;
+                        df.hidden = 0;
+                        df.read_only = 1;
+                        df.reqd = 0;
+                        df.default = ITEM_AUTOCODE_PLACEHOLDER;
+                    } else if (df.fieldname === "naming_series") {
+                        df.hidden = 1;
+                        df.reqd = 0;
+                        df.default = ITEM_NAMING_SERIES;
+                    } else if (df.fieldname === "item_name") {
+                        df.reqd = 1;
+                    }
+                });
+
+                if (!has_item_code) {
+                    const meta_code = frappe.meta.get_docfield("Item", "item_code");
+                    const code_df = Object.assign({}, meta_code || {}, {
+                        fieldname: "item_code",
+                        fieldtype: "Data",
+                        label: __("物料代码 / 编号"),
+                        hidden: 0,
+                        read_only: 1,
+                        reqd: 0,
+                        default: ITEM_AUTOCODE_PLACEHOLDER,
+                    });
+                    const ns_idx = fields.findIndex((f) => f && f.fieldname === "naming_series");
+                    fields.splice(ns_idx >= 0 ? ns_idx + 1 : 0, 0, code_df);
+                }
+            };
+
+            ItemQE.prototype.render_dialog = function () {
+                const is_variant = Boolean(this.doc?.variant_of);
+                let rescued_name = "";
+                if (!is_variant && this.doc) {
+                    const route_opts = frappe.route_options || {};
+                    rescued_name = String(
+                        this.doc.item_name ||
+                            route_opts.item_name ||
+                            route_opts.name_field ||
+                            (this.doc.item_code && this.doc.item_code !== ITEM_AUTOCODE_PLACEHOLDER ? this.doc.item_code : "") ||
+                            ""
+                    ).trim();
+                    if (rescued_name && rescued_name !== ITEM_AUTOCODE_PLACEHOLDER) {
+                        this.doc.item_name = rescued_name;
+                    }
+                    this.doc.item_code = ITEM_AUTOCODE_PLACEHOLDER;
+                    this.doc.naming_series = ITEM_NAMING_SERIES;
+                    frappe.route_options = null;
+                }
+
+                orig_render_dialog.apply(this, arguments);
+
+                if (!is_variant && this.dialog) {
+                    if ($(".ashan-ws-drawer.is-open, .ashan-ws-drawer.open").length) {
+                        this.dialog.$wrapper?.addClass("ashan-modal-above-drawer");
+                    }
+                    const f_code = this.dialog.fields_dict?.item_code;
+                    if (f_code) {
+                        f_code.df.hidden = 0;
+                        f_code.df.read_only = 1;
+                        f_code.df.reqd = 0;
+                        f_code.df.default = ITEM_AUTOCODE_PLACEHOLDER;
+                        if (this.dialog.doc) {
+                            this.dialog.doc.item_code = ITEM_AUTOCODE_PLACEHOLDER;
+                        }
+                        f_code.set_value?.(ITEM_AUTOCODE_PLACEHOLDER);
+                        f_code.refresh?.();
+                    }
+                    const f_ns = this.dialog.fields_dict?.naming_series;
+                    if (f_ns) {
+                        f_ns.df.hidden = 1;
+                        f_ns.df.reqd = 0;
+                        f_ns.df.default = ITEM_NAMING_SERIES;
+                        if (this.dialog.doc) {
+                            this.dialog.doc.naming_series = ITEM_NAMING_SERIES;
+                        }
+                        f_ns.refresh?.();
+                    }
+                    const f_name = this.dialog.fields_dict?.item_name;
+                    if (f_name) {
+                        if (rescued_name && rescued_name !== ITEM_AUTOCODE_PLACEHOLDER) {
+                            f_name.set_value?.(rescued_name);
+                        }
+                        setTimeout(() => f_name.set_focus?.(), 60);
+                    }
+                }
+            };
+
+            ItemQE.prototype.update_doc = function () {
+                const updated = orig_update_doc.apply(this, arguments);
+                const target = updated || this.doc;
+                if (target && !target.variant_of) {
+                    target.naming_series = ITEM_NAMING_SERIES;
+                    if (!target.item_code || target.item_code === ITEM_AUTOCODE_PLACEHOLDER) {
+                        target.item_code = "";
+                    }
+                }
+                return updated;
+            };
+        }
+
+        if (window.frappe?.ui?.form?.on && !AshanUI._ashan_item_form_hooked) {
+            AshanUI._ashan_item_form_hooked = true;
+            frappe.ui.form.on("Item", {
+                onload(frm) {
+                    enforce_item_form_wl_autocode(frm);
+                    setTimeout(() => enforce_item_form_wl_autocode(frm), 0);
+                },
+                refresh(frm) {
+                    enforce_item_form_wl_autocode(frm);
+                    setTimeout(() => enforce_item_form_wl_autocode(frm), 0);
+                },
+                before_save(frm) {
+                    if (frm.is_new() && !frm.doc.variant_of) {
+                        frm.doc.naming_series = ITEM_NAMING_SERIES;
+                        if (frm.doc.item_code === ITEM_AUTOCODE_PLACEHOLDER) {
+                            frm.doc.item_code = "";
+                        }
+                    }
+                },
+            });
+        }
+    }
+
+    install_item_autocode_standardization();
+    $(document).on("app_ready", install_item_autocode_standardization);
+
+    AshanUI.ITEM_AUTOCODE_PLACEHOLDER = ITEM_AUTOCODE_PLACEHOLDER;
+    AshanUI.ITEM_NAMING_SERIES = ITEM_NAMING_SERIES;
+    AshanUI.installItemAutoCodeStandardization = install_item_autocode_standardization;
     AshanUI.rosterPrintColumnCss = roster_print_column_css;
     AshanUI.rosterPrintStatsHtml = roster_print_stats_html;
 

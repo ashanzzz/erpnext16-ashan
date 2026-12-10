@@ -3084,8 +3084,12 @@ class ReimbursementPicker {
             e.stopPropagation();
             const $wrap = $(this).closest(".picker-suggest-wrapper");
             $wrapper.find(".picker-suggest-dropdown").removeClass("is-open");
+            const typed_name = (
+                $wrap.find("#reim-batch-item-input, .modal-row-item-input, input[type='text']").first().val() || ""
+            ).trim();
             me.open_quick_create_item_dialog(
-                $wrap.hasClass("reim-batch-item-wrap") ? $wrap : $wrap.closest("tr")
+                $wrap.hasClass("reim-batch-item-wrap") ? $wrap : $wrap.closest("tr"),
+                typed_name
             );
         });
 
@@ -3250,24 +3254,35 @@ class ReimbursementPicker {
         });
     }
 
-    open_quick_create_item_dialog($target) {
+    open_quick_create_item_dialog($target, default_item_name = "") {
         const me = this;
+        const clean_default_name = (default_item_name || "").trim();
+        const prefill_name = clean_default_name && clean_default_name !== "WL-######" ? clean_default_name : "";
         const d = new frappe.ui.Dialog({
             title: __("新建物料"),
+            static: true,
             fields: [
-                { fieldtype: "Data", fieldname: "item_code", label: __("物料代码 / 编号"), reqd: 1 },
-                { fieldtype: "Data", fieldname: "item_name", label: __("物料名称"), reqd: 1 },
+                { fieldtype: "Data", fieldname: "item_code", label: __("物料代码 / 编号"), default: "WL-######", read_only: 1 },
+                { fieldtype: "Data", fieldname: "item_name", label: __("物料名称"), default: prefill_name, reqd: 1 },
                 { fieldtype: "Data", fieldname: "stock_uom", label: __("计量单位"), default: "个", reqd: 1 },
                 { fieldtype: "Data", fieldname: "spec", label: __("规格") },
                 { fieldtype: "Check", fieldname: "is_stock_item", label: __("允许维护库存品 (Stock Item)"), default: 0 },
             ],
             primary_action_label: __("保存并选中"),
             primary_action: async (values) => {
+                const $btn = d.get_primary_btn();
+                $btn && $btn.prop("disabled", true);
                 try {
                     const r = await frappe.call({
                         method: REIM_API.quick_create_item,
                         type: "POST",
-                        args: values,
+                        args: {
+                            item_code: "",
+                            item_name: values.item_name,
+                            stock_uom: values.stock_uom,
+                            spec: values.spec || "",
+                            is_stock_item: values.is_stock_item ? 1 : 0,
+                        },
                     });
                     if (r.message && r.message.success) {
                         d.hide();
@@ -3285,11 +3300,16 @@ class ReimbursementPicker {
                     }
                 } catch (err) {
                     console.error("Quick create item error:", err);
+                } finally {
+                    $btn && $btn.prop("disabled", false);
                 }
             },
         });
+        d.set_secondary_action_label(__("取消"));
+        d.set_secondary_action(() => d.hide());
         d.$wrapper.addClass("ashan-modal-above-drawer");
         d.show();
+        setTimeout(() => d.fields_dict.item_name && d.fields_dict.item_name.set_focus && d.fields_dict.item_name.set_focus(), 60);
     }
 
     open_quick_create_supplier_dialog($card) {
