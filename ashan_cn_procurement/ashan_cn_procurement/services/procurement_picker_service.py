@@ -347,6 +347,68 @@ def _lock_source_rows(child_doctype: str, names: list[str]) -> None:
 # Item Search & Quick Creation Helpers
 # =========================================================================
 
+
+def _sync_wl_item_series_if_needed() -> int:
+    """Keep tabSeries['WL-'] at or above the max numeric suffix in tabItem."""
+    row = frappe.db.sql(
+        """
+        SELECT COALESCE(MAX(CAST(SUBSTRING(name, 4) AS UNSIGNED)), 0) AS max_num
+        FROM `tabItem`
+        WHERE name REGEXP '^WL-[0-9]+$'
+        """,
+        as_dict=True,
+    )
+    max_num = int((row[0].get("max_num") if row else 0) or 0)
+    current_row = frappe.db.sql(
+        "SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE",
+        ("WL-",),
+        as_dict=True,
+    )
+    if not current_row:
+        frappe.db.sql(
+            "INSERT INTO `tabSeries` (`name`, `current`) VALUES (%s, %s)",
+            ("WL-", max_num),
+        )
+    elif int(current_row[0].get("current") or 0) < max_num:
+        frappe.db.sql(
+            "UPDATE `tabSeries` SET `current` = %s WHERE `name` = %s AND `current` < %s",
+            (max_num, "WL-", max_num),
+        )
+    return max_num
+
+
+def _needs_new_wl_item(item_code: str) -> bool:
+    """Return True when the given item_code requires creating a fresh WL-##### Item."""
+    return not item_code or item_code == "WL-######" or not frappe.db.exists("Item", item_code)
+
+
+def _populate_wl_stock_item(new_it, raw_item_code: str, raw_item_name: str, row_dict: dict) -> str:
+    """Populate a new stock Item document with unified WL-.##### naming and metadata."""
+    clean_code = (raw_item_code or "").strip()
+    clean_name = (raw_item_name or "").strip()
+    if not clean_name and clean_code and clean_code != "WL-######":
+        clean_name = clean_code
+    if not clean_name:
+        frappe.throw(_("物料名称不能为空。"))
+
+    new_it.item_name = clean_name
+    _sync_wl_item_series_if_needed()
+    if frappe.db.get_default("item_naming_by") == "Naming Series":
+        new_it.naming_series = "WL-.#####"
+        new_it.item_code = ""
+    else:
+        from frappe.model.naming import make_autoname
+
+        new_it.item_code = make_autoname("WL-.#####", "Item", new_it)
+
+    new_it.item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
+    new_it.stock_uom = row_dict.get("uom") or "Nos"
+    new_it.is_stock_item = 1
+    spec_val = (row_dict.get("spec") or row_dict.get("description") or "").strip()
+    if spec_val:
+        new_it.description = spec_val
+    return clean_name
+
 @frappe.whitelist()
 def search_picker_items(
     query: str | None = None,
@@ -391,7 +453,10 @@ def search_picker_items(
 
     items = []
     for r in raw_items:
-        clean_spec = frappe.utils.strip_html(r.custom_guige_xinghao or "").strip()
+        clean_desc = frappe.utils.strip_html(r.description or "").strip()
+        clean_legacy = frappe.utils.strip_html(r.custom_guige_xinghao or "").strip()
+        clean_name = (r.item_name or "").strip()
+        clean_spec = clean_desc if (clean_desc and clean_desc != clean_name) else (clean_legacy or clean_desc)
         items.append({
             "item_code": r.item_code,
             "item_name": r.item_name or r.item_code,
@@ -703,19 +768,16 @@ def quick_create_material_request(
         item_code = (it.get("item_code") or "").strip()
         item_name = (it.get("item_name") or "").strip() or item_code
 
-        if not frappe.db.exists("Item", item_code):
+        if _needs_new_wl_item(item_code):
             if not frappe.has_permission("Item", "create"):
                 frappe.throw(
                     _("物料 {0} 不存在，且当前账号没有新建物料的权限。请先由物料管理员建立档案。").format(item_code),
                     frappe.PermissionError,
                 )
             new_it = frappe.new_doc("Item")
-            new_it.item_code = item_code
-            new_it.item_name = item_name
-            new_it.item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
-            new_it.stock_uom = it.get("uom") or "Nos"
-            new_it.is_stock_item = 1
+            item_name = _populate_wl_stock_item(new_it, item_code, item_name, it)
             new_it.insert()
+            item_code = new_it.name
             item_doc = new_it
         else:
             item_doc = frappe.get_cached_doc("Item", item_code)
@@ -853,15 +915,12 @@ def update_quick_material_request(
 
         item_name = (it.get("item_name") or "").strip() or item_code
 
-        if not frappe.db.exists("Item", item_code):
+        if _needs_new_wl_item(item_code):
             new_it = frappe.new_doc("Item")
-            new_it.item_code = item_code
-            new_it.item_name = item_name
-            new_it.item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
-            new_it.stock_uom = it.get("uom") or "Nos"
-            new_it.is_stock_item = 1
+            item_name = _populate_wl_stock_item(new_it, item_code, item_name, it)
             new_it.flags.ignore_permissions = True
             new_it.insert()
+            item_code = new_it.name
             item_doc = new_it
         else:
             item_doc = frappe.get_cached_doc("Item", item_code)
@@ -1990,15 +2049,12 @@ def update_quick_purchase_order(
 
             item_name = (it.get("item_name") or "").strip() or item_code
 
-            if not frappe.db.exists("Item", item_code):
+            if _needs_new_wl_item(item_code):
                 new_it = frappe.new_doc("Item")
-                new_it.item_code = item_code
-                new_it.item_name = item_name
-                new_it.item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
-                new_it.stock_uom = it.get("uom") or "Nos"
-                new_it.is_stock_item = 1
+                item_name = _populate_wl_stock_item(new_it, item_code, item_name, it)
                 new_it.flags.ignore_permissions = True
                 new_it.insert()
+                item_code = new_it.name
                 item_doc = new_it
             else:
                 item_doc = frappe.get_cached_doc("Item", item_code)
@@ -4170,6 +4226,7 @@ def get_pending_payment_reimbursement_rows(companies: list[str], filters: dict) 
     return {"companies": companies, "count": len(rows), "rows": rows, "total_outstanding": flt(total_outstanding, 2)}
 
 
+@frappe.whitelist()
 def get_pending_payment_invoices(
     company: str | None = None,
     filters: dict | str | None = None,

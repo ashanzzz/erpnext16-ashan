@@ -1966,7 +1966,8 @@ update_action_summary() {
                     $btn.prop("disabled", true);
                     try {
                         const r = await frappe.call({
-                            method: "ashan_cn_procurement.services.wire_transfer_service.submit_wire_transfer_bundle",
+                            method: "ashan_cn_procurement.services.wire_transfer_service.submit_draft_wire_transfer",
+                            type: "POST",
                             args: { pi_name: doc.name },
                         });
                         if (r.message && r.message.success) {

@@ -4103,10 +4103,16 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             });
         } else if (emp_no) {
             frappe.call({
-                method: 'ashan_cn_procurement.services.employee_salary_service.get_employee_salary_profile',
-                args: { company: COMPANY, employee_no: emp_no, period_month: current_month },
+                method: 'ashan_cn_procurement.services.employee_salary_service.get_qifu_employees',
+                args: { company: COMPANY, period_month: current_month },
                 callback: function(r) {
-                    if (r.message) open_emp_dialog(r.message);
+                    const rows = Array.isArray(r.message) ? r.message : [];
+                    const matched = rows.find(x => x && x.employee_no === emp_no);
+                    if (matched && (matched.snapshot_only || matched.locked_snapshot)) {
+                        frappe.msgprint("本账期已核定锁定，历史快照处于只读状态；如需修改主档案请切换至未锁定账期。");
+                        return;
+                    }
+                    if (matched) open_emp_dialog(matched);
                 }
             });
         }

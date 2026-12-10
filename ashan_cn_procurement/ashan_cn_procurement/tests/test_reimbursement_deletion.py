@@ -21,9 +21,15 @@ def run_all_tests():
     for s_name in ("测试供应商Del1", "测试供应商Del3", "测试供应商Del4"):
         quick_create_reimbursement_supplier(s_name)
 
+    test_items = {}
     for it_name in ("测试物料A", "测试物料B", "测试物料C", "测试物料D", "测试物料E"):
-        if not frappe.db.exists("Item", it_name):
-            quick_create_reimbursement_item(item_code=it_name, item_name=it_name)
+        existing_code = frappe.db.get_value("Item", {"item_name": it_name}, "name")
+        if existing_code:
+            test_items[it_name] = existing_code
+        else:
+            res_item = quick_create_reimbursement_item(item_name=it_name)
+            assert res_item["item_code"].startswith("WL-"), f"Expected auto WL- item code, got {res_item}"
+            test_items[it_name] = res_item["item_code"]
 
     # Test 1: Draft Creation and Single Deletion
     print("Test 1: Create and delete single draft...")
@@ -38,7 +44,7 @@ def run_all_tests():
             "supplier": "测试供应商Del1",
             "invoice_no": "TEST-DEL-INV-001",
             "items": [{
-                "item_code": "测试物料A",
+                "item_code": test_items["测试物料A"],
                 "item_name": "测试物料A",
                 "qty": 2,
                 "rate": 50,
@@ -70,7 +76,7 @@ def run_all_tests():
             "supplier": "测试供应商BatchA",
             "invoice_no": "",
             "items": [{
-                "item_code": "测试物料B",
+                "item_code": test_items["测试物料B"],
                 "item_name": "测试物料B",
                 "qty": 1,
                 "rate": 20,
@@ -90,7 +96,7 @@ def run_all_tests():
             "supplier": "测试供应商BatchB",
             "invoice_no": "",
             "items": [{
-                "item_code": "测试物料C",
+                "item_code": test_items["测试物料C"],
                 "item_name": "测试物料C",
                 "qty": 1,
                 "rate": 40,
@@ -122,7 +128,7 @@ def run_all_tests():
             "supplier": "测试供应商Del3",
             "invoice_no": "TEST-DEL-INV-003",
             "items": [{
-                "item_code": "测试物料D",
+                "item_code": test_items["测试物料D"],
                 "item_name": "测试物料D",
                 "qty": 1,
                 "rate": 120,
@@ -155,7 +161,7 @@ def run_all_tests():
             "supplier": "测试供应商Del4",
             "invoice_no": "TEST-DEL-INV-004",
             "items": [{
-                "item_code": "测试物料E",
+                "item_code": test_items["测试物料E"],
                 "item_name": "测试物料E",
                 "qty": 1,
                 "rate": 200,

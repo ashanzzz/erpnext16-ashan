@@ -672,6 +672,64 @@ def get_wire_transfer_doc_summary_rows(
 # 3. Create Self-Service Wire Transfer Bundle (无 PO 架构 · 支持暂估与在途)
 # =========================================================================
 
+
+def _sync_wl_item_series_if_needed() -> int:
+    """Keep tabSeries['WL-'] at or above the max numeric suffix in tabItem."""
+    row = frappe.db.sql(
+        """
+        SELECT COALESCE(MAX(CAST(SUBSTRING(name, 4) AS UNSIGNED)), 0) AS max_num
+        FROM `tabItem`
+        WHERE name REGEXP '^WL-[0-9]+$'
+        """,
+        as_dict=True,
+    )
+    max_num = int((row[0].get("max_num") if row else 0) or 0)
+    current_row = frappe.db.sql(
+        "SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE",
+        ("WL-",),
+        as_dict=True,
+    )
+    if not current_row:
+        frappe.db.sql(
+            "INSERT INTO `tabSeries` (`name`, `current`) VALUES (%s, %s)",
+            ("WL-", max_num),
+        )
+    elif int(current_row[0].get("current") or 0) < max_num:
+        frappe.db.sql(
+            "UPDATE `tabSeries` SET `current` = %s WHERE `name` = %s AND `current` < %s",
+            (max_num, "WL-", max_num),
+        )
+    return max_num
+
+
+def _prepare_wl_wire_transfer_item(new_item, raw_item_code: str, row: dict, uom_str: str) -> None:
+    """Configure auto-generated WL-.##### Item fields for self-service wire transfer bundle."""
+    clean_code = (raw_item_code or "").strip()
+    resolved_name = (row.get("item_name") or "").strip()
+    if not resolved_name and clean_code != "WL-######":
+        resolved_name = clean_code
+    if not resolved_name:
+        frappe.throw(_("物料名称不能为空。"))
+
+    is_service = any(
+        k in resolved_name or k in uom_str
+        for k in ("服务", "费", "维保", "保养", "运费", "维修", "咨询", "租赁", "检测", "试验", "加工", "次", "项")
+    )
+    new_item.item_name = resolved_name
+    _sync_wl_item_series_if_needed()
+    if frappe.db.get_default("item_naming_by") == "Naming Series":
+        new_item.naming_series = "WL-.#####"
+        new_item.item_code = ""
+    else:
+        from frappe.model.naming import make_autoname
+
+        new_item.item_code = make_autoname("WL-.#####", "Item", new_item)
+
+    new_item.item_group = "All Item Groups"
+    new_item.stock_uom = uom_str
+    new_item.is_stock_item = 0 if is_service else 1
+    new_item.description = (row.get("spec") or row.get("remarks") or resolved_name).strip()
+
 @frappe.whitelist(methods=["POST"])
 def create_self_service_wire_transfer_bundle(
     company: str,
@@ -796,21 +854,17 @@ def create_self_service_wire_transfer_bundle(
 
         if not item_meta:
             # Auto create Item if not existing with smart service / non-stock detection
-            is_service = any(k in item_code or k in (row.get("item_name") or "") or k in uom_str for k in ("服务", "费", "维保", "保养", "运费", "维修", "咨询", "租赁", "检测", "试验", "加工", "次", "项"))
-            is_stock_val = 0 if is_service else 1
             new_item = frappe.new_doc("Item")
-            new_item.item_code = item_code
-            new_item.item_name = (row.get("item_name") or item_code).strip()
-            new_item.item_group = "All Item Groups"
-            new_item.stock_uom = uom_str
-            new_item.is_stock_item = is_stock_val
-            new_item.description = (row.get("spec") or row.get("remarks") or item_code).strip()
+            _prepare_wl_wire_transfer_item(new_item, item_code, row, uom_str)
             new_item.flags.ignore_permissions = True
             new_item.insert()
+            item_code = new_item.name
+            row["item_code"] = new_item.name
+            row["item_name"] = new_item.item_name
             item_meta = frappe._dict({
                 "item_name": new_item.item_name,
                 "stock_uom": new_item.stock_uom,
-                "is_stock_item": is_stock_val,
+                "is_stock_item": new_item.is_stock_item,
                 "item_group": "All Item Groups",
                 "description": new_item.description,
             })
@@ -1636,6 +1690,7 @@ def create_wire_transfer_payment_entry(
     }
 
 
+@frappe.whitelist(methods=["POST"])
 def submit_draft_wire_transfer(pi_name: str) -> dict:
     """Submit a draft wire transfer purchase invoice and linked purchase receipt."""
     assert_doctype_permission("Purchase Invoice", "submit")

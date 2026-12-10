@@ -8,8 +8,8 @@ def execute():
 	if not frappe.db.exists("DocType", "Ashan Employee Salary Profile"):
 		return
 
-	from ashan_cn_procurement.services.housing_fund_policy_service import (
-		repair_qifu_housing_fund_baseline,
-	)
+	from ashan_cn_procurement.services import housing_fund_policy_service
 
-	repair_qifu_housing_fund_baseline()
+	repair_fn = getattr(housing_fund_policy_service, "repair_qifu_housing_fund_baseline", None)
+	if callable(repair_fn):
+		repair_fn()
