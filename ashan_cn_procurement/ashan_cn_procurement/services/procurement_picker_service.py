@@ -49,6 +49,7 @@ from ashan_cn_procurement.overrides.document_details import (
 from ashan_cn_procurement.overrides.purchase_invoice_tax import (
     NO_INVOICE_SUPPLIER,
     ensure_no_invoice_supplier,
+    reconcile_po_billed_amt_on_prs,
 )
 patch_transaction_base_zero_rate_validation()
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
@@ -329,6 +330,24 @@ def _meta_has(doctype: str, fieldname: str) -> bool:
         return False
 
 
+def _apply_subcent_rate_precision(doc) -> None:
+    """Prevent ERPNext round_floats_in from truncating sub-cent unit rates."""
+    if not hasattr(doc, "_precision"):
+        doc._precision = frappe._dict()
+    for df in doc.meta.get_table_fields():
+        tbl_prec = doc._precision.setdefault(df.fieldname, frappe._dict())
+        for fname in (
+            "rate",
+            "net_rate",
+            "base_rate",
+            "base_net_rate",
+            "price_list_rate",
+            "rate_with_margin",
+            "custom_gross_rate",
+        ):
+            tbl_prec[fname] = 9
+
+
 def _lock_source_rows(child_doctype: str, names: list[str]) -> None:
     """Serialize downstream generation for selected source rows."""
     table_map = {
@@ -467,8 +486,8 @@ def search_picker_items(
             "custom_guige_xinghao": clean_spec,
             "custom_spec_model": clean_spec,
             "description": r.description or r.item_name or "",
-            "standard_rate": flt(r.standard_rate, 2),
-            "rate": flt(r.standard_rate, 2),
+            "standard_rate": flt(r.standard_rate, 9),
+            "rate": flt(r.standard_rate, 9),
             "tax_rate": 13.0,
             "default_supplier": r.default_supplier or "",
             "default_warehouse": r.default_warehouse or "",
@@ -584,8 +603,8 @@ def get_material_request_picker_rows(
     rows = []
     for r in raw_rows:
         spec, remarks = extract_spec_and_remarks(r)
-        qty = flt(r.qty, 2)
-        rate = flt(r.rate, 2)
+        qty = flt(r.qty, 4)
+        rate = flt(r.rate, 9)
         cf = flt(r.conversion_factor) or 1.0
         ordered_qty = flt(r.ordered_qty) / cf
         stock_qty = flt(r.stock_qty)
@@ -729,6 +748,84 @@ def get_material_request_doc_rows(
     }
 
 
+def _resolve_line_rate_and_amount(it: dict, qty: float, fallback_rate: float = 0.0) -> tuple[float, float]:
+    """Return (rate_9dec, amount_2dec) while preserving explicit zero prices."""
+    raw_rate = it.get("rate")
+    has_rate = raw_rate is not None and raw_rate != ""
+    rate = flt(raw_rate, 9) if has_rate else flt(fallback_rate or 0.0, 9)
+    raw_amount = it.get("amount")
+    has_amount = raw_amount is not None and raw_amount != ""
+    amount = flt(raw_amount, 2) if has_amount else flt(qty * rate, 2)
+    return rate, amount
+
+
+def _resolve_tax_fields(
+    it: dict,
+    qty: float,
+    rate: float,
+    amount: float,
+    is_no_invoice: bool = False,
+    default_rate: float = 13.0,
+    fallback_tax_rate=None,
+) -> tuple[float, float, float, float]:
+    """Return (tax_rate, tax_amount, gross_amount, gross_rate) preserving explicit 0% tax rates."""
+    if is_no_invoice:
+        gross_amount = flt(amount, 2)
+        gross_rate = flt(gross_amount / qty, 9) if qty > 0 else flt(rate, 9)
+        return 0.0, 0.0, gross_amount, gross_rate
+
+    raw_rate = it.get("tax_rate")
+    if raw_rate is None or raw_rate == "":
+        raw_rate = it.get("custom_tax_rate")
+    if raw_rate is not None and raw_rate != "":
+        tax_rate = flt(raw_rate, 2)
+    elif fallback_tax_rate is not None and fallback_tax_rate != "":
+        tax_rate = flt(fallback_tax_rate, 2)
+    else:
+        tax_rate = flt(default_rate, 2)
+
+    raw_tax = it.get("tax_amount")
+    if raw_tax is None or raw_tax == "":
+        raw_tax = it.get("custom_tax_amount")
+    if raw_tax is not None and raw_tax != "":
+        tax_amount = flt(raw_tax, 2)
+    else:
+        tax_amount = flt(amount * (tax_rate / 100.0), 2)
+
+    raw_total = it.get("total_amount")
+    if raw_total is None or raw_total == "":
+        raw_total = it.get("custom_gross_amount")
+    if raw_total is None or raw_total == "":
+        raw_total = it.get("custom_total_amount")
+    if raw_total is not None and raw_total != "":
+        gross_amount = flt(raw_total, 2)
+    else:
+        gross_amount = flt(amount + tax_amount, 2)
+
+    gross_rate = flt(gross_amount / qty, 9) if qty > 0 else flt(rate, 9)
+    return tax_rate, tax_amount, gross_amount, gross_rate
+
+
+def _apply_tax_custom_fields(
+    row_dict: dict,
+    doctype: str,
+    tax_rate: float,
+    tax_amount: float,
+    gross_amount: float,
+    gross_rate: float | None = None,
+) -> None:
+    if _meta_has(doctype, "custom_tax_rate"):
+        row_dict["custom_tax_rate"] = tax_rate
+    if _meta_has(doctype, "custom_tax_amount"):
+        row_dict["custom_tax_amount"] = tax_amount
+    if gross_rate is not None and _meta_has(doctype, "custom_gross_rate"):
+        row_dict["custom_gross_rate"] = gross_rate
+    if _meta_has(doctype, "custom_gross_amount"):
+        row_dict["custom_gross_amount"] = gross_amount
+    if _meta_has(doctype, "custom_total_amount"):
+        row_dict["custom_total_amount"] = gross_amount
+
+
 @frappe.whitelist(methods=["POST"])
 def quick_create_material_request(
     company: str,
@@ -786,11 +883,8 @@ def quick_create_material_request(
         if qty <= 0:
             qty = 1.0
 
-        rate = flt(it.get("rate") or getattr(item_doc, "standard_rate", 0.0) or 0.0, 2)
-        amount = flt(it.get("amount") or (qty * rate), 2)
-        tax_rate = flt(it.get("tax_rate") or 13.0, 2)
-        tax_amount = flt(it.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
-        total_price = flt(it.get("total_amount") or (amount + tax_amount), 2)
+        rate, amount = _resolve_line_rate_and_amount(it, qty, getattr(item_doc, "standard_rate", 0.0) or 0.0)
+        tax_rate, tax_amount, total_price, gross_rate = _resolve_tax_fields(it, qty, rate, amount)
         total_amount += total_price
 
         uom = it.get("uom") or getattr(item_doc, "stock_uom", "Nos") or "Nos"
@@ -828,12 +922,7 @@ def quick_create_material_request(
             row_dict["custom_spec_model"] = item_spec
         if _meta_has("Material Request Item", "custom_line_remark"):
             row_dict["custom_line_remark"] = item_remarks
-        if _meta_has("Material Request Item", "custom_tax_rate"):
-            row_dict["custom_tax_rate"] = tax_rate
-        if _meta_has("Material Request Item", "custom_tax_amount"):
-            row_dict["custom_tax_amount"] = tax_amount
-        if _meta_has("Material Request Item", "custom_total_amount"):
-            row_dict["custom_total_amount"] = total_price
+        _apply_tax_custom_fields(row_dict, "Material Request Item", tax_rate, tax_amount, total_price, gross_rate)
 
         mr.append("items", row_dict)
 
@@ -841,6 +930,7 @@ def quick_create_material_request(
         frappe.throw(_("未能录入有效的物料明细。"))
 
     mr.flags.ignore_permissions = False
+    _apply_subcent_rate_precision(mr)
     mr.insert()
     if cint(submit_doc):
         mr.submit()
@@ -929,11 +1019,8 @@ def update_quick_material_request(
         if qty <= 0:
             qty = 1.0
 
-        rate = flt(it.get("rate") or getattr(item_doc, "standard_rate", 0.0) or 0.0, 2)
-        amount = flt(it.get("amount") or (qty * rate), 2)
-        tax_rate = flt(it.get("tax_rate") or 13.0, 2)
-        tax_amount = flt(it.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
-        total_price = flt(it.get("total_amount") or (amount + tax_amount), 2)
+        rate, amount = _resolve_line_rate_and_amount(it, qty, getattr(item_doc, "standard_rate", 0.0) or 0.0)
+        tax_rate, tax_amount, total_price, gross_rate = _resolve_tax_fields(it, qty, rate, amount)
         total_amount += total_price
 
         uom = it.get("uom") or item_doc.stock_uom or "Nos"
@@ -971,18 +1058,14 @@ def update_quick_material_request(
             row_dict["custom_spec_model"] = item_spec
         if _meta_has("Material Request Item", "custom_line_remark"):
             row_dict["custom_line_remark"] = item_remarks
-        if _meta_has("Material Request Item", "custom_tax_rate"):
-            row_dict["custom_tax_rate"] = tax_rate
-        if _meta_has("Material Request Item", "custom_tax_amount"):
-            row_dict["custom_tax_amount"] = tax_amount
-        if _meta_has("Material Request Item", "custom_total_amount"):
-            row_dict["custom_total_amount"] = total_price
+        _apply_tax_custom_fields(row_dict, "Material Request Item", tax_rate, tax_amount, total_price, gross_rate)
 
         mr.append("items", row_dict)
 
     if not mr.items:
         frappe.throw(_("未能录入有效的物料明细。"))
 
+    _apply_subcent_rate_precision(mr)
     mr.save()
     mr.add_comment("Edit", _("就地修改采购申请单：更新了 {0} 项物料明细，需求日期 {1}").format(len(mr.items), mr.schedule_date or "-"))
 
@@ -1370,8 +1453,8 @@ def get_pending_material_request_items(
         is_overdue = bool(sched and sched < today)
         is_urgent = bool(sched and sched <= today)
 
-        rate = flt(r.rate, 2)
-        pending_qty = flt(r.pending_qty, 2)
+        rate = flt(r.rate, 9)
+        pending_qty = flt(r.pending_qty, 4)
         amount = flt(pending_qty * rate, 2)
         tax_rate = 13.0
         tax_amount = flt(amount * (tax_rate / 100.0), 2)
@@ -1840,7 +1923,7 @@ def make_purchase_orders_from_mr_items(
             ))
 
         is_free_item = cint(user_row.get("is_free_item") or 0)
-        user_rate = flt(user_row.get("rate")) if user_row.get("rate") is not None else flt(db_row.rate)
+        user_rate = flt(user_row.get("rate"), 9) if user_row.get("rate") is not None else flt(db_row.rate, 9)
         if user_rate < 0:
             frappe.throw(_("物料 [{0}] 的单价不能小于 0！").format(db_row.item_code))
 
@@ -1850,13 +1933,14 @@ def make_purchase_orders_from_mr_items(
             tax_rate = 0.0
             tax_amount = 0.0
             total_amount = 0.0
+            gross_rate = 0.0
         else:
-            amount = flt(user_row.get("amount")) if user_row.get("amount") is not None else flt(this_qty * user_rate, 2)
+            amount = flt(user_row.get("amount")) if (user_row.get("amount") is not None and user_row.get("amount") != "") else flt(this_qty * user_rate, 2)
             if amount < 0:
                 frappe.throw(_("物料 [{0}] 的金额不能小于 0！").format(db_row.item_code))
-            tax_rate = flt(user_row.get("tax_rate") or 13.0, 2)
-            tax_amount = flt(user_row.get("tax_amount") if user_row.get("tax_amount") is not None else (amount * (tax_rate / 100.0)), 2)
-            total_amount = flt(user_row.get("total_amount") if user_row.get("total_amount") is not None else (amount + tax_amount), 2)
+            tax_rate, tax_amount, total_amount, gross_rate = _resolve_tax_fields(
+                user_row, this_qty, user_rate, amount
+            )
 
         expected_mr_remark = (db_row.custom_line_remark or "").strip()
         explicit_user_remark = (
@@ -1885,6 +1969,7 @@ def make_purchase_orders_from_mr_items(
             "tax_rate": tax_rate,
             "tax_amount": tax_amount,
             "total_amount": total_amount,
+            "gross_rate": gross_rate,
             "is_free_item": is_free_item,
             "spec": (
                 user_row.get("spec")
@@ -1938,16 +2023,18 @@ def make_purchase_orders_from_mr_items(
                 row_dict["custom_spec_model"] = item_spec
             if _meta_has("Purchase Order Item", "custom_line_remark"):
                 row_dict["custom_line_remark"] = item_remarks
-            if _meta_has("Purchase Order Item", "custom_tax_rate"):
-                row_dict["custom_tax_rate"] = tax_rate
-            if _meta_has("Purchase Order Item", "custom_tax_amount"):
-                row_dict["custom_tax_amount"] = tax_amount
-            if _meta_has("Purchase Order Item", "custom_total_amount"):
-                row_dict["custom_total_amount"] = total_amount
+            _apply_tax_custom_fields(
+                row_dict,
+                "Purchase Order Item",
+                tax_rate,
+                tax_amount,
+                total_amount,
+                item_data.get("gross_rate"),
+            )
             if _meta_has("Purchase Order Item", "is_free_item"):
                 row_dict["is_free_item"] = item_data.get("is_free_item", 0)
 
-            if rate <= 0.0001 or item_data.get("is_free_item"):
+            if item_data.get("is_free_item") or (rate <= 0.0 and amount <= 0.0):
                 row_dict["price_list_rate"] = 0.0
                 row_dict["discount_percentage"] = 0.0
                 row_dict["discount_amount"] = 0.0
@@ -1956,6 +2043,7 @@ def make_purchase_orders_from_mr_items(
 
             po.append("items", row_dict)
 
+        _apply_subcent_rate_precision(po)
         po.insert()
         if is_submitted:
             po.submit()
@@ -2059,18 +2147,19 @@ def update_quick_purchase_order(
             else:
                 item_doc = frappe.get_cached_doc("Item", item_code)
 
+            old_it = _pop_existing_row(it, old_by_name, old_by_code)
             qty = flt(it.get("qty") or 1.0, 4)
             if qty <= 0:
                 qty = 1.0
 
-            rate = flt(it.get("rate") or getattr(item_doc, "standard_rate", 0.0) or 0.0, 2)
-            amount = flt(it.get("amount") or (qty * rate), 2)
-            tax_rate = flt(it.get("tax_rate") or 13.0, 2)
-            tax_amount = flt(it.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
-            total_price = flt(it.get("total_amount") or (amount + tax_amount), 2)
+            rate, amount = _resolve_line_rate_and_amount(
+                it, qty, getattr(old_it, "rate", None) if old_it else getattr(item_doc, "standard_rate", 0.0)
+            )
+            old_tr = getattr(old_it, "custom_tax_rate", None) if old_it else None
+            tax_rate, tax_amount, total_price, gross_rate = _resolve_tax_fields(
+                it, qty, rate, amount, fallback_tax_rate=old_tr
+            )
             total_amount += total_price
-
-            old_it = _pop_existing_row(it, old_by_name, old_by_code)
 
             item_spec = (it.get("spec") or it.get("custom_spec_model") or "").strip()
             incoming_explicit_remark = (
@@ -2111,15 +2200,13 @@ def update_quick_purchase_order(
                 row_dict["custom_spec_model"] = item_spec
             if _meta_has("Purchase Order Item", "custom_line_remark"):
                 row_dict["custom_line_remark"] = item_remarks
-            if _meta_has("Purchase Order Item", "custom_tax_rate"):
-                row_dict["custom_tax_rate"] = tax_rate
-            if _meta_has("Purchase Order Item", "custom_tax_amount"):
-                row_dict["custom_tax_amount"] = tax_amount
-            if _meta_has("Purchase Order Item", "custom_total_amount"):
-                row_dict["custom_total_amount"] = total_price
+            _apply_tax_custom_fields(
+                row_dict, "Purchase Order Item", tax_rate, tax_amount, total_price, gross_rate
+            )
 
             po.append("items", row_dict)
 
+    _apply_subcent_rate_precision(po)
     po.save()
     if was_submitted:
         po.submit()
@@ -2228,12 +2315,32 @@ def update_quick_purchase_receipt(
                 continue
 
             old_it = _pop_existing_row(it, old_by_name, old_by_code)
-            qty = flt(it.get("qty") or 0.0, 2)
+            qty = flt(it.get("qty") or 0.0, 4)
             if qty <= 0:
                 continue
 
-            rate = flt(it.get("rate") or getattr(old_it, "rate", 0.0) or 0.0, 2)
-            amount = flt(qty * rate, 2)
+            rate, amount = _resolve_line_rate_and_amount(it, qty, getattr(old_it, "rate", 0.0) if old_it else 0.0)
+            old_tr = getattr(old_it, "custom_tax_rate", None) if old_it else None
+            has_explicit_tax = any(
+                it.get(k) is not None and it.get(k) != ""
+                for k in ("tax_rate", "custom_tax_rate", "tax_amount", "custom_tax_amount", "total_amount", "custom_gross_amount")
+            )
+            old_is_zero_tax_inclusive = (
+                old_it is not None
+                and flt(pr.get("total_taxes_and_charges")) <= 0.0001
+                and flt(getattr(old_it, "custom_gross_amount", 0.0)) <= flt(getattr(old_it, "amount", 0.0)) + 0.01
+            )
+            tax_rate, tax_amount, gross_amount, gross_rate = _resolve_tax_fields(
+                it,
+                qty,
+                rate,
+                amount,
+                default_rate=(0.0 if old_is_zero_tax_inclusive and not has_explicit_tax else 13.0),
+                fallback_tax_rate=old_tr,
+            )
+            if old_is_zero_tax_inclusive and not has_explicit_tax:
+                gross_amount = flt(amount, 2)
+                gross_rate = flt(rate, 9)
             total_amount += amount
             warehouse = (it.get("warehouse") or getattr(old_it, "warehouse", None) or "").strip()
             incoming_explicit_remark = (
@@ -2277,9 +2384,13 @@ def update_quick_purchase_receipt(
                 row_dict["custom_spec_model"] = (it.get("spec") or getattr(old_it, "custom_spec_model", "") or "").strip()
             if _meta_has("Purchase Receipt Item", "custom_line_remark"):
                 row_dict["custom_line_remark"] = remarks
+            _apply_tax_custom_fields(
+                row_dict, "Purchase Receipt Item", tax_rate, tax_amount, gross_amount, gross_rate
+            )
 
             pr.append("items", row_dict)
 
+    _apply_subcent_rate_precision(pr)
     pr.save()
     if was_submitted:
         pr.submit()
@@ -2410,17 +2521,17 @@ def get_pending_purchase_order_items(
     for r in raw_items:
         spec, remarks = extract_spec_and_remarks(r)
         tax_rate = flt(r.get("custom_tax_rate") if r.get("custom_tax_rate") is not None else 13.0, 2)
-        qty = flt(r.qty, 2)
-        received_qty = flt(r.received_qty, 2)
-        pending_qty = flt(r.pending_qty, 2)
-        rate = flt(r.rate, 2)
+        qty = flt(r.qty, 4)
+        received_qty = flt(r.received_qty, 4)
+        pending_qty = flt(r.pending_qty, 4)
+        rate = flt(r.rate, 9)
         amount = flt(r.get("amount") or (qty * rate), 2)
 
-        custom_gross_rate = flt(r.get("custom_gross_rate"), 2)
+        custom_gross_rate = flt(r.get("custom_gross_rate"), 9)
         if custom_gross_rate > 0:
             gross_rate = custom_gross_rate
         else:
-            gross_rate = flt(rate * (1.0 + tax_rate / 100.0), 2)
+            gross_rate = flt(rate * (1.0 + tax_rate / 100.0), 9)
 
         custom_gross_amount = flt(r.get("custom_gross_amount"), 2)
         if custom_gross_amount > 0:
@@ -2464,6 +2575,8 @@ def get_pending_purchase_order_items(
             "pending_amount": pending_amount,
             "pending_gross_amount": pending_gross_amount,
             "warehouse": r.warehouse or "",
+            "is_free_item": cint(r.get("is_free_item") or 0),
+            "is_no_invoice_po": 1 if (r.get("supplier") or "").strip() == NO_INVOICE_SUPPLIER else 0,
             "linked_pr_names": r.linked_pr_names or "",
         })
 
@@ -2567,6 +2680,7 @@ def get_pending_purchase_order_docs(
         d["pending_amount"] = flt(d.get("pending_amount"), 2)
         d["grand_total"] = flt(d.get("grand_total"), 2)
         d["warehouse"] = (d.get("warehouses") or "").strip("、")
+        d["is_no_invoice_po"] = 1 if (d.get("supplier") or "").strip() == NO_INVOICE_SUPPLIER else 0
         d["linked_pr_names"] = d.get("linked_pr_names") or ""
 
     attach_full_doc_details(docs, "po_name", "Purchase Order Item")
@@ -2577,51 +2691,53 @@ def get_pending_purchase_order_docs(
     }
 
 
-def backfill_po_from_purchase_receipt(pr_doc, operator_user: str | None = None) -> list[str]:
-    """
-    当入库单包含来源于 0元暂定价采购订单的非赠品物料时，
-    自动反向更新对应采购订单行的单价、金额与总额，并写入审计时间线日志。
-    返回已反填更新的采购订单号列表。
-    """
-    if not pr_doc or not getattr(pr_doc, "items", None):
+def _backfill_zero_rate_pos_from_rows(
+    source_doc,
+    candidate_rows: list[dict],
+    source_label: str,
+    action_rate_label: str,
+    audit_title: str,
+    operator_user: str | None = None,
+) -> list[str]:
+    """Backfill zero-rate Purchase Order items from submitted PR/PI rows with PO Timeline audit log."""
+    if not source_doc or not candidate_rows:
         return []
 
     operator = operator_user or getattr(frappe.session, "user", "Administrator")
     user_fullname = frappe.utils.get_fullname(operator) or operator
 
-    # 按采购订单分组收集需要反填的物料明细
     po_item_updates = defaultdict(list)
-    for pr_item in pr_doc.items:
-        if cint(getattr(pr_item, "is_free_item", 0)):
-            continue  # 赠品不反填价格
-
-        pr_rate = flt(pr_item.rate)
-        if pr_rate <= 0:
+    for row in candidate_rows:
+        if cint(row.get("is_free_item")):
             continue
-
-        po_name = pr_item.get("purchase_order")
-        poi_name = pr_item.get("purchase_order_item")
+        new_rate = flt(row.get("rate"), 9)
+        if new_rate <= 0:
+            continue
+        po_name = row.get("po_name")
+        poi_name = row.get("poi_name")
         if not (po_name and poi_name):
             continue
 
-        # 检查采购订单对应物料行原单价是否 <= 0
         poi_row = frappe.db.get_value(
             "Purchase Order Item",
             poi_name,
-            ["rate", "qty", "item_code", "item_name", "custom_tax_rate"],
+            ["rate", "amount", "qty", "item_code", "item_name", "custom_tax_rate", "is_free_item"],
             as_dict=True,
         )
-        if not poi_row:
+        if not poi_row or cint(poi_row.get("is_free_item")):
             continue
 
-        if flt(poi_row.rate) <= 0.0001:
+        if flt(poi_row.rate) <= 0.0 and flt(poi_row.amount) <= 0.0:
+            raw_tax_rate = row.get("tax_rate")
+            if raw_tax_rate is None:
+                raw_tax_rate = poi_row.custom_tax_rate
             po_item_updates[po_name].append({
                 "poi_name": poi_name,
-                "item_code": poi_row.item_code or pr_item.item_code,
-                "item_name": poi_row.item_name or pr_item.item_name,
+                "item_code": poi_row.item_code or row.get("item_code"),
+                "item_name": poi_row.item_name or row.get("item_name"),
                 "qty": flt(poi_row.qty),
-                "new_rate": pr_rate,
-                "tax_rate": flt(poi_row.custom_tax_rate) if poi_row.custom_tax_rate is not None else 13.0,
+                "new_rate": new_rate,
+                "tax_rate": flt(raw_tax_rate) if raw_tax_rate is not None else 13.0,
             })
 
     if not po_item_updates:
@@ -2641,7 +2757,7 @@ def backfill_po_from_purchase_receipt(pr_doc, operator_user: str | None = None) 
                 tax_rate = it["tax_rate"]
                 tax_amount = round(amount * (tax_rate / 100.0), 2)
                 total_amount = round(amount + tax_amount, 2)
-                gross_rate = round(total_amount / qty, 4) if qty > 0 else new_rate
+                gross_rate = round(total_amount / qty, 9) if qty > 0 else new_rate
 
                 poi_values = {
                     "rate": new_rate,
@@ -2652,6 +2768,8 @@ def backfill_po_from_purchase_receipt(pr_doc, operator_user: str | None = None) 
                     "net_rate": new_rate,
                     "net_amount": amount,
                 }
+                if _meta_has("Purchase Order Item", "custom_tax_rate"):
+                    poi_values["custom_tax_rate"] = tax_rate
                 if _meta_has("Purchase Order Item", "custom_tax_amount"):
                     poi_values["custom_tax_amount"] = tax_amount
                 if _meta_has("Purchase Order Item", "custom_total_amount"):
@@ -2663,11 +2781,15 @@ def backfill_po_from_purchase_receipt(pr_doc, operator_user: str | None = None) 
 
                 frappe.db.set_value("Purchase Order Item", poi_name, poi_values, update_modified=False)
 
+                rate_str = (
+                    f"{new_rate:,.2f}"
+                    if abs(new_rate - round(new_rate, 2)) < 1e-6
+                    else f"{new_rate:,.6f}".rstrip("0").rstrip(".")
+                )
                 changed_lines_log.append(
-                    f"• 物料【{it['item_name']} ({it['item_code']})】：原单价 ¥0.00 → 实际到货单价 ¥{new_rate:,.2f}，金额 ¥{amount:,.2f}"
+                    f"• 物料【{it['item_name']} ({it['item_code']})】：原单价 ¥0.00 → {action_rate_label} ¥{rate_str}，金额 ¥{amount:,.2f}"
                 )
 
-            # 重新计算该采购订单全表汇总金额
             gross_col = "amount"
             if _meta_has("Purchase Order Item", "custom_gross_amount"):
                 gross_col = "CASE WHEN COALESCE(custom_gross_amount, 0) > 0 THEN custom_gross_amount ELSE amount END"
@@ -2695,26 +2817,75 @@ def backfill_po_from_purchase_receipt(pr_doc, operator_user: str | None = None) 
                 "base_rounded_total": round(new_grand_total),
             }, update_modified=True)
 
-            # 刷新采购订单的 custom_doc_details 摘要
             po_doc = frappe.get_doc("Purchase Order", po_name)
             from ashan_cn_procurement.overrides.document_details import update_doc_details
             update_doc_details(po_doc)
             frappe.db.set_value("Purchase Order", po_name, "custom_doc_details", po_doc.custom_doc_details, update_modified=False)
 
-            # 写入永久审计时间线记录 (Timeline Comment)
             comment_text = (
-                f"【入库单反填金额审计记录】<br>"
-                f"经由 <b>{frappe.utils.escape_html(user_fullname)} ({frappe.utils.escape_html(operator)})</b> 在采购入库单 <b>{frappe.utils.escape_html(pr_doc.name)}</b> 中录入实收单价，系统已自动反向更新本采购订单单价：<br>"
+                f"【{frappe.utils.escape_html(audit_title)}】<br>"
+                f"经由 <b>{frappe.utils.escape_html(user_fullname)} ({frappe.utils.escape_html(operator)})</b> 在{source_label} <b>{frappe.utils.escape_html(source_doc.name)}</b> 中录入单价，系统已自动反向更新本采购订单单价：<br>"
                 + "<br>".join(changed_lines_log) + "<br>"
                 f"采购订单总额由 <b>¥{old_grand_total:,.2f}</b> 自动重算变更为 <b>¥{new_grand_total:,.2f}</b>。"
             )
             po_doc.add_comment("Comment", text=comment_text)
-
             updated_pos.append(po_name)
         except Exception as e:
-            frappe.logger("pr_backfill_po").warning(f"Failed backfilling PO {po_name} from PR {pr_doc.name}: {e}")
+            frappe.logger("po_backfill").warning(f"Failed backfilling PO {po_name} from {source_doc.name}: {e}")
 
     return updated_pos
+
+
+def backfill_po_from_purchase_receipt(pr_doc, operator_user: str | None = None) -> list[str]:
+    """Backfill zero-rate Purchase Order items when real unit prices are entered upon Purchase Receipt."""
+    if not pr_doc or not getattr(pr_doc, "items", None):
+        return []
+    rows = [
+        {
+            "po_name": it.get("purchase_order"),
+            "poi_name": it.get("purchase_order_item"),
+            "item_code": it.item_code,
+            "item_name": it.item_name,
+            "rate": flt(it.rate, 9),
+            "tax_rate": getattr(it, "custom_tax_rate", None),
+            "is_free_item": cint(getattr(it, "is_free_item", 0)),
+        }
+        for it in pr_doc.items
+    ]
+    return _backfill_zero_rate_pos_from_rows(
+        pr_doc,
+        rows,
+        source_label="采购入库单",
+        action_rate_label="实际到货单价",
+        audit_title="入库单反填金额审计记录",
+        operator_user=operator_user,
+    )
+
+
+def backfill_po_from_purchase_invoice(pi_doc, operator_user: str | None = None) -> list[str]:
+    """Backfill zero-rate Purchase Order items when PO-based Purchase Invoice is submitted before receipt."""
+    if not pi_doc or not getattr(pi_doc, "items", None) or cint(getattr(pi_doc, "is_return", 0)):
+        return []
+    rows = [
+        {
+            "po_name": it.get("purchase_order"),
+            "poi_name": it.get("po_detail"),
+            "item_code": it.item_code,
+            "item_name": it.item_name,
+            "rate": flt(it.rate, 9),
+            "tax_rate": getattr(it, "custom_tax_rate", None),
+            "is_free_item": cint(getattr(it, "is_free_item", 0)),
+        }
+        for it in pi_doc.items
+    ]
+    return _backfill_zero_rate_pos_from_rows(
+        pi_doc,
+        rows,
+        source_label="采购发票",
+        action_rate_label="开票单价",
+        audit_title="发票反填金额审计记录",
+        operator_user=operator_user,
+    )
 
 
 @frappe.whitelist(methods=["POST"])
@@ -2809,7 +2980,7 @@ def make_purchase_receipts_from_po_items(
             ))
 
         is_free_item = cint(user_row.get("is_free_item") if user_row.get("is_free_item") is not None else getattr(db_row, "is_free_item", 0))
-        user_rate = flt(user_row.get("rate")) if user_row.get("rate") is not None else flt(db_row.rate)
+        user_rate = flt(user_row.get("rate"), 9) if user_row.get("rate") is not None else flt(db_row.rate, 9)
         if is_free_item:
             user_rate = 0.0
         else:
@@ -2852,7 +3023,13 @@ def make_purchase_receipts_from_po_items(
         if posting_date:
             pr.set_posting_time = 1
         pr.posting_date = get_effective_work_date(posting_date)
-        if mark_no_invoice and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
+        auto_no_invoice_po = (
+            sup == NO_INVOICE_SUPPLIER
+            and frappe.has_permission("Purchase Invoice", "create")
+            and frappe.has_permission("Purchase Invoice", "submit")
+        )
+        effective_no_invoice = mark_no_invoice or auto_no_invoice_po
+        if effective_no_invoice and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
             pr.custom_no_invoice_supplier = 1
 
         for item_data in items_to_receive:
@@ -2896,6 +3073,7 @@ def make_purchase_receipts_from_po_items(
             pr.append("items", pr_item_dict)
 
         pr.flags.ignore_permissions = False
+        _apply_subcent_rate_precision(pr)
         pr.insert()
         pr.submit()
 
@@ -2910,7 +3088,7 @@ def make_purchase_receipts_from_po_items(
             "grand_total": flt(pr.grand_total or pr.total),
             "item_count": len(items_to_receive),
         })
-        if mark_no_invoice:
+        if mark_no_invoice or (sup == NO_INVOICE_SUPPLIER and _meta_has("Purchase Receipt", "custom_no_invoice_supplier") and cint(pr.get("custom_no_invoice_supplier"))):
             pi_names = frappe.db.sql_list(
                 """
                 SELECT DISTINCT pii.parent
@@ -2936,7 +3114,7 @@ def make_purchase_receipts_from_po_items(
 
 
 # =========================================================================
-# Step 4: Purchase Receipt -> Purchase Invoice (采购开票)
+# Step 4: Purchase Receipt / Unreceived Purchase Order -> Purchase Invoice (采购开票)
 # =========================================================================
 
 @frappe.whitelist()
@@ -2944,7 +3122,7 @@ def get_pending_purchase_receipt_items(
     company: str | None = None,
     filters: dict | str | None = None,
 ) -> dict:
-    """Query Purchase Receipt Items for Step 4 Detail View with match_status and linked PIs."""
+    """Query unbilled PR Items and unreceived/unbilled PO Items for Step 4 Detail View."""
     _assert_stage_access("pr_to_pi", "read")
     companies = _resolve_companies(company)
     if isinstance(filters, str):
@@ -2954,6 +3132,20 @@ def get_pending_purchase_receipt_items(
     match_status = filters.get("match_status") or "pending"
     if match_status == "all":
         return get_all_purchase_invoice_items(company, filters)
+
+    source_type = (filters.get("source_type") or "all").strip().lower()
+    has_pr_names = bool(filters.get("pr_names"))
+    has_po_names = bool(filters.get("po_names"))
+    include_pr = (has_pr_names or not has_po_names) and source_type in ("all", "pr")
+    include_po = match_status == "pending" and (has_po_names or not has_pr_names) and source_type in ("all", "po")
+
+    po_rows = _query_unreceived_po_billing_items(companies, filters) if include_po else []
+    if not include_pr:
+        return {
+            "companies": companies,
+            "count": len(po_rows),
+            "rows": po_rows,
+        }
 
     conditions = [
         "pr.docstatus = 1",
@@ -2972,7 +3164,7 @@ def get_pending_purchase_receipt_items(
         params["supplier"] = f"%{filters['supplier']}%"
 
     if filters.get("pr_name"):
-        conditions.append("pr.name LIKE %(pr_name)s")
+        conditions.append("(pr.name LIKE %(pr_name)s OR EXISTS (SELECT 1 FROM `tabPurchase Receipt Item` pri_po WHERE pri_po.parent = pr.name AND pri_po.purchase_order LIKE %(pr_name)s))")
         params["pr_name"] = f"%{filters['pr_name']}%"
 
     if filters.get("pr_names"):
@@ -3000,6 +3192,7 @@ def get_pending_purchase_receipt_items(
             pr.company,
             pr.supplier,
             pr.posting_date AS pr_date,
+            pr.owner,
             pri.item_code,
             pri.item_name,
             pri.description,
@@ -3042,8 +3235,11 @@ def get_pending_purchase_receipt_items(
         spec, remarks = extract_spec_and_remarks(r)
 
         rows.append({
+            "source_doctype": "Purchase Receipt",
             "pri_name": r.pri_name,
             "pr_name": r.pr_name,
+            "poi_name": "",
+            "po_name": "",
             "company": r.company,
             "supplier": r.supplier,
             "pr_date": str(r.pr_date or ""),
@@ -3060,11 +3256,20 @@ def get_pending_purchase_receipt_items(
             "billed_qty": flt(billed_qty, 2),
             "pending_qty": flt(pending_qty, 2),
             "this_qty": flt(pending_qty, 2),
-            "rate": flt(r.rate, 2),
+            "rate": flt(r.rate, 9),
             "pending_amount": flt(r.pending_amount, 2),
             "purchase_order": r.purchase_order or "",
             "linked_pi_names": r.linked_pi_names or "",
+            "owner": r.owner or "",
         })
+
+    if po_rows:
+        rows.extend(po_rows)
+        rows.sort(
+            key=lambda row: (row.get("pr_date") or "", row.get("pr_name") or row.get("po_name") or ""),
+            reverse=True,
+        )
+        rows = rows[:1000]
 
     return {
         "companies": companies,
@@ -3078,7 +3283,7 @@ def get_pending_purchase_receipt_docs(
     company: str | None = None,
     filters: dict | str | None = None,
 ) -> dict:
-    """Query Purchase Receipt Documents for Step 4 Doc View with match_status and linked PIs."""
+    """Query unbilled PR docs and unreceived/unbilled PO docs for Step 4 Doc View."""
     _assert_stage_access("pr_to_pi", "read")
     companies = _resolve_companies(company)
     if isinstance(filters, str):
@@ -3088,6 +3293,20 @@ def get_pending_purchase_receipt_docs(
     match_status = filters.get("match_status") or "pending"
     if match_status == "all":
         return get_all_purchase_invoice_docs(company, filters)
+
+    source_type = (filters.get("source_type") or "all").strip().lower()
+    has_pr_names = bool(filters.get("pr_names"))
+    has_po_names = bool(filters.get("po_names"))
+    include_pr = (has_pr_names or not has_po_names) and source_type in ("all", "pr")
+    include_po = match_status == "pending" and (has_po_names or not has_pr_names) and source_type in ("all", "po")
+
+    po_docs = _query_unreceived_po_billing_docs(companies, filters) if include_po else []
+    if not include_pr:
+        return {
+            "companies": companies,
+            "count": len(po_docs),
+            "rows": po_docs,
+        }
 
     has_custom_doc_details = _meta_has("Purchase Receipt", "custom_doc_details")
     doc_details_col = "COALESCE(pr.custom_doc_details, '')" if has_custom_doc_details else "''"
@@ -3122,6 +3341,10 @@ def get_pending_purchase_receipt_docs(
             conditions.append("pr.name IN %(pr_names)s")
             params["pr_names"] = tuple(pr_names)
 
+    if filters.get("item_code"):
+        conditions.append("EXISTS (SELECT 1 FROM `tabPurchase Receipt Item` pri_ic WHERE pri_ic.parent = pr.name AND (pri_ic.item_code LIKE %(item_code)s OR pri_ic.item_name LIKE %(item_code)s))")
+        params["item_code"] = f"%{filters['item_code']}%"
+
     if filters.get("linked_doc"):
         conditions.append("EXISTS (SELECT 1 FROM `tabPurchase Invoice Item` pii_flt WHERE pii_flt.purchase_receipt = pr.name AND pii_flt.parent LIKE %(linked_doc)s)")
         params["linked_doc"] = f"%{filters['linked_doc']}%"
@@ -3134,6 +3357,7 @@ def get_pending_purchase_receipt_docs(
             pr.company,
             pr.supplier,
             pr.posting_date AS pr_date,
+            pr.owner,
             {doc_details_col} AS custom_doc_details,
             {no_inv_col} AS custom_no_invoice_supplier,
             pr.status,
@@ -3163,13 +3387,26 @@ def get_pending_purchase_receipt_docs(
     for d in docs:
         if not d.get("custom_doc_details"):
             d["custom_doc_details"] = d.get("synthesized_details") or ""
+        d["source_doctype"] = "Purchase Receipt"
+        d["po_name"] = ""
+        d["pr_date"] = str(d.get("pr_date") or "")
         d["pending_qty"] = flt(d.get("pending_qty"), 2)
         d["pending_amount"] = flt(d.get("pending_amount"), 2)
         d["grand_total"] = flt(d.get("grand_total"), 2)
         d["purchase_order"] = (d.get("purchase_orders") or "").strip("、")
         d["linked_pi_names"] = d.get("linked_pi_names") or ""
+        d["owner"] = d.get("owner") or ""
 
     attach_full_doc_details(docs, "pr_name", "Purchase Receipt Item")
+
+    if po_docs:
+        docs.extend(po_docs)
+        docs.sort(
+            key=lambda row: (row.get("pr_date") or "", row.get("pr_name") or row.get("po_name") or ""),
+            reverse=True,
+        )
+        docs = docs[:500]
+
     return {
         "companies": companies,
         "count": len(docs),
@@ -3177,8 +3414,246 @@ def get_pending_purchase_receipt_docs(
     }
 
 
+
+_PO_BILLED_QTY_SQL = """
+COALESCE((
+    SELECT SUM(pii_b.qty * COALESCE(pii_b.conversion_factor, 1.0))
+           / NULLIF(COALESCE(poi.conversion_factor, 1.0), 0)
+    FROM `tabPurchase Invoice Item` pii_b
+    INNER JOIN `tabPurchase Invoice` pi_b ON pi_b.name = pii_b.parent
+    WHERE pii_b.po_detail = poi.name
+      AND pi_b.docstatus = 1
+      AND (pi_b.is_return = 0 OR pi_b.update_billed_amount_in_purchase_order = 1)
+), 0)
+""".strip()
+
+
+def _unreceived_po_available_qty_expr() -> str:
+    return f"GREATEST(COALESCE(poi.qty, 0) - GREATEST(COALESCE(poi.received_qty, 0), {_PO_BILLED_QTY_SQL}), 0)"
+
+
+def _build_unreceived_po_billing_where(companies: list[str], filters: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    avail_expr = _unreceived_po_available_qty_expr()
+    conditions = [
+        "po.docstatus = 1",
+        "po.company IN %(companies)s",
+        "po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed')",
+        "po.supplier != %(no_invoice_supplier)s",
+        "COALESCE(poi.is_free_item, 0) = 0",
+        f"{avail_expr} > 0.0001",
+    ]
+    params: dict[str, Any] = {
+        "companies": companies,
+        "no_invoice_supplier": NO_INVOICE_SUPPLIER,
+    }
+
+    if filters.get("supplier"):
+        conditions.append("po.supplier LIKE %(supplier)s")
+        params["supplier"] = f"%{filters['supplier']}%"
+
+    po_name_filter = filters.get("po_name") or filters.get("pr_name")
+    if po_name_filter:
+        conditions.append("po.name LIKE %(po_name_flt)s")
+        params["po_name_flt"] = f"%{po_name_filter}%"
+
+    if filters.get("po_names"):
+        po_names = filters["po_names"]
+        if isinstance(po_names, str):
+            po_names = [x.strip() for x in po_names.split(",") if x.strip()]
+        if po_names:
+            conditions.append("po.name IN %(po_names)s")
+            params["po_names"] = tuple(po_names)
+
+    if filters.get("item_code"):
+        conditions.append("(poi.item_code LIKE %(item_code)s OR poi.item_name LIKE %(item_code)s)")
+        params["item_code"] = f"%{filters['item_code']}%"
+
+    if filters.get("linked_doc"):
+        conditions.append(
+            "EXISTS (SELECT 1 FROM `tabPurchase Invoice Item` pii_flt "
+            "INNER JOIN `tabPurchase Invoice` pi_flt ON pi_flt.name = pii_flt.parent "
+            "WHERE pii_flt.po_detail = poi.name AND pii_flt.parent LIKE %(linked_doc)s AND pi_flt.docstatus < 2)"
+        )
+        params["linked_doc"] = f"%{filters['linked_doc']}%"
+
+    return " AND ".join(conditions), params
+
+
+def _query_unreceived_po_billing_items(companies: list[str], filters: dict[str, Any]) -> list[dict[str, Any]]:
+    where_clause, params = _build_unreceived_po_billing_where(companies, filters)
+    avail_expr = _unreceived_po_available_qty_expr()
+    sql = f"""
+        SELECT
+            poi.name AS poi_name,
+            po.name AS po_name,
+            po.company,
+            po.supplier,
+            po.transaction_date AS po_date,
+            po.owner,
+            poi.item_code,
+            poi.item_name,
+            poi.description,
+            COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
+            COALESCE(poi.custom_line_remark, '') AS custom_line_remark,
+            poi.item_group,
+            COALESCE(poi.uom, poi.stock_uom, '') AS uom,
+            poi.stock_uom,
+            COALESCE(poi.qty, 0) AS qty,
+            COALESCE(poi.received_qty, 0) AS received_qty,
+            {_PO_BILLED_QTY_SQL} AS billed_qty,
+            {avail_expr} AS pending_qty,
+            COALESCE(poi.amount, 0) AS amount,
+            COALESCE(poi.billed_amt, 0) AS billed_amt,
+            COALESCE(poi.rate, 0) AS rate,
+            poi.custom_tax_rate,
+            COALESCE(poi.warehouse, '') AS warehouse,
+            (
+                SELECT GROUP_CONCAT(DISTINCT pri.parent ORDER BY pri.parent DESC SEPARATOR '、')
+                FROM `tabPurchase Receipt Item` pri
+                INNER JOIN `tabPurchase Receipt` pr_inner ON pr_inner.name = pri.parent
+                WHERE pri.purchase_order_item = poi.name AND pr_inner.docstatus < 2
+            ) AS linked_pr_names,
+            (
+                SELECT GROUP_CONCAT(DISTINCT pii.parent ORDER BY pii.parent DESC SEPARATOR '、')
+                FROM `tabPurchase Invoice Item` pii
+                INNER JOIN `tabPurchase Invoice` pi_inner ON pi_inner.name = pii.parent
+                WHERE pii.po_detail = poi.name AND pi_inner.docstatus < 2
+            ) AS linked_pi_names
+        FROM `tabPurchase Order Item` poi
+        INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
+        LEFT JOIN `tabItem` item ON item.name = poi.item_code
+        WHERE {where_clause}
+        ORDER BY po.transaction_date DESC, po.name DESC, poi.idx ASC
+        LIMIT 1000
+    """
+    raw_items = frappe.db.sql(sql, params, as_dict=True)
+    raw_items = filter_rows_by_doctype_permission(raw_items, "Purchase Order", "po_name")
+
+    rows = []
+    for r in raw_items:
+        pending_qty = flt(r.pending_qty, 4)
+        billed_qty = flt(r.billed_qty, 4)
+        rate = flt(r.rate, 9)
+        pending_amount = flt(pending_qty * rate, 2) if rate > 0 else 0.0
+        if rate > 0 and flt(r.received_qty) <= 0.0001 and flt(r.amount) > 0:
+            rem_po_amt = max(0.0, flt(r.amount) - flt(r.billed_amt))
+            if flt(r.billed_amt) > 0 and rem_po_amt < pending_amount:
+                pending_amount = flt(rem_po_amt, 2)
+        tax_rate = flt(r.custom_tax_rate, 2) if r.custom_tax_rate is not None else 13.0
+        spec, remarks = extract_spec_and_remarks(r)
+        date_str = str(r.po_date or "")
+
+        rows.append({
+            "source_doctype": "Purchase Order",
+            "poi_name": r.poi_name,
+            "po_name": r.po_name,
+            "pri_name": "",
+            "pr_name": "",
+            "company": r.company,
+            "supplier": r.supplier,
+            "pr_date": date_str,
+            "po_date": date_str,
+            "item_code": r.item_code,
+            "item_name": r.item_name or r.item_code,
+            "spec": spec,
+            "custom_spec_model": spec,
+            "custom_guige_xinghao": spec,
+            "remarks": remarks,
+            "description": remarks,
+            "item_group": r.item_group or "",
+            "uom": r.uom or "",
+            "qty": flt(r.qty, 2),
+            "billed_qty": flt(billed_qty, 2),
+            "received_qty": flt(r.received_qty, 2),
+            "pending_qty": pending_qty,
+            "this_qty": pending_qty,
+            "rate": rate,
+            "tax_rate": tax_rate,
+            "pending_amount": pending_amount,
+            "is_free_item": 0,
+            "purchase_order": r.po_name,
+            "po_detail": r.poi_name,
+            "linked_pr_names": r.linked_pr_names or "",
+            "linked_pi_names": r.linked_pi_names or "",
+            "owner": r.owner or "",
+        })
+    return rows
+
+
+def _query_unreceived_po_billing_docs(companies: list[str], filters: dict[str, Any]) -> list[dict[str, Any]]:
+    where_clause, params = _build_unreceived_po_billing_where(companies, filters)
+    avail_expr = _unreceived_po_available_qty_expr()
+    has_custom_doc_details = _meta_has("Purchase Order", "custom_doc_details")
+    doc_details_col = "COALESCE(po.custom_doc_details, '')" if has_custom_doc_details else "''"
+
+    sql = f"""
+        SELECT
+            po.name AS po_name,
+            po.company,
+            po.supplier,
+            po.transaction_date AS po_date,
+            po.owner,
+            {doc_details_col} AS custom_doc_details,
+            po.status,
+            po.currency,
+            po.grand_total,
+            COUNT(DISTINCT poi.name) AS unbilled_item_count,
+            COALESCE(SUM({avail_expr}), 0) AS pending_qty,
+            COALESCE(SUM(CASE WHEN COALESCE(poi.rate, 0) > 0 THEN {avail_expr} * poi.rate ELSE 0 END), 0) AS pending_amount,
+            GROUP_CONCAT(DISTINCT CONCAT(poi.item_name, ' (', ROUND({avail_expr}, 2), ' ', COALESCE(poi.uom, poi.stock_uom, ''), ')') SEPARATOR '、') AS synthesized_details,
+            (
+                SELECT GROUP_CONCAT(DISTINCT pri.parent ORDER BY pri.parent DESC SEPARATOR '、')
+                FROM `tabPurchase Receipt Item` pri
+                INNER JOIN `tabPurchase Receipt` pr_inner ON pr_inner.name = pri.parent
+                WHERE pri.purchase_order = po.name AND pr_inner.docstatus < 2
+            ) AS linked_pr_names,
+            (
+                SELECT GROUP_CONCAT(DISTINCT pii.parent ORDER BY pii.parent DESC SEPARATOR '、')
+                FROM `tabPurchase Invoice Item` pii
+                INNER JOIN `tabPurchase Invoice` pi_inner ON pi_inner.name = pii.parent
+                WHERE pii.purchase_order = po.name AND pi_inner.docstatus < 2
+            ) AS linked_pi_names
+        FROM `tabPurchase Order` po
+        INNER JOIN `tabPurchase Order Item` poi ON poi.parent = po.name
+        WHERE {where_clause}
+        GROUP BY po.name
+        ORDER BY po.transaction_date DESC, po.name DESC
+        LIMIT 500
+    """
+    docs = frappe.db.sql(sql, params, as_dict=True)
+    docs = filter_rows_by_doctype_permission(docs, "Purchase Order", "po_name")
+    for d in docs:
+        if not d.get("custom_doc_details"):
+            d["custom_doc_details"] = d.get("synthesized_details") or ""
+        date_str = str(d.get("po_date") or "")
+        d["source_doctype"] = "Purchase Order"
+        d["pr_name"] = ""
+        d["pr_date"] = date_str
+        d["po_date"] = date_str
+        d["custom_no_invoice_supplier"] = 0
+        d["pending_qty"] = flt(d.get("pending_qty"), 2)
+        d["pending_amount"] = flt(d.get("pending_amount"), 2)
+        d["grand_total"] = flt(d.get("grand_total"), 2)
+        d["purchase_order"] = d.get("po_name") or ""
+        d["linked_pr_names"] = d.get("linked_pr_names") or ""
+        d["linked_pi_names"] = d.get("linked_pi_names") or ""
+        d["owner"] = d.get("owner") or ""
+
+    attach_full_doc_details(docs, "po_name", "Purchase Order Item")
+    return docs
+
 def on_purchase_receipt_no_invoice_trigger(doc, method=None):
-    """Auto-generate and submit a 1:1 no-invoice Purchase Invoice when PR has custom_no_invoice_supplier=1."""
+    """Sync PO-billed amounts on submitted PRs and auto-generate 1:1 no-invoice PI when flagged."""
+    if cint(doc.docstatus) == 1 and not cint(doc.get("is_return")):
+        po_details = sorted({
+            d.get("purchase_order_item")
+            for d in (doc.get("items") or [])
+            if d.get("purchase_order_item") and not d.get("purchase_invoice_item")
+        })
+        if po_details:
+            reconcile_po_billed_amt_on_prs(po_details, pr_doc=doc, update_modified=True)
+
     if getattr(frappe.flags, "_in_no_invoice_pr_auto_pi", False):
         return
     if cint(doc.docstatus) != 1 or cint(doc.get("custom_no_invoice_supplier")) != 1:
@@ -3269,18 +3744,13 @@ def make_purchase_invoices_from_pr_items(
     invoice_type: str | None = "专用发票",
     no_invoice_supplier: int | bool = 0,
 ) -> dict:
-    """Generate Purchase Invoice(s) from PR items or PR docs.
-
-    When invoice_type is 无发票 or no_invoice_supplier is set, locks supplier to 无票供应商,
-    clears bill_no, sets 0% tax, sets posting_date & bill_date to PR posting_date,
-    and creates one Purchase Invoice per Purchase Receipt (1:1).
-    """
+    """Generate Purchase Invoice(s) from PR items/docs, unreceived PO items/docs, or a mix of both."""
     _assert_stage_access("pr_to_pi", "create")
     if isinstance(selected_items, str):
         selected_items = frappe.parse_json(selected_items) or []
 
     if not selected_items:
-        frappe.throw(_("请至少选择一项入库明细或单据。"))
+        frappe.throw(_("请至少选择一项入库或采购订单明细。"))
 
     is_no_invoice = (str(invoice_type or "").strip() == "无发票") or bool(cint(no_invoice_supplier))
     if is_no_invoice:
@@ -3290,10 +3760,11 @@ def make_purchase_invoices_from_pr_items(
     else:
         forced_supplier = None
 
+    avail_po_expr = _unreceived_po_available_qty_expr()
     expanded_items = []
     for it in selected_items:
         if it.get("pri_name"):
-            expanded_items.append(it)
+            expanded_items.append({"src_kind": "pr", **it})
         elif it.get("pr_name"):
             doc_items = frappe.db.sql("""
                 SELECT
@@ -3307,76 +3778,122 @@ def make_purchase_invoices_from_pr_items(
                 FROM `tabPurchase Receipt Item` pri
                 WHERE pri.parent = %s AND (pri.amount - COALESCE(pri.billed_amt, 0)) > 0.01
             """, (it["pr_name"],), as_dict=True)
-            expanded_items.extend(doc_items)
+            for row in doc_items:
+                expanded_items.append({"src_kind": "pr", **row})
+        elif it.get("poi_name"):
+            expanded_items.append({"src_kind": "po", **it})
+        elif it.get("po_name"):
+            sql_po = f"""
+                SELECT
+                    poi.name AS poi_name,
+                    {avail_po_expr} AS this_qty,
+                    poi.parent AS po_name
+                FROM `tabPurchase Order Item` poi
+                WHERE poi.parent = %s
+                  AND COALESCE(poi.is_free_item, 0) = 0
+                  AND {avail_po_expr} > 0.0001
+            """
+            doc_items = frappe.db.sql(sql_po, (it["po_name"],), as_dict=True)
+            for row in doc_items:
+                expanded_items.append({"src_kind": "po", **row})
 
     if not expanded_items:
-        frappe.throw(_("所选入库单中没有待开票的明细行。"))
+        frappe.throw(_("所选单据中没有待开票的明细行。"))
 
-    pri_names = [it["pri_name"] for it in expanded_items if it.get("pri_name")]
-    if not pri_names:
-        frappe.throw(_("未提供有效的入库明细行。"))
+    pri_names = [it["pri_name"] for it in expanded_items if it.get("src_kind") == "pr" and it.get("pri_name")]
+    poi_names = [it["poi_name"] for it in expanded_items if it.get("src_kind") == "po" and it.get("poi_name")]
+    if not pri_names and not poi_names:
+        frappe.throw(_("未提供有效的入库或采购订单明细行。"))
 
-    _lock_source_rows("Purchase Receipt Item", pri_names)
-    db_items = frappe.db.sql("""
-        SELECT
-            pri.name,
-            pri.parent AS pr_name,
-            pri.item_code,
-            pri.item_name,
-            pri.description,
-            COALESCE(NULLIF(pri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
-            COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
-            COALESCE(pri.custom_line_remark, '') AS custom_line_remark,
-            pri.item_group,
-            pri.uom,
-            pri.stock_uom,
-            COALESCE(pri.conversion_factor, 1.0) AS conversion_factor,
-            pri.qty,
-            pri.amount,
-            COALESCE(pri.billed_amt, 0) AS billed_amt,
-            (pri.amount - COALESCE(pri.billed_amt, 0)) AS pending_amount,
-            COALESCE(pri.rate, 0) AS rate,
-            COALESCE(pri.warehouse, '') AS warehouse,
-            COALESCE(pri.purchase_order, '') AS purchase_order,
-            COALESCE(pri.purchase_order_item, '') AS purchase_order_item,
-            COALESCE(NULLIF(pri.material_request, ''), NULLIF(poi.material_request, ''), '') AS material_request,
-            COALESCE(NULLIF(pri.material_request_item, ''), NULLIF(poi.material_request_item, ''), '') AS material_request_item,
-            pr.company,
-            pr.supplier,
-            pr.posting_date AS pr_posting_date
-        FROM `tabPurchase Receipt Item` pri
-        INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
-        LEFT JOIN `tabPurchase Order Item` poi ON poi.name = pri.purchase_order_item
-        LEFT JOIN `tabItem` item ON item.name = pri.item_code
-        WHERE pri.name IN %s
-    """, (pri_names,), as_dict=True)
+    pr_db_map: dict[str, Any] = {}
+    if pri_names:
+        _lock_source_rows("Purchase Receipt Item", pri_names)
+        pr_db_items = frappe.db.sql("""
+            SELECT
+                pri.name,
+                pri.parent AS pr_name,
+                pri.item_code,
+                pri.item_name,
+                pri.description,
+                COALESCE(NULLIF(pri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+                COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
+                COALESCE(pri.custom_line_remark, '') AS custom_line_remark,
+                pri.item_group,
+                pri.uom,
+                pri.stock_uom,
+                COALESCE(pri.conversion_factor, 1.0) AS conversion_factor,
+                pri.qty,
+                pri.amount,
+                COALESCE(pri.billed_amt, 0) AS billed_amt,
+                (pri.amount - COALESCE(pri.billed_amt, 0)) AS pending_amount,
+                COALESCE(pri.rate, 0) AS rate,
+                COALESCE(pri.warehouse, '') AS warehouse,
+                COALESCE(pri.purchase_order, '') AS purchase_order,
+                COALESCE(pri.purchase_order_item, '') AS purchase_order_item,
+                COALESCE(NULLIF(pri.material_request, ''), NULLIF(poi.material_request, ''), '') AS material_request,
+                COALESCE(NULLIF(pri.material_request_item, ''), NULLIF(poi.material_request_item, ''), '') AS material_request_item,
+                pr.company,
+                pr.supplier,
+                pr.posting_date AS pr_posting_date
+            FROM `tabPurchase Receipt Item` pri
+            INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
+            LEFT JOIN `tabPurchase Order Item` poi ON poi.name = pri.purchase_order_item
+            LEFT JOIN `tabItem` item ON item.name = pri.item_code
+            WHERE pri.name IN %s
+        """, (pri_names,), as_dict=True)
+        pr_db_map = {r.name: r for r in pr_db_items}
 
-    db_map = {r.name: r for r in db_items}
+    po_db_map: dict[str, Any] = {}
+    if poi_names:
+        _lock_source_rows("Purchase Order Item", poi_names)
+        sql_po_rows = f"""
+            SELECT
+                poi.name,
+                poi.parent AS po_name,
+                poi.item_code,
+                poi.item_name,
+                poi.description,
+                COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+                COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
+                COALESCE(poi.custom_line_remark, '') AS custom_line_remark,
+                poi.item_group,
+                poi.uom,
+                poi.stock_uom,
+                COALESCE(poi.conversion_factor, 1.0) AS conversion_factor,
+                poi.qty,
+                COALESCE(poi.received_qty, 0) AS received_qty,
+                {_PO_BILLED_QTY_SQL} AS billed_qty,
+                {avail_po_expr} AS available_qty,
+                COALESCE(poi.amount, 0) AS amount,
+                COALESCE(poi.billed_amt, 0) AS billed_amt,
+                COALESCE(poi.rate, 0) AS rate,
+                COALESCE(poi.is_free_item, 0) AS is_free_item,
+                poi.custom_tax_rate,
+                COALESCE(poi.warehouse, '') AS warehouse,
+                COALESCE(poi.material_request, '') AS material_request,
+                COALESCE(poi.material_request_item, '') AS material_request_item,
+                po.company,
+                po.supplier,
+                po.docstatus AS po_docstatus,
+                po.status AS po_status,
+                po.transaction_date AS po_date
+            FROM `tabPurchase Order Item` poi
+            INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
+            LEFT JOIN `tabItem` item ON item.name = poi.item_code
+            WHERE poi.name IN %s
+        """
+        po_db_items = frappe.db.sql(sql_po_rows, (poi_names,), as_dict=True)
+        po_db_map = {r.name: r for r in po_db_items}
 
-    # Group by (company, pr_name) for 1:1 no-invoice mode, or (company, supplier) for standard mode
-    supplier_groups = defaultdict(list)
-    for user_row in expanded_items:
-        pri_name = user_row.get("pri_name")
-        db_row = db_map.get(pri_name)
-        if not db_row:
-            continue
-
+    def _build_validated_item_entry(src_kind: str, db_row, user_row: dict) -> tuple[tuple, dict] | None:
         row_company = db_row.company
         assert_company_access(row_company)
 
         this_qty = flt(user_row.get("this_qty") or user_row.get("qty"))
         if this_qty <= 0:
-            continue
+            return None
 
-        unit_rate = flt(db_row.rate) or 1.0
-        pending_qty = flt(db_row.pending_amount) / unit_rate if unit_rate else flt(db_row.qty)
-
-        if this_qty > flt(pending_qty) + 0.0001:
-            frappe.throw(_("物料 [{0}] 本次开票数量 ({1}) 超过了入库待开票数量 ({2})！").format(
-                db_row.item_code, this_qty, flt(pending_qty, 2)
-            ))
-
-        user_rate = flt(user_row.get("rate")) if user_row.get("rate") is not None else flt(db_row.rate)
+        user_rate = flt(user_row.get("rate"), 9) if user_row.get("rate") is not None else flt(db_row.rate, 9)
         if user_rate <= 0:
             frappe.throw(_("物料 [{0}] 的单价为 0，金额不能为 0！请输入有效单价。").format(db_row.item_code))
 
@@ -3384,36 +3901,75 @@ def make_purchase_invoices_from_pr_items(
         if amount <= 0:
             frappe.throw(_("物料 [{0}] 的开票金额不能为 0！").format(db_row.item_code))
 
-        if amount > flt(db_row.pending_amount) + 0.01:
-            frappe.throw(_("物料 [{0}] 本次开票金额 (¥ {1}) 超过了入库待开票金额上限 (¥ {2})！").format(
-                db_row.item_code, amount, flt(db_row.pending_amount, 2)
-            ))
-
-        # 比例防透支约束：如果本次数量尚未全部开完，禁止一次性透支全部金额
-        if this_qty < flt(pending_qty) - 0.0001:
-            max_allowed_amt = flt(user_rate * this_qty * 1.0005 + 0.05, 2)
-            if amount > max_allowed_amt:
-                frappe.throw(_("物料 [{0}] 在开票数量 ({1}) 尚未全部开完剩余数量 ({2}) 的情况下，不允许提前透支全部待开金额！本次最大允许开票金额为 ¥ {3}").format(
-                    db_row.item_code, this_qty, flt(pending_qty, 2), max_allowed_amt
+        if src_kind == "pr":
+            unit_rate = flt(db_row.rate) or 1.0
+            pending_qty = flt(db_row.pending_amount) / unit_rate if unit_rate else flt(db_row.qty)
+            if this_qty > flt(pending_qty) + 0.0001:
+                frappe.throw(_("物料 [{0}] 本次开票数量 ({1}) 超过了入库待开票数量 ({2})！").format(
+                    db_row.item_code, this_qty, flt(pending_qty, 2)
                 ))
-
-        if is_no_invoice:
-            tax_rate = 0.0
-            tax_amount = 0.0
-            total_amount = amount
-            group_key = (row_company, forced_supplier, db_row.pr_name)
+            if amount > flt(db_row.pending_amount) + 0.01:
+                frappe.throw(_("物料 [{0}] 本次开票金额 (¥ {1}) 超过了入库待开票金额上限 (¥ {2})！").format(
+                    db_row.item_code, amount, flt(db_row.pending_amount, 2)
+                ))
+            if this_qty < flt(pending_qty) - 0.0001:
+                max_allowed_amt = flt(user_rate * this_qty * 1.0005 + 0.05, 2)
+                if amount > max_allowed_amt:
+                    frappe.throw(_("物料 [{0}] 在开票数量 ({1}) 尚未全部开完剩余数量 ({2}) 的情况下，不允许提前透支全部待开金额！本次最大允许开票金额为 ¥ {3}").format(
+                        db_row.item_code, this_qty, flt(pending_qty, 2), max_allowed_amt
+                    ))
+            remark_ctx = {
+                "material_request": db_row.material_request,
+                "material_request_item": db_row.material_request_item,
+                "purchase_order_item": db_row.purchase_order_item,
+                "pr_detail": db_row.name,
+            }
+            group_doc = db_row.pr_name
         else:
-            tax_rate = flt(user_row.get("tax_rate") or 13.0, 2)
-            tax_amount = flt(user_row.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
-            total_amount = flt(user_row.get("total_amount") or (amount + tax_amount), 2)
-            group_key = (row_company, db_row.supplier, None)
+            if cint(db_row.po_docstatus) != 1 or db_row.po_status in ("Closed", "Cancelled", "Delivered", "Completed"):
+                frappe.throw(_("采购订单 {0} 当前状态（{1}）不允许开具发票。").format(db_row.po_name, db_row.po_status))
+            if cint(db_row.is_free_item):
+                frappe.throw(_("物料 [{0}] 在采购订单 {1} 中已标记为赠品，无需开具采购发票！").format(
+                    db_row.item_code, db_row.po_name
+                ))
+            pending_qty = flt(db_row.available_qty, 4)
+            if this_qty > pending_qty + 0.0001:
+                frappe.throw(_("物料 [{0}] 本次开票数量 ({1}) 超过了采购订单未收未开数量 ({2})！").format(
+                    db_row.item_code, this_qty, flt(pending_qty, 2)
+                ))
+            if flt(db_row.rate) > 0:
+                max_po_amt = flt(pending_qty * flt(db_row.rate), 2)
+                if flt(db_row.received_qty) <= 0.0001 and flt(db_row.amount) > 0:
+                    max_po_amt = min(max_po_amt, max(0.0, flt(db_row.amount) - flt(db_row.billed_amt)))
+                if amount > max_po_amt + 0.05:
+                    frappe.throw(_("物料 [{0}] 本次开票金额 (¥ {1}) 超过了订单未开票金额上限 (¥ {2})！").format(
+                        db_row.item_code, amount, flt(max_po_amt, 2)
+                    ))
+                if this_qty < pending_qty - 0.0001:
+                    max_allowed_amt = flt(user_rate * this_qty * 1.0005 + 0.05, 2)
+                    if amount > max_allowed_amt:
+                        frappe.throw(_("物料 [{0}] 在开票数量 ({1}) 尚未全部开完剩余数量 ({2}) 的情况下，不允许提前透支全部待开金额！本次最大允许开票金额为 ¥ {3}").format(
+                            db_row.item_code, this_qty, flt(pending_qty, 2), max_allowed_amt
+                        ))
+            remark_ctx = {
+                "material_request": db_row.material_request,
+                "material_request_item": db_row.material_request_item,
+                "purchase_order_item": db_row.name,
+                "pr_detail": None,
+            }
+            group_doc = db_row.po_name
 
-        _resolved_mr, resolved_mri, expected_mr_remark = resolve_mr_origin_remark({
-            "material_request": db_row.material_request,
-            "material_request_item": db_row.material_request_item,
-            "purchase_order_item": db_row.purchase_order_item,
-            "pr_detail": db_row.name,
-        })
+        fallback_tax = getattr(db_row, "custom_tax_rate", None)
+        tax_rate, tax_amount, total_amount, gross_rate = _resolve_tax_fields(
+            user_row, this_qty, user_rate, amount, is_no_invoice=is_no_invoice, fallback_tax_rate=fallback_tax
+        )
+        group_key = (
+            (row_company, forced_supplier, src_kind, group_doc)
+            if is_no_invoice
+            else (row_company, db_row.supplier, None, None)
+        )
+
+        _resolved_mr, resolved_mri, expected_mr_remark = resolve_mr_origin_remark(remark_ctx)
         explicit_user_remark = (
             user_row.get("remarks")
             if user_row.get("remarks") is not None
@@ -3438,7 +3994,8 @@ def make_purchase_invoices_from_pr_items(
                 or ""
             )
 
-        supplier_groups[group_key].append({
+        return group_key, {
+            "src_kind": src_kind,
             "db_row": db_row,
             "this_qty": this_qty,
             "rate": user_rate,
@@ -3446,6 +4003,7 @@ def make_purchase_invoices_from_pr_items(
             "tax_rate": tax_rate,
             "tax_amount": tax_amount,
             "total_amount": total_amount,
+            "gross_rate": gross_rate,
             "spec": (
                 user_row.get("spec")
                 or user_row.get("custom_spec_model")
@@ -3455,25 +4013,53 @@ def make_purchase_invoices_from_pr_items(
                 or ""
             ).strip(),
             "remarks": locked_pi_remark,
-            "warehouse": user_row.get("warehouse") or db_row.warehouse,
-        })
+            "warehouse": user_row.get("warehouse") or db_row.warehouse or _get_default_company_warehouse(row_company),
+        }
+
+    # Group by (company, supplier, src_kind, src_doc) in no-invoice mode, or (company, supplier, None, None) for standard invoices
+    supplier_groups = defaultdict(list)
+    for user_row in expanded_items:
+        src_kind = user_row.get("src_kind") or ("pr" if user_row.get("pri_name") else "po")
+        key_id = user_row.get("pri_name") if src_kind == "pr" else user_row.get("poi_name")
+        db_row = (pr_db_map if src_kind == "pr" else po_db_map).get(key_id)
+        if not db_row:
+            continue
+        built = _build_validated_item_entry(src_kind, db_row, user_row)
+        if built:
+            gkey, entry = built
+            supplier_groups[gkey].append(entry)
+
+    if not supplier_groups:
+        frappe.throw(_("所选单据明细均已完成开票或无可开票数量。"))
 
     created_invoices = []
-    for (comp, sup, pr_group_name), items_to_invoice in supplier_groups.items():
+    for (comp, sup, group_kind, group_doc_name), items_to_invoice in supplier_groups.items():
         pi = frappe.new_doc("Purchase Invoice")
         pi.company = comp
         pi.supplier = sup
+        pi.update_stock = 0
         if is_no_invoice:
-            pr_date = str(items_to_invoice[0]["db_row"].pr_posting_date or get_effective_work_date())
-            pi.set_posting_time = 1
-            pi.posting_date = pr_date
-            pi.bill_date = pr_date
-            pi.bill_no = ""
-            orig_sup = (items_to_invoice[0]["db_row"].supplier or "").strip()
-            if orig_sup and orig_sup != NO_INVOICE_SUPPLIER:
-                pi.remarks = _("无票供应商自动开票 · 原入库单: {0} · 原送货供应商: {1}").format(pr_group_name, orig_sup)
+            if group_kind == "pr":
+                src_date = str(items_to_invoice[0]["db_row"].pr_posting_date or get_effective_work_date())
+                pi.set_posting_time = 1
+                pi.posting_date = src_date
+                pi.bill_date = src_date
+                orig_sup = (items_to_invoice[0]["db_row"].supplier or "").strip()
+                if orig_sup and orig_sup != NO_INVOICE_SUPPLIER:
+                    pi.remarks = _("无票供应商自动开票 · 原入库单: {0} · 原送货供应商: {1}").format(group_doc_name, orig_sup)
+                else:
+                    pi.remarks = _("无票供应商自动开票 · 原入库单: {0}").format(group_doc_name)
             else:
-                pi.remarks = _("无票供应商自动开票 · 原入库单: {0}").format(pr_group_name)
+                src_date = str(bill_date or get_effective_work_date())
+                pi.set_posting_time = 1
+                pi.posting_date = src_date
+                pi.bill_date = src_date
+                orig_sup = (items_to_invoice[0]["db_row"].supplier or "").strip()
+                if orig_sup and orig_sup != NO_INVOICE_SUPPLIER:
+                    pi.remarks = _("无票供应商开票 · 原采购订单: {0} · 原供应商: {1}").format(group_doc_name, orig_sup)
+                else:
+                    pi.remarks = _("无票供应商开票 · 原采购订单: {0}").format(group_doc_name)
+            pi.bill_no = ""
         else:
             pi.posting_date = get_effective_work_date()
             if bill_no:
@@ -3486,6 +4072,7 @@ def make_purchase_invoices_from_pr_items(
 
         for item_data in items_to_invoice:
             db_row = item_data["db_row"]
+            src_kind = item_data["src_kind"]
             this_qty = item_data["this_qty"]
             user_rate = item_data["rate"]
             user_amount = item_data["amount"]
@@ -3502,12 +4089,15 @@ def make_purchase_invoices_from_pr_items(
                 "conversion_factor": db_row.conversion_factor or 1.0,
                 "qty": this_qty,
                 "rate": user_rate,
+                "price_list_rate": user_rate,
+                "discount_percentage": 0.0,
+                "discount_amount": 0.0,
                 "amount": user_amount,
-                "warehouse": db_row.warehouse,
-                "purchase_receipt": db_row.pr_name,
-                "pr_detail": db_row.name,
-                "purchase_order": db_row.purchase_order,
-                "po_detail": db_row.purchase_order_item,
+                "warehouse": item_data["warehouse"],
+                "purchase_receipt": db_row.pr_name if src_kind == "pr" else "",
+                "pr_detail": db_row.name if src_kind == "pr" else "",
+                "purchase_order": db_row.purchase_order if src_kind == "pr" else db_row.po_name,
+                "po_detail": db_row.purchase_order_item if src_kind == "pr" else db_row.name,
                 "material_request": db_row.material_request or None,
                 "material_request_item": db_row.material_request_item or None,
             }
@@ -3516,30 +4106,32 @@ def make_purchase_invoices_from_pr_items(
                 row_dict["custom_spec_model"] = user_spec
             if _meta_has("Purchase Invoice Item", "custom_line_remark"):
                 row_dict["custom_line_remark"] = user_remarks
-            if _meta_has("Purchase Invoice Item", "custom_tax_rate"):
-                row_dict["custom_tax_rate"] = item_data["tax_rate"]
-            if _meta_has("Purchase Invoice Item", "custom_tax_amount"):
-                row_dict["custom_tax_amount"] = item_data["tax_amount"]
-            if _meta_has("Purchase Invoice Item", "custom_gross_amount"):
-                row_dict["custom_gross_amount"] = item_data["total_amount"]
-            if _meta_has("Purchase Invoice Item", "custom_total_amount"):
-                row_dict["custom_total_amount"] = item_data["total_amount"]
+            _apply_tax_custom_fields(
+                row_dict,
+                "Purchase Invoice Item",
+                item_data["tax_rate"],
+                item_data["tax_amount"],
+                item_data["total_amount"],
+                item_data.get("gross_rate"),
+            )
 
             pi.append("items", row_dict)
 
+        _apply_subcent_rate_precision(pi)
         pi.insert()
         pi.submit()
 
-        if is_no_invoice and pr_group_name and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
-            if not cint(frappe.db.get_value("Purchase Receipt", pr_group_name, "custom_no_invoice_supplier")):
-                frappe.db.set_value("Purchase Receipt", pr_group_name, "custom_no_invoice_supplier", 1, update_modified=False)
+        if is_no_invoice and group_kind == "pr" and group_doc_name and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
+            if not cint(frappe.db.get_value("Purchase Receipt", group_doc_name, "custom_no_invoice_supplier")):
+                frappe.db.set_value("Purchase Receipt", group_doc_name, "custom_no_invoice_supplier", 1, update_modified=False)
 
         created_invoices.append({
             "name": pi.name,
             "company": pi.company,
             "supplier": pi.supplier,
             "posting_date": str(pi.posting_date),
-            "pr_name": pr_group_name or "",
+            "pr_name": group_doc_name if group_kind == "pr" else "",
+            "po_name": group_doc_name if group_kind == "po" else "",
             "total_qty": sum(item_data["this_qty"] for item_data in items_to_invoice),
             "grand_total": flt(pi.grand_total or pi.total),
             "item_count": len(items_to_invoice),
@@ -3612,9 +4204,11 @@ def update_quick_purchase_invoice(
         pi.posting_date = posting_date
     if invoice_type and _meta_has("Purchase Invoice", "custom_invoice_type"):
         pi.custom_invoice_type = invoice_type
-    if (pi.get("custom_invoice_type") or "").strip() == "无发票":
+    is_no_invoice_doc = (pi.get("custom_invoice_type") or "").strip() == "无发票"
+    if is_no_invoice_doc:
         pi.supplier = ensure_no_invoice_supplier()
         pi.bill_no = ""
+        pi.set("taxes", [])
     if remarks is not None:
         pi.remarks = (remarks or "").strip()
 
@@ -3622,8 +4216,14 @@ def update_quick_purchase_invoice(
         items = frappe.parse_json(items) or []
 
     if items:
+        was_zero_tax_inclusive = (
+            (not is_no_invoice_doc)
+            and flt(pi.get("total_taxes_and_charges")) <= 0.0001
+            and flt(pi.get("grand_total")) <= flt(pi.get("total")) + 0.01
+        )
         old_by_name, old_by_code = _build_existing_row_lookup(pi.get("items") or [])
         pi.set("items", [])
+        pi.set("taxes", [])
         total_amount = 0.0
 
         for it in items:
@@ -3632,13 +4232,22 @@ def update_quick_purchase_invoice(
                 continue
 
             old_it = _pop_existing_row(it, old_by_name, old_by_code)
-            qty = flt(it.get("qty") or 0.0, 2)
+            qty = flt(it.get("qty") or getattr(old_it, "qty", 0.0) or 0.0, 4)
             if qty <= 0:
                 continue
 
-            rate = flt(it.get("rate") or getattr(old_it, "rate", 0.0) or 0.0, 2)
-            amount = flt(it.get("amount") or (qty * rate), 2)
-            total_amount += amount
+            rate, amount = _resolve_line_rate_and_amount(it, qty, getattr(old_it, "rate", 0.0) if old_it else 0.0)
+            fallback_tr = 0.0 if was_zero_tax_inclusive else (getattr(old_it, "custom_tax_rate", None) if old_it else None)
+            tax_rate, tax_amount, gross_amount, gross_rate = _resolve_tax_fields(
+                it,
+                qty,
+                rate,
+                amount,
+                is_no_invoice=is_no_invoice_doc,
+                default_rate=13.0,
+                fallback_tax_rate=fallback_tr,
+            )
+            total_amount += gross_amount
             incoming_explicit_remark = (
                 it.get("remarks")
                 if it.get("remarks") is not None
@@ -3662,6 +4271,9 @@ def update_quick_purchase_invoice(
                 "conversion_factor": getattr(old_it, "conversion_factor", 1.0) or 1.0,
                 "qty": qty,
                 "rate": rate,
+                "price_list_rate": rate,
+                "discount_percentage": 0.0,
+                "discount_amount": 0.0,
                 "amount": amount,
                 "warehouse": (it.get("warehouse") or getattr(old_it, "warehouse", None) or "").strip(),
                 "purchase_receipt": getattr(old_it, "purchase_receipt", None),
@@ -3684,9 +4296,13 @@ def update_quick_purchase_invoice(
                 row_dict["custom_spec_model"] = (it.get("spec") or getattr(old_it, "custom_spec_model", "") or "").strip()
             if _meta_has("Purchase Invoice Item", "custom_line_remark"):
                 row_dict["custom_line_remark"] = item_remarks
+            _apply_tax_custom_fields(
+                row_dict, "Purchase Invoice Item", tax_rate, tax_amount, gross_amount, gross_rate
+            )
 
             pi.append("items", row_dict)
 
+    _apply_subcent_rate_precision(pi)
     pi.save()
     if was_submitted:
         pi.submit()
@@ -3845,7 +4461,7 @@ def get_pending_reimbursement_invoice_items(
                 "description": remarks,
                 "uom": item.uom,
                 "qty": flt(item.qty, 2),
-                "rate": flt(item.rate, 2),
+                "rate": flt(item.rate, 9),
                 "amount": flt(item.amount, 2),
                 "net_available_amount": 0.0 if is_overclaimed else allocated_amount,
                 "this_amount": 0.0 if is_overclaimed else allocated_amount,
@@ -4092,6 +4708,7 @@ def make_reimbursement_from_invoices(
     for candidate in candidates:
         rr.append("invoice_items", candidate["row"])
 
+    _apply_subcent_rate_precision(rr)
     rr.insert()
     rr.submit()
 
@@ -4865,7 +5482,7 @@ def get_procurement_picker_overview_kpis(
         kpis["po_to_pr"] = {"count": count, "label": "待入库"}
 
     if "pr_to_pi" in allowed_stages:
-        count = frappe.db.sql("""
+        pr_count = frappe.db.sql("""
             SELECT COUNT(DISTINCT pr.name)
             FROM `tabPurchase Receipt Item` pri
             INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
@@ -4874,7 +5491,20 @@ def get_procurement_picker_overview_kpis(
               AND pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')
               AND (pri.amount - COALESCE(pri.billed_amt, 0)) > 0.01
         """, (companies,))[0][0] or 0
-        kpis["pr_to_pi"] = {"count": count, "label": "待开票"}
+        avail_expr = _unreceived_po_available_qty_expr()
+        po_sql = f"""
+            SELECT COUNT(DISTINCT po.name)
+            FROM `tabPurchase Order Item` poi
+            INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
+            WHERE po.docstatus = 1
+              AND po.company IN %(companies)s
+              AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed')
+              AND po.supplier != %(no_invoice_supplier)s
+              AND COALESCE(poi.is_free_item, 0) = 0
+              AND {avail_expr} > 0.0001
+        """
+        po_count = frappe.db.sql(po_sql, {"companies": companies, "no_invoice_supplier": NO_INVOICE_SUPPLIER})[0][0] or 0
+        kpis["pr_to_pi"] = {"count": int(pr_count) + int(po_count), "label": "待开票"}
 
     if "pi_to_rr" in allowed_stages:
         reserved_by_pi = defaultdict(float)
@@ -5475,6 +6105,7 @@ def get_all_purchase_invoice_items(
             COALESCE(pii.amount, 0) AS amount,
             COALESCE(pii.net_amount, pii.amount, 0) AS net_amount,
             COALESCE(pii.purchase_receipt, '') AS purchase_receipt,
+            COALESCE(pii.purchase_order, '') AS purchase_order,
             pi.grand_total,
             pi.outstanding_amount,
             pi.status,
@@ -5552,6 +6183,11 @@ def get_all_purchase_invoice_docs(
                 FROM `tabPurchase Invoice Item` pii
                 WHERE pii.parent = pi.name AND pii.purchase_receipt IS NOT NULL AND pii.purchase_receipt != ''
             ) AS linked_pr_names,
+            (
+                SELECT GROUP_CONCAT(DISTINCT pii.purchase_order ORDER BY pii.purchase_order DESC SEPARATOR '、')
+                FROM `tabPurchase Invoice Item` pii
+                WHERE pii.parent = pi.name AND pii.purchase_order IS NOT NULL AND pii.purchase_order != ''
+            ) AS linked_po_names,
             (
                 SELECT GROUP_CONCAT(DISTINCT per.parent ORDER BY per.parent DESC SEPARATOR '、')
                 FROM `tabPayment Entry Reference` per
@@ -6680,15 +7316,49 @@ def get_document_details(doctype: str, name: str) -> dict:
             if ir.get("stock_uom"):
                 item_uom_map[ir.name] = ir.stock_uom
 
+    is_pi_zero_tax_inclusive = (
+        doctype == "Purchase Invoice"
+        and flt(doc.get("total_taxes_and_charges")) <= 0.0001
+        and flt(doc.get("grand_total")) <= flt(doc.get("total")) + 0.01
+    )
+    is_pi_tax_excluded = (
+        doctype == "Purchase Invoice"
+        and flt(doc.get("total_taxes_and_charges")) > 0.0001
+    )
+
     for idx, it in enumerate(raw_children, 1):
         q = flt(it.get("qty") or 1.0, 4)
-        r = flt(it.get("rate") or 0.0, 2)
-        amt = flt(it.get("amount") or (q * r), 2)
-        tax_rate = flt(it.get("custom_tax_rate") or it.get("tax_rate") or 0.0, 2)
-        tax_amt = flt(it.get("custom_tax_amount") or it.get("tax_amount") or 0.0, 2)
-        tot = flt(it.get("custom_total_amount") or it.get("total_amount") or (amt + tax_amt), 2)
-        gross_rate = flt(it.get("custom_gross_rate") or (tot / q if q > 0 and tot > 0 else r), 2)
-        gross_amount = flt(it.get("custom_gross_amount") or tot, 2)
+        r = flt(it.get("rate") or 0.0, 9)
+        amt = flt(it.get("amount"), 2) if (it.get("amount") is not None and it.get("amount") != "") else flt(q * r, 2)
+        raw_tr = it.get("custom_tax_rate") if it.get("custom_tax_rate") is not None else it.get("tax_rate")
+        tax_rate = flt(raw_tr, 2) if (raw_tr is not None and raw_tr != "") else 0.0
+        raw_ta = it.get("custom_tax_amount") if it.get("custom_tax_amount") is not None else it.get("tax_amount")
+        tax_amt = flt(raw_ta, 2) if (raw_ta is not None and raw_ta != "") else 0.0
+        raw_tot = it.get("custom_total_amount") if it.get("custom_total_amount") is not None else it.get("total_amount")
+        raw_gross = it.get("custom_gross_amount")
+
+        if is_pi_zero_tax_inclusive:
+            tot = amt
+            gross_amount = amt
+            gross_rate = r
+        elif is_pi_tax_excluded:
+            tot = flt(raw_tot, 2) if flt(raw_tot) > 0 else flt(amt + tax_amt, 2)
+            gross_amount = (
+                flt(raw_gross, 2)
+                if (flt(raw_gross) > 0 and flt(raw_gross) >= amt + tax_amt - 0.02)
+                else tot
+            )
+            raw_gr = flt(it.get("custom_gross_rate"), 9)
+            gross_rate = (
+                raw_gr
+                if (raw_gr > 0 and abs(flt(q * raw_gr, 2) - gross_amount) <= 0.05)
+                else (flt(gross_amount / q, 9) if q > 0 else r)
+            )
+        else:
+            tot = flt(raw_tot, 2) if (raw_tot is not None and raw_tot != "" and flt(raw_tot) > 0) else flt(amt + tax_amt, 2)
+            gross_amount = flt(raw_gross, 2) if (raw_gross is not None and raw_gross != "" and flt(raw_gross) > 0) else tot
+            raw_gr = flt(it.get("custom_gross_rate"), 9)
+            gross_rate = raw_gr if raw_gr > 0 else (flt(gross_amount / q, 9) if q > 0 and gross_amount > 0 else r)
 
         total_qty += q
         total_amount += (tot if tot > 0 else amt)
@@ -6869,8 +7539,16 @@ def get_document_details(doctype: str, name: str) -> dict:
         "supplier": doc.get("supplier") or doc.get("party_name") or doc.get("party") or "",
         "department": doc.get("department") or "",
         "bill_no": doc.get("bill_no") or "",
+        "bill_date": str(doc.get("bill_date") or ""),
+        "posting_date": str(doc.get("posting_date") or doc.get("transaction_date") or ""),
         "custom_no_invoice_supplier": cint(doc.get("custom_no_invoice_supplier") or 0),
         "custom_invoice_type": doc.get("custom_invoice_type") or "",
+        "per_received": flt(doc.get("per_received") or 0.0, 2),
+        "per_billed": flt(doc.get("per_billed") or 0.0, 2),
+        "total": flt(doc.get("total") or 0.0, 2),
+        "net_total": flt(doc.get("net_total") or doc.get("total") or 0.0, 2),
+        "total_taxes_and_charges": flt(doc.get("total_taxes_and_charges") or 0.0, 2),
+        "rounded_total": flt(doc.get("rounded_total") or doc.get("grand_total") or 0.0, 2),
         "grand_total": flt(doc.get("grand_total") or doc.get("paid_amount") or doc.get("total_debit") or total_amount, 2),
         "total_qty": flt(total_qty, 2),
         "currency": doc.get("currency") or "CNY",

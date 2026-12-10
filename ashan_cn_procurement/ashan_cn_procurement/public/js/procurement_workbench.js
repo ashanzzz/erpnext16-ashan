@@ -80,7 +80,7 @@ class ProcurementOrderPickerCenter {
             item_to_mr: { match_status: "all", mr_name: "", item_code: "", item_group: "", department: "" },
             mr_to_po: { match_status: "pending", linked_doc: "", supplier: "", department: "", item_code: "", from_date: "", to_date: "" },
             po_to_pr: { match_status: "pending", linked_doc: "", supplier: "", warehouse: "", po_name: "", item_code: "" },
-            pr_to_pi: { match_status: "pending", linked_doc: "", supplier: "", pr_name: "", item_code: "" },
+            pr_to_pi: { match_status: "pending", source_type: "all", linked_doc: "", supplier: "", pr_name: "", item_code: "" },
             pi_to_rr: { match_status: "pending", linked_doc: "", supplier: "", bill_no: "", owner: "" },
             pi_to_pay: { match_status: "pending", linked_doc: "", supplier: "", bill_no: "", owner: "" },
         };
@@ -114,7 +114,7 @@ class ProcurementOrderPickerCenter {
                 id: "pr_to_pi",
                 name: "发票登记",
                 banner_title: "当前：发票登记",
-                banner_desc: "根据已入库数量登记发票号码、日期、金额和税额，生成采购发票。",
+                banner_desc: "支持按已入库采购入库单或未入库采购订单混合勾选，登记发票号码、日期、金额和税额生成采购发票。",
                 sub_label: "待开票",
                 btn_label: "生成采购发票",
             },
@@ -609,6 +609,10 @@ class ProcurementOrderPickerCenter {
             if (this.stages_config[param] && this.allowed_stages.includes(param)) {
                 this.active_stage = param;
             }
+            if (this.active_stage === "pr_to_pi" && route.length > 2 && ["all", "pr", "po"].includes(route[2])) {
+                this.filters.pr_to_pi.source_type = route[2];
+                this.filters.pr_to_pi.match_status = "pending";
+            }
         }
     }
 
@@ -827,6 +831,17 @@ class ProcurementOrderPickerCenter {
             `;
         } else if (stage === "pr_to_pi") {
             const ms = this.filters[stage].match_status || "pending";
+            const srcType = this.filters[stage].source_type || "all";
+            const sourceFilterHtml = ms === "pending" ? `
+                <div class="picker-filter-group">
+                    <label>待开来源:</label>
+                    <div class="picker-status-btn-group" data-filter="source_type">
+                        <button type="button" class="picker-status-btn ${srcType === 'all' ? 'active' : ''}" data-value="all">全部待开</button>
+                        <button type="button" class="picker-status-btn ${srcType === 'pr' ? 'active' : ''}" data-value="pr">已入库(PR)</button>
+                        <button type="button" class="picker-status-btn ${srcType === 'po' ? 'active' : ''}" data-value="po">未入库(PO)</button>
+                    </div>
+                </div>
+            ` : "";
             filters_html = `
                 <div class="picker-filter-group">
                     <label>开票状态:</label>
@@ -835,6 +850,7 @@ class ProcurementOrderPickerCenter {
                         <button type="button" class="picker-status-btn ${ms === 'all' ? 'active' : ''}" data-value="all">全部发票</button>
                     </div>
                 </div>
+                ${sourceFilterHtml}
                 <div class="picker-filter-group">
                     <label>关联发票号:</label>
                     <input type="text" class="picker-filter-input" data-filter="linked_doc" placeholder="搜索关联PI发票号..." value="${this.filters[stage].linked_doc || ''}">
@@ -844,8 +860,8 @@ class ProcurementOrderPickerCenter {
                     <input type="text" class="picker-filter-input" data-filter="supplier" placeholder="搜索供应商..." value="${this.filters[stage].supplier || ''}">
                 </div>
                 <div class="picker-filter-group">
-                    <label>采购入库单号:</label>
-                    <input type="text" class="picker-filter-input" data-filter="pr_name" placeholder="PR-..." value="${this.filters[stage].pr_name || ''}">
+                    <label>来源单号:</label>
+                    <input type="text" class="picker-filter-input" data-filter="pr_name" placeholder="PR-... / CG-..." value="${this.filters[stage].pr_name || ''}">
                 </div>
                 <div class="picker-filter-group">
                     <label>物料搜索:</label>
@@ -923,6 +939,9 @@ class ProcurementOrderPickerCenter {
             self.filters[stage][key] = val;
             if (key === "match_status") {
                 self.filters[stage]._user_selected_match_status = true;
+                if (stage === "pr_to_pi") {
+                    self.render_filter_bar();
+                }
             }
             self.debounce_reload();
         });
@@ -1014,7 +1033,10 @@ class ProcurementOrderPickerCenter {
         }
         if (stage === "pr_to_pi") {
             if (ms === "all") return mode === "doc" ? (row.pi_name || row.name) : (row.pii_name || row.name);
-            return mode === "doc" ? (row.pr_name || row.name) : (row.pri_name || row.name);
+            if (row.source_doctype === "Purchase Order") {
+                return mode === "doc" ? `PO:${row.po_name || row.doc_name || row.name}` : `POI:${row.poi_name || row.name}`;
+            }
+            return mode === "doc" ? (row.pr_name || row.doc_name || row.name) : (row.pri_name || row.name);
         }
         if (stage === "pi_to_rr") {
             if (ms === "all") return mode === "doc" ? (row.rr_name || row.name) : (row.rii_name || row.name);
@@ -1252,7 +1274,7 @@ class ProcurementOrderPickerCenter {
                         <th class="picker-col-money col-w-money cell-right">已付金额</th>
                         <th class="picker-col-money col-w-money cell-right">待付金额</th>
                         <th class="picker-col-status col-w-status cell-center">付款状态</th>
-                        <th class="picker-col-linked-doc col-w-linked-doc">关联入库单</th>
+                        <th class="picker-col-linked-doc col-w-linked-doc">关联入库/订单</th>
                         <th class="picker-col-linked-doc col-w-linked-doc">关联付款单</th>
                         <th class="picker-col-user col-w-user text-center">制单人</th>
                     `;
@@ -1273,7 +1295,7 @@ class ProcurementOrderPickerCenter {
                         <th class="picker-col-money col-w-money cell-right">单据总额</th>
                         <th class="picker-col-money col-w-money cell-right">待付金额</th>
                         <th class="picker-col-status col-w-status cell-center">付款状态</th>
-                        <th class="picker-col-linked-doc col-w-linked-doc">关联入库单</th>
+                        <th class="picker-col-linked-doc col-w-linked-doc">关联入库/订单</th>
                         <th class="picker-col-user col-w-user text-center">制单人</th>
                     `;
                 }
@@ -1540,7 +1562,11 @@ class ProcurementOrderPickerCenter {
                 item_to_mr: { doctype: "Material Request", name: r.mr_name },
                 mr_to_po: { doctype: ms === "all" ? "Purchase Order" : "Material Request", name: ms === "all" ? r.po_name : r.mr_name },
                 po_to_pr: { doctype: ms === "all" ? "Purchase Receipt" : "Purchase Order", name: ms === "all" ? r.pr_name : r.po_name },
-                pr_to_pi: { doctype: ms === "all" ? "Purchase Invoice" : "Purchase Receipt", name: ms === "all" ? r.pi_name : r.pr_name },
+                pr_to_pi: ms === "all"
+                    ? { doctype: "Purchase Invoice", name: r.pi_name }
+                    : (r.source_doctype === "Purchase Order"
+                        ? { doctype: "Purchase Order", name: r.po_name || r.doc_name }
+                        : { doctype: "Purchase Receipt", name: r.pr_name }),
                 pi_to_rr: { doctype: ms === "all" ? "Reimbursement Request" : "Purchase Invoice", name: ms === "all" ? r.rr_name : r.pi_name },
                 pi_to_pay: { doctype: (mode === "doc" && r.pe_name) ? "Payment Entry" : "Purchase Invoice", name: r.pe_name || r.pi_name },
             }[stage] || {};
@@ -1597,7 +1623,7 @@ class ProcurementOrderPickerCenter {
                         <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
                         <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.qty).toFixed(2)}</strong></td>
                         <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
-                        <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                        <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                         <td class="picker-col-money picker-money-cell">${this.fmt_money(r.amount)}</td>
                         <td class="picker-col-remarks">${frappe.utils.escape_html(r.remarks || "")}</td>
                         <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
@@ -1641,7 +1667,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${r.qty}</strong></td>
                             <td class="picker-col-qty-val picker-qty-cell">${r.received_qty}</td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.amount)}</strong></td>
                             <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
                             <td class="picker-col-remarks">${frappe.utils.escape_html(r.remarks || "")}</td>
@@ -1681,7 +1707,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-qty-val picker-qty-cell">${flt(r.qty).toFixed(2)}</td>
                             <td class="picker-col-qty-val picker-qty-cell">${flt(r.ordered_qty).toFixed(2)}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong class="picker-pending-qty">${flt(r.pending_qty).toFixed(2)}</strong></td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.amount)}</strong></td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.tax_amount)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.total_amount)}</strong></td>
@@ -1722,7 +1748,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.qty).toFixed(2)}</strong></td>
                             <td class="picker-col-qty-val picker-qty-cell">${flt(r.billed_amt).toFixed(2)}</td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.amount)}</strong></td>
                             <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
                             <td class="picker-col-linked-doc">${frappe.utils.escape_html(r.purchase_order || "-")}</td>
@@ -1762,7 +1788,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-qty-val picker-qty-cell">${flt(r.received_qty).toFixed(2)}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong class="picker-pending-qty">${flt(r.pending_qty).toFixed(2)}</strong></td>
                             <td class="picker-col-rate ashan-cell-center">${flt(r.tax_rate)}%</td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.amount)}</strong></td>
                             <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
                             <td class="picker-col-remarks">${frappe.utils.escape_html(r.remarks || "")}</td>
@@ -1788,7 +1814,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.paid_amount)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.outstanding_amount)}</strong></td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-linked-doc">${frappe.utils.escape_html(r.linked_pr_names || "-")}</td>
+                            <td class="picker-col-linked-doc">${(r.linked_pr_names && r.linked_po_names) ? `${render_linked_badges(r.linked_pr_names, "purchase-receipt")} ${render_linked_badges(r.linked_po_names, "purchase-order")}` : (r.linked_pr_names ? render_linked_badges(r.linked_pr_names, "purchase-receipt") : render_linked_badges(r.linked_po_names, "purchase-order"))}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.paid_via_pe_names || r.linked_rr_names, "payment-entry")}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
                         `;
@@ -1804,35 +1830,42 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
                             <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${r.qty}</strong></td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.amount)}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.tax_amount)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.grand_total || r.amount)}</strong></td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.outstanding_amount)}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-linked-doc">${frappe.utils.escape_html(r.purchase_receipt || "-")}</td>
+                            <td class="picker-col-linked-doc">${r.purchase_receipt ? render_linked_badges(r.purchase_receipt, "purchase-receipt") : render_linked_badges(r.purchase_order, "purchase-order")}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
                         `;
                     }
                 } else {
+                    const is_po_src = r.source_doctype === "Purchase Order";
+                    const src_doctype = is_po_src ? "Purchase Order" : "Purchase Receipt";
+                    const src_name = is_po_src ? (r.po_name || r.doc_name) : r.pr_name;
+                    const src_doc_cell = `<span class="picker-source-docname picker-doc-clickable-link" data-doctype="${src_doctype}" data-name="${frappe.utils.escape_html(src_name)}" title="${is_po_src ? '未入库采购订单 · 点击查看详情与操作' : '点击查看详情与操作'}">${frappe.utils.escape_html(src_name)}</span>`;
+                    const src_po_col_cell = is_po_src
+                        ? `<span class="ashan-cell-muted">${r.linked_pr_names ? `部分入库(${frappe.utils.escape_html(r.linked_pr_names)})` : "按PO未入库"}</span>`
+                        : frappe.utils.escape_html(r.purchase_order || "-");
                     if (mode === "doc") {
                         tr_html += `
-                            <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Receipt" data-name="${r.pr_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.pr_name)}</span></td>
-                            <td class="picker-col-date">${r.pr_date || "-"}</td>
+                            <td class="picker-col-docname">${src_doc_cell}</td>
+                            <td class="picker-col-date">${r.pr_date || r.po_date || "-"}</td>
                             <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.unbilled_item_count || 0}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.pending_qty).toFixed(2)}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">${this.fmt_money(r.pending_amount)}</td>
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.grand_total)}</strong></td>
-                            <td class="picker-col-linked-doc">${frappe.utils.escape_html(r.purchase_order || "-")}</td>
+                            <td class="picker-col-linked-doc">${src_po_col_cell}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_pi_names, "purchase-invoice")}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
                         `;
                     } else {
                         tr_html += `
-                            <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Receipt" data-name="${r.pr_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.pr_name)}</span></td>
-                            <td class="picker-col-date">${r.pr_date || "-"}</td>
+                            <td class="picker-col-docname">${src_doc_cell}</td>
+                            <td class="picker-col-date">${r.pr_date || r.po_date || "-"}</td>
                             <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
                             <td class="picker-col-name"><span class="ashan-tag-badge">${frappe.utils.escape_html(r.item_code)}</span> ${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
@@ -1840,10 +1873,10 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-qty-val picker-qty-cell">${r.qty}</td>
                             <td class="picker-col-qty-val picker-qty-cell">${r.billed_qty}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${r.pending_qty}</strong></td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">${this.fmt_money(r.pending_amount)}</td>
                             <td class="picker-col-remarks">${frappe.utils.escape_html(r.remarks || "")}</td>
-                            <td class="picker-col-linked-doc">${frappe.utils.escape_html(r.purchase_order || "-")}</td>
+                            <td class="picker-col-linked-doc">${src_po_col_cell}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_pi_names, "purchase-invoice")}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
                         `;
@@ -1915,7 +1948,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
                             <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
                             <td class="picker-col-qty-val picker-qty-cell">${r.qty}</td>
-                            <td class="picker-col-rate picker-money-cell">${this.fmt_money(r.rate)}</td>
+                            <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.amount)}</td>
                             <td class="picker-col-money picker-money-cell">${occCell}</td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.net_available_amount)}</strong></td>
@@ -2593,6 +2626,20 @@ class ProcurementOrderPickerCenter {
         return `¥ ${flt(val || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     }
 
+    fmt_rate(val) {
+        if (window.AshanUI && typeof window.AshanUI.formatRate === "function") {
+            return window.AshanUI.formatRate(val);
+        }
+        return this.fmt_money(val);
+    }
+
+    fmt_rate_val(val) {
+        if (window.AshanUI && typeof window.AshanUI.formatRateValue === "function") {
+            return window.AshanUI.formatRateValue(val);
+        }
+        return flt(val || 0).toFixed(2);
+    }
+
     async open_create_mr_dialog() {
         const self = this;
         await new Promise((resolve) => {
@@ -2667,7 +2714,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0.0001" class="ashan-cell-input is-number modal-input-qty" value="${row.qty}">
                         </td>
                         <td class="ashan-cell-right">
-                            <input type="number" step="any" min="0" class="ashan-cell-input is-number modal-input-rate" value="${flt(row.rate).toFixed(2)}">
+                            <input type="number" step="any" min="0" class="ashan-cell-input is-number modal-input-rate" value="${self.fmt_rate_val(row.rate)}">
                         </td>
                         <td class="ashan-cell-right">
                             <input type="number" step="any" min="0" class="ashan-cell-input is-number is-total modal-input-total" value="${flt(row.total_amount).toFixed(2)}">
@@ -2796,7 +2843,7 @@ class ProcurementOrderPickerCenter {
                             $tr.find(".modal-input-name").val(row.item_name);
                             $tr.find(".modal-input-spec").val(row.spec);
                             $tr.find(".col-uom-text").text(row.uom);
-                            $tr.find(".modal-input-rate").val(flt(row.rate).toFixed(2));
+                            $tr.find(".modal-input-rate").val(self.fmt_rate_val(row.rate));
                             $tr.find(".modal-input-total").val(flt(row.total_amount).toFixed(2));
                             update_summary($wrap);
                         }
@@ -3011,8 +3058,8 @@ class ProcurementOrderPickerCenter {
             if (!r) return;
             r.total_amount = Math.max(0, flt($(this).val()) || 0);
             if (r.qty > 0) {
-                r.rate = Math.round((r.total_amount / r.qty) * 10000) / 10000;
-                $(this).closest("tr").find(".modal-input-rate").val(r.rate.toFixed(2));
+                r.rate = Math.round((r.total_amount / r.qty) * 1e9) / 1e9;
+                $(this).closest("tr").find(".modal-input-rate").val(self.fmt_rate_val(r.rate));
             }
             const tax_pct = flt(r.tax_rate) || 0;
             r.amount = Math.round((r.total_amount / (1 + tax_pct / 100)) * 100) / 100;
@@ -3244,11 +3291,25 @@ class ProcurementOrderPickerCenter {
                     tax_amount: 0,
                 };
             }
-            return { pr_name: it.pr_name || it.name };
+            if (it.poi_name) {
+                return {
+                    poi_name: it.poi_name,
+                    po_name: it.po_name,
+                    qty: flt(it.this_qty || it.pending_qty || it.qty),
+                    this_qty: flt(it.this_qty || it.pending_qty || it.qty),
+                    rate: flt(it.rate),
+                    tax_rate: 0,
+                    tax_amount: 0,
+                };
+            }
+            if (it.source_doctype === "Purchase Order" || it.po_name) {
+                return { po_name: it.po_name || it.doc_name || it.name };
+            }
+            return { pr_name: it.pr_name || it.doc_name || it.name };
         });
 
         frappe.confirm(
-            __("确认将选中的 {0} 项入库记录按「无票供应商」开票？系统将为每张入库单分别生成一张入库日期相同、税率 0%、供应商为「无票供应商」的无票采购发票并直接提交。", [selected_items.length]),
+            __("确认将选中的 {0} 项待开票记录按「无票供应商」开票？系统将为每张来源单据分别生成一张税率 0%、供应商为「无票供应商」的无票采购发票并直接提交。", [selected_items.length]),
             async () => {
                 try {
                     const res = await frappe.call({
@@ -3480,13 +3541,24 @@ class ProcurementOrderPickerCenter {
                     && doc.status !== "Completed"
                     && !Number(doc.custom_no_invoice_supplier || 0)
                 );
+                const canDirectPoBill = (
+                    doc.doctype === "Purchase Order"
+                    && Number(doc.docstatus) === 1
+                    && !["Cancelled", "Stopped", "Closed", "Completed", "To Bill"].includes(doc.status || "")
+                    && (doc.supplier || "").trim() !== "无票供应商"
+                    && flt(doc.per_billed) < 99.99
+                    && flt(doc.per_received) < 99.99
+                );
                 const noInvBtn = canQuickNoInvoicePr
                     ? `<button type="button" class="picker-btn-secondary" id="picker-modal-no-invoice-pr-btn">勾选无票供应商</button>`
+                    : "";
+                const poBillBtn = canDirectPoBill
+                    ? `<button type="button" class="picker-btn-secondary" id="picker-modal-po-bill-btn">登记采购发票</button>`
                     : "";
                 const nextBtn = nextStep
                     ? `<button type="button" class="picker-btn-primary" id="picker-modal-next-step-btn">${frappe.utils.escape_html(nextStep.label)}</button>`
                     : "";
-                return `${noInvBtn}${nextBtn}`;
+                return `${noInvBtn}${poBillBtn}${nextBtn}`;
             },
             onCopySupplierText: (doc) => {
                 const text = self.build_supplier_order_text(doc);
@@ -3521,6 +3593,13 @@ class ProcurementOrderPickerCenter {
                         nextStep.action(doc);
                     });
                 }
+                $drawer.on("click.wsContent", "#picker-modal-po-bill-btn", function () {
+                    self.open_create_pi_from_pr_dialog(
+                        [{ source_doctype: "Purchase Order", po_name: doc.name, company: doc.company }],
+                        doc.company,
+                        doc
+                    );
+                });
                 $drawer.on("click.wsContent", "#picker-modal-no-invoice-pr-btn", function () {
                     frappe.confirm(
                         __("确认将该入库单【{0}】勾选为「无票供应商」，并自动生成入库日期（{1}）相同、供应商为「无票供应商」的无票采购发票？", [doc.name, doc.date || ""]),
@@ -3719,7 +3798,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0" class="modal-input-qty" value="${r.qty}">
                         </td>
                         <td>
-                            <input type="number" step="any" min="0" class="modal-input-rate" value="${r.rate}">
+                            <input type="number" step="any" min="0" class="modal-input-rate" value="${this.fmt_rate_val(r.rate)}">
                         </td>
                         <td>
                             <input type="number" step="any" min="0" class="modal-input-amount" value="${flt(r.amount).toFixed(2)}">
@@ -4168,8 +4247,8 @@ class ProcurementOrderPickerCenter {
                 $total_amount.val(total_amount.toFixed(2));
             } else if (field_changed === "amount") {
                 if (qty > 0) {
-                    rate = Math.round((amount / qty) * 10000) / 10000;
-                    $rate.val(rate);
+                    rate = flt(amount / qty, 9);
+                    $rate.val(this.fmt_rate_val(rate));
                 }
                 tax_amount = Math.round(amount * (tax_rate / 100.0) * 100) / 100;
                 total_amount = Math.round((amount + tax_amount) * 100) / 100;
@@ -4183,11 +4262,11 @@ class ProcurementOrderPickerCenter {
                     $tax_rate.val(tax_rate);
                 }
             } else if (field_changed === "total_amount") {
-                amount = Math.round((total_amount / (1 + tax_rate / 100.0)) * 100) / 100;
+                amount = tax_rate > 0 ? Math.round((total_amount / (1 + tax_rate / 100.0)) * 100) / 100 : Math.round(total_amount * 100) / 100;
                 tax_amount = Math.round((total_amount - amount) * 100) / 100;
                 if (qty > 0) {
-                    rate = Math.round((amount / qty) * 10000) / 10000;
-                    $rate.val(rate);
+                    rate = flt(amount / qty, 9);
+                    $rate.val(this.fmt_rate_val(rate));
                 }
                 $amount.val(amount.toFixed(2));
                 $tax_amount.val(tax_amount.toFixed(2));
@@ -4201,6 +4280,7 @@ class ProcurementOrderPickerCenter {
                 rows_data[idx].tax_rate = tax_rate;
                 rows_data[idx].tax_amount = tax_amount;
                 rows_data[idx].total_amount = total_amount;
+                rows_data[idx]._preserve_exact = false;
             }
 
             update_bottom_summary($wrapper);
@@ -4233,7 +4313,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0.0001" class="modal-input-qty" value="${r.qty}">
                         </td>
                         <td>
-                            <input type="number" step="any" min="0" class="modal-input-rate" value="${r.rate}">
+                            <input type="number" step="any" min="0" class="modal-input-rate" value="${this.fmt_rate_val(r.rate)}">
                         </td>
                         <td>
                             <input type="number" step="any" min="0" class="modal-input-amount" value="${flt(r.amount).toFixed(2)}">
@@ -4677,7 +4757,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0.0001" class="modal-input-pr-qty" value="${r.qty}">
                         </td>
                         <td class="picker-modal-cell-center">${frappe.utils.escape_html(r.uom || "-")}</td>
-                        <td class="picker-money-cell">${self.fmt_money(r.rate)}</td>
+                        <td class="picker-money-cell">${self.fmt_rate(r.rate)}</td>
                         <td class="picker-money-cell font-bold">${self.fmt_money(r.amount)}</td>
                         <td>
                             <input type="text" class="modal-input-pr-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="入库备注..." value="${frappe.utils.escape_html(r.remarks || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
@@ -4865,81 +4945,308 @@ class ProcurementOrderPickerCenter {
         });
     }
 
+    resolve_tax_rate_pct(raw_rate, fallback_rate = 13.0) {
+        return raw_rate !== undefined && raw_rate !== null && raw_rate !== ""
+            ? flt(raw_rate)
+            : flt(fallback_rate);
+    }
+
+    reconcile_rows_with_tax_invoice(rows_data, linked_ti, tiPicker, opts = {}) {
+        const active = (rows_data || []).filter((r) => flt(r.qty) > 0);
+        if (!active.length) return false;
+        const mode = opts.mode || "auto";
+
+        const findLargestRow = () =>
+            active.reduce((best, r) => (flt(r.total_amount || r.amount) > flt(best.total_amount || best.amount) ? r : best), active[0]);
+
+        const convertGrossRow = (r, grossVal, ratePct) => {
+            const qty = flt(r.qty) || 1.0;
+            const gross = flt(grossVal, 2);
+            const net = ratePct > 0 ? flt(gross / (1.0 + ratePct / 100.0), 2) : gross;
+            const tax = flt(gross - net, 2);
+            r.tax_rate = ratePct;
+            r.amount = net;
+            r.tax_amount = tax;
+            r.total_amount = gross;
+            r.rate = flt(net / qty, 9);
+            r.this_qty = qty;
+            r._preserve_exact = true;
+        };
+
+        if (mode === "gross_to_net") {
+            const fallbackRate = flt(opts.defaultTaxRate ?? 13.0);
+            active.forEach((r) => {
+                const ratePct = this.resolve_tax_rate_pct(r.tax_rate, fallbackRate);
+                const gross = flt(r.amount) > 0 ? flt(r.amount, 2) : flt(r.total_amount, 2);
+                convertGrossRow(r, gross, ratePct);
+            });
+            return true;
+        }
+
+        if (!linked_ti) return false;
+        const tiRateRaw = tiPicker && typeof tiPicker.computeTaxRate === "function"
+            ? tiPicker.computeTaxRate(linked_ti)
+            : 0;
+        const tiWo = flt(linked_ti.amount_without_tax, 2);
+        const tiTax = flt(linked_ti.tax_amount, 2);
+        const tiTotal = flt(linked_ti.payable_total || linked_ti.invoice_grand_total, 2);
+        const targetRate = tiRateRaw > 0 ? tiRateRaw : (tiTax === 0 && tiTotal > 0 ? 0 : null);
+        if (targetRate === null) return false;
+
+        const netSum = flt(active.reduce((s, r) => s + flt(r.amount), 0), 2);
+        const grossSum = flt(active.reduce((s, r) => s + flt(r.total_amount), 0), 2);
+
+        if (tiTotal > 0 && targetRate > 0 && Math.abs(netSum - tiTotal) <= 0.5) {
+            active.forEach((r) => convertGrossRow(r, flt(r.amount, 2), targetRate));
+        } else if (tiTotal > 0 && Math.abs(grossSum - tiTotal) <= 0.5) {
+            active.forEach((r) => convertGrossRow(r, flt(r.total_amount, 2), targetRate));
+        } else {
+            active.forEach((r) => {
+                const qty = flt(r.qty) || 1.0;
+                const net = r._preserve_exact && flt(r.amount) > 0 ? flt(r.amount, 2) : flt(qty * flt(r.rate), 2);
+                const tax = flt(net * (targetRate / 100.0), 2);
+                r.tax_rate = targetRate;
+                r.amount = net;
+                r.tax_amount = tax;
+                r.total_amount = flt(net + tax, 2);
+                r.this_qty = qty;
+                r._preserve_exact = true;
+            });
+        }
+
+        // 吸收 1-2 分尾差，确保与税局发票 不含税 / 税额 / 价税合计 0.00 元精准平账
+        if (tiWo > 0 && tiTotal > 0) {
+            const tailRow = findLargestRow();
+            const sumGrossAfter = flt(active.reduce((s, r) => s + flt(r.total_amount), 0), 2);
+            const diffGross = flt(tiTotal - sumGrossAfter, 2);
+            if (Math.abs(diffGross) <= 0.05 && diffGross !== 0) {
+                tailRow.total_amount = flt(flt(tailRow.total_amount) + diffGross, 2);
+            }
+            const sumNetAfter = flt(active.reduce((s, r) => s + flt(r.amount), 0), 2);
+            const diffWo = flt(tiWo - sumNetAfter, 2);
+            if (Math.abs(diffWo) <= 0.05 && diffWo !== 0) {
+                tailRow.amount = flt(flt(tailRow.amount) + diffWo, 2);
+                tailRow.rate = flt(tailRow.amount / (flt(tailRow.qty) || 1.0), 9);
+            }
+            tailRow.tax_amount = flt(flt(tailRow.total_amount) - flt(tailRow.amount), 2);
+            tailRow._preserve_exact = true;
+        }
+        return true;
+    }
+
     open_edit_pi_dialog(doc, parent_dialog) {
         const self = this;
         const default_company = doc.company || this.active_company;
         const default_supplier = doc.supplier || "";
-        const default_posting_date = doc.date || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
+        const default_posting_date = doc.posting_date || doc.date || (window.AshanUI?.getWorkDate ? window.AshanUI.getWorkDate() : (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today()));
         const default_bill_no = doc.bill_no || "";
         let linked_ti = null;
         let selected_bill_date = doc.bill_date || "";
-        let selected_invoice_type = doc.custom_invoice_type || "";
+        let selected_invoice_type = doc.custom_invoice_type || (default_supplier === "无票供应商" ? "无发票" : "专用发票");
         let tiPicker = null;
         let cleanupTiInput = null;
-        const edit_tax_ratio = flt(doc.total) > 0 && flt(doc.grand_total) > 0
-            ? flt(doc.grand_total) / flt(doc.total)
-            : 1.0;
+        const doc_total_taxes = flt(doc.total_taxes_and_charges);
+        const doc_total = flt(doc.total);
+        const doc_grand = flt(doc.grand_total);
+        const is_zero_tax_inclusive_doc = selected_invoice_type !== "无发票" && doc_total_taxes <= 0.0001 && doc_grand <= doc_total + 0.01;
 
-        let rows_data = (doc.items || []).map((it) => ({
-            name: it.name || "",
-            material_request: it.material_request || "",
-            material_request_item: it.material_request_item || "",
-            pr_detail: it.pr_detail || "",
-            purchase_order_item: it.purchase_order_item || "",
-            item_code: it.item_code || "",
-            item_name: it.item_name || it.item_code || "",
-            spec: it.spec || "",
-            uom: it.uom || "个",
-            warehouse: it.warehouse || "",
-            qty: flt(it.qty) || 1.0,
-            rate: flt(it.rate) || 0.0,
-            amount: flt(it.amount) || (flt(it.qty) * flt(it.rate)),
-            remarks: it.custom_line_remark || it.description || it.remarks || "",
-        }));
+        let rows_data = (doc.items || []).map((it) => {
+            const q = flt(it.qty) || 1.0;
+            const r = flt(it.rate) || 0.0;
+            const amt = it.amount !== undefined && it.amount !== null && it.amount !== "" ? flt(it.amount, 2) : flt(q * r, 2);
+            const is_no_inv = selected_invoice_type === "无发票";
+            const tx_pct = is_no_inv
+                ? 0.0
+                : (is_zero_tax_inclusive_doc && flt(it.tax_amount) <= 0 ? 0.0 : self.resolve_tax_rate_pct(it.tax_rate, 13.0));
+            let tx_amt = is_no_inv
+                ? 0.0
+                : (it.tax_amount !== undefined && it.tax_amount !== null && it.tax_amount !== "" ? flt(it.tax_amount, 2) : flt(amt * (tx_pct / 100.0), 2));
+            let tot = is_no_inv
+                ? amt
+                : (it.total_amount !== undefined && it.total_amount !== null && it.total_amount !== "" ? flt(it.total_amount, 2) : flt(amt + tx_amt, 2));
+            if (is_zero_tax_inclusive_doc) {
+                tx_amt = 0.0;
+                tot = amt;
+            } else if (!is_no_inv && tot > amt + 0.01 && Math.abs((amt + tx_amt) - tot) > 0.05) {
+                // 若历史底账曾直接改写过行税额但主单未重算，编辑窗按主单真实总价与行不含税差额诚实展示实际税额
+                tx_amt = flt(tot - amt, 2);
+            }
+            return {
+                name: it.name || "",
+                material_request: it.material_request || "",
+                material_request_item: it.material_request_item || "",
+                pr_detail: it.pr_detail || "",
+                purchase_order_item: it.purchase_order_item || "",
+                item_code: it.item_code || "",
+                item_name: it.item_name || it.item_code || "",
+                spec: it.spec || "",
+                uom: it.uom || "个",
+                warehouse: it.warehouse || "",
+                qty: q,
+                rate: r,
+                amount: amt,
+                tax_rate: is_zero_tax_inclusive_doc ? 0.0 : tx_pct,
+                tax_amount: tx_amt,
+                total_amount: tot,
+                remarks: it.custom_line_remark || it.description || it.remarks || "",
+                _preserve_exact: true,
+            };
+        });
+
+        const init_amt_sum = flt(rows_data.reduce((s, r) => s + flt(r.amount), 0), 2);
+        const init_tot_sum = flt(rows_data.reduce((s, r) => s + flt(r.total_amount), 0), 2);
+        if (
+            selected_invoice_type !== "无发票"
+            && !is_zero_tax_inclusive_doc
+            && doc_total_taxes > 0
+            && Math.abs(init_tot_sum - doc_grand) > 0.05
+            && Math.abs(doc_total - init_amt_sum) <= 0.05
+        ) {
+            // 若数据库行税额曾被旧版底账回填单边篡改导致与主单含税总额不一致，初始按当前税率真实重算每行税额以如实对齐主单总额
+            rows_data.forEach((r) => {
+                r.tax_amount = flt(flt(r.amount) * (flt(r.tax_rate) / 100.0), 2);
+                r.total_amount = flt(flt(r.amount) + r.tax_amount, 2);
+            });
+        }
 
         const get_estimated_grand_total = () => {
-            const sub = rows_data.reduce((s, r) => s + flt(r.amount), 0);
-            return flt(sub * edit_tax_ratio, 2);
+            return flt(rows_data.reduce((s, r) => s + flt(r.total_amount), 0), 2);
         };
 
         let refreshEditTiBar = null;
 
         const update_bottom_summary = ($wrapper) => {
             let total_qty = 0;
-            let total_amount = 0;
+            let total_amt = 0;
+            let total_tax = 0;
+            let grand_total = 0;
             rows_data.forEach((r) => {
                 total_qty += flt(r.qty);
-                total_amount += flt(r.amount);
+                total_amt += flt(r.amount);
+                total_tax += flt(r.tax_amount);
+                grand_total += flt(r.total_amount);
             });
             $wrapper.find("#modal-sum-pi-qty").text(total_qty.toFixed(2));
-            $wrapper.find("#modal-sum-pi-amt").text(self.fmt_money(total_amount));
+            $wrapper.find("#modal-sum-pi-amt").text(self.fmt_money(total_amt));
+            $wrapper.find("#modal-sum-pi-tax").text(self.fmt_money(total_tax));
+            $wrapper.find("#modal-sum-pi-total").text(self.fmt_money(grand_total));
             if (typeof refreshEditTiBar === "function") {
                 refreshEditTiBar();
             }
+        };
+
+        const recalculate_and_sync_row = ($tr, field_changed, $wrapper) => {
+            const idx = parseInt($tr.attr("data-idx"));
+            const row = rows_data[idx];
+            if (!row) return;
+            const $qty = $tr.find(".modal-input-pi-qty");
+            const $rate = $tr.find(".modal-input-pi-rate");
+            const $amount = $tr.find(".modal-input-pi-amount");
+            const $tax_rate = $tr.find(".modal-input-pi-tax-rate");
+            const $tax_amount = $tr.find(".modal-input-pi-tax-amount");
+            const $total_amount = $tr.find(".modal-input-pi-total-amount");
+
+            let qty = flt($qty.val()) || 0.0;
+            let rate = flt($rate.val()) || 0.0;
+            let amount = flt($amount.val()) || 0.0;
+            let tax_rate = selected_invoice_type === "无发票" ? 0.0 : (flt($tax_rate.val()) || 0.0);
+            let tax_amount = selected_invoice_type === "无发票" ? 0.0 : (flt($tax_amount.val()) || 0.0);
+            let total_amount = flt($total_amount.val()) || 0.0;
+
+            if (field_changed === "qty" || field_changed === "rate") {
+                amount = flt(qty * rate, 2);
+                tax_amount = selected_invoice_type === "无发票" ? 0.0 : flt(amount * (tax_rate / 100.0), 2);
+                total_amount = flt(amount + tax_amount, 2);
+                $amount.val(amount.toFixed(2));
+                $tax_amount.val(tax_amount.toFixed(2));
+                $total_amount.val(total_amount.toFixed(2));
+            } else if (field_changed === "tax_rate") {
+                tax_amount = selected_invoice_type === "无发票" ? 0.0 : flt(amount * (tax_rate / 100.0), 2);
+                total_amount = flt(amount + tax_amount, 2);
+                $tax_amount.val(tax_amount.toFixed(2));
+                $total_amount.val(total_amount.toFixed(2));
+            } else if (field_changed === "amount") {
+                if (qty > 0) {
+                    rate = flt(amount / qty, 9);
+                    $rate.val(rate);
+                }
+                tax_amount = selected_invoice_type === "无发票" ? 0.0 : flt(amount * (tax_rate / 100.0), 2);
+                total_amount = flt(amount + tax_amount, 2);
+                $tax_amount.val(tax_amount.toFixed(2));
+                $total_amount.val(total_amount.toFixed(2));
+            } else if (field_changed === "tax_amount") {
+                total_amount = flt(amount + tax_amount, 2);
+                $total_amount.val(total_amount.toFixed(2));
+                if (amount > 0 && selected_invoice_type !== "无发票") {
+                    tax_rate = flt((tax_amount / amount) * 100.0, 2);
+                    $tax_rate.val(tax_rate);
+                }
+            } else if (field_changed === "total_amount") {
+                amount = tax_rate > 0 ? flt(total_amount / (1.0 + tax_rate / 100.0), 2) : flt(total_amount, 2);
+                tax_amount = flt(total_amount - amount, 2);
+                if (qty > 0) {
+                    rate = flt(amount / qty, 9);
+                    $rate.val(rate);
+                }
+                $amount.val(amount.toFixed(2));
+                $tax_amount.val(tax_amount.toFixed(2));
+            }
+
+            row.qty = qty;
+            row.rate = rate;
+            row.amount = amount;
+            row.tax_rate = tax_rate;
+            row.tax_amount = tax_amount;
+            row.total_amount = total_amount;
+            row._preserve_exact = false;
+            update_bottom_summary($wrapper);
         };
 
         const render_rows = (dialog) => {
             const $wrapper = dialog.get_field("content_html").$wrapper;
             const $tbody = $wrapper.find("#picker-modal-pi-tbody");
             $tbody.empty();
+            const is_no_inv_mode = selected_invoice_type === "无发票";
 
             rows_data.forEach((r, idx) => {
+                if (is_no_inv_mode) {
+                    r.tax_rate = 0.0;
+                    r.tax_amount = 0.0;
+                    r.total_amount = flt(r.amount, 2);
+                } else if (r._preserve_exact) {
+                    r._preserve_exact = false;
+                } else {
+                    r.amount = flt(flt(r.qty) * flt(r.rate), 2);
+                    r.tax_amount = flt(r.amount * (flt(r.tax_rate) / 100.0), 2);
+                    r.total_amount = flt(r.amount + r.tax_amount, 2);
+                }
                 const tr = `
                     <tr data-idx="${idx}">
                         <td class="picker-modal-cell-center">${idx + 1}</td>
-                        <td><strong>${frappe.utils.escape_html(r.item_code)}</strong></td>
-                        <td>${frappe.utils.escape_html(r.item_name)}</td>
-                        <td>${frappe.utils.escape_html(r.spec || "-")}</td>
-                        <td>
-                            <input type="number" step="any" min="0.0001" class="modal-input-pi-qty" value="${r.qty}">
-                        </td>
+                        <td title="${frappe.utils.escape_html(r.item_code)}"><strong>${frappe.utils.escape_html(r.item_code)}</strong></td>
+                        <td title="${frappe.utils.escape_html(r.item_name)}">${frappe.utils.escape_html(r.item_name)}</td>
+                        <td title="${frappe.utils.escape_html(r.spec || '-')}">${frappe.utils.escape_html(r.spec || "-")}</td>
                         <td class="picker-modal-cell-center">${frappe.utils.escape_html(r.uom || "-")}</td>
                         <td>
-                            <input type="number" step="any" min="0" class="modal-input-pi-rate" value="${r.rate}">
+                            <input type="number" step="any" min="0.0001" class="modal-input-qty modal-input-pi-qty" value="${r.qty}">
                         </td>
-                        <td class="picker-money-cell font-bold">${self.fmt_money(r.amount)}</td>
                         <td>
-                            <input type="text" class="modal-input-pi-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="开票备注..." value="${frappe.utils.escape_html(r.remarks || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
+                            <input type="number" step="any" min="0" class="modal-input-rate modal-input-pi-rate" value="${r.rate}">
+                        </td>
+                        <td>
+                            <input type="number" step="any" min="0" class="modal-input-amount modal-input-pi-amount" value="${flt(r.amount).toFixed(2)}">
+                        </td>
+                        <td>
+                            <input type="number" step="any" min="0" max="100" class="modal-input-tax-rate modal-input-pi-tax-rate ${is_no_inv_mode ? 'modal-input-disabled' : ''}" value="${r.tax_rate}" ${is_no_inv_mode ? 'readonly disabled' : ''}>
+                        </td>
+                        <td>
+                            <input type="number" step="any" min="0" class="modal-input-tax-amount modal-input-pi-tax-amount ${is_no_inv_mode ? 'modal-input-disabled' : ''}" value="${flt(r.tax_amount).toFixed(2)}" ${is_no_inv_mode ? 'readonly disabled' : ''}>
+                        </td>
+                        <td>
+                            <input type="number" step="any" min="0" class="modal-input-total-amount modal-input-pi-total-amount" value="${flt(r.total_amount).toFixed(2)}">
+                        </td>
+                        <td>
+                            <input type="text" class="modal-input-remarks modal-input-pi-remarks ${ (r.material_request || r.material_request_item) ? 'modal-input-readonly' : '' }" placeholder="开票备注..." value="${frappe.utils.escape_html(r.remarks || '')}" ${ (r.material_request || r.material_request_item) ? 'readonly tabindex="-1" title="源自购买申请的明细备注已锁定不可修改"' : '' }>
                         </td>
                         <td class="picker-modal-cell-center">
                             <button type="button" class="ashan-btn-row-del picker-modal-del-btn" data-idx="${idx}">移除</button>
@@ -4952,8 +5259,11 @@ class ProcurementOrderPickerCenter {
             update_bottom_summary($wrapper);
         };
 
-        const status_cls = doc.docstatus === 1 ? "is-submitted" : "is-draft";
         const status_txt = doc.docstatus === 1 ? __("已提交") : __("草稿");
+        const inv_types = ["专用发票", "普通发票", "无发票"];
+        const inv_type_options = inv_types
+            .map((t) => `<option value="${t}" ${t === selected_invoice_type ? "selected" : ""}>${t}</option>`)
+            .join("");
 
         const modal_body_html = `
             <div>
@@ -4965,16 +5275,16 @@ class ProcurementOrderPickerCenter {
                             <input type="text" class="ashan-po-input ashan-po-input-readonly" id="field-pi-company" value="${frappe.utils.escape_html(default_company)}" readonly tabindex="-1">
                         </div>
                         <div class="ashan-po-form-group">
-                            <label class="ashan-po-label">采购发票号</label>
+                            <label class="ashan-po-label">采购发票号（${status_txt}）</label>
                             <input type="text" class="ashan-po-input ashan-po-input-readonly" id="field-pi-name" value="${frappe.utils.escape_html(doc.name)}" readonly tabindex="-1">
                         </div>
                         <div class="ashan-po-form-group">
-                            <label class="ashan-po-label">单据状态</label>
-                            <div class="ashan-status-display ${status_cls}" id="field-pi-docstatus">${status_txt}</div>
+                            <label class="ashan-po-label"><strong>发票类型</strong> <span class="ashan-req">*</span></label>
+                            <select class="ashan-po-input" id="field-pi-invoice-type">${inv_type_options}</select>
                         </div>
                         <div class="ashan-po-form-group">
                             <label class="ashan-po-label"><strong>开票单位</strong> <span class="ashan-req">*</span></label>
-                            <input type="text" class="ashan-po-input ashan-po-input-readonly" id="field-pi-supplier" value="${frappe.utils.escape_html(default_supplier)}" readonly tabindex="-1">
+                            <input type="text" class="ashan-po-input ashan-po-input-readonly" id="field-pi-supplier" value="${frappe.utils.escape_html(selected_invoice_type === "无发票" ? "无票供应商" : default_supplier)}" readonly tabindex="-1">
                         </div>
                         <div class="ashan-po-form-group" id="edit-pi-bill-no-group">
                             <div class="ashan-po-label-row">
@@ -4999,32 +5309,48 @@ class ProcurementOrderPickerCenter {
 
                 <div id="edit-pi-ti-bar" class="ashan-ti-bar-host ashan-ti-hidden"></div>
 
-                <!-- 2. 发票商品明细工作表 -->
+                <!-- 2. 发票商品明细工作表 (13列价税分离视图) -->
                 <div class="picker-modal-item-table-wrap">
-                    <table class="picker-modal-item-table">
+                    <table class="picker-modal-item-table picker-table-13cols">
                         <thead>
                             <tr>
                                 <th>#</th>
                                 <th>物料代码</th>
                                 <th>物料名称</th>
                                 <th>规格</th>
-                                <th>开票数量</th>
-                                <th>单位</th>
-                                <th>单价</th>
-                                <th>开票金额</th>
+                                <th class="picker-modal-cell-center">单位</th>
+                                <th class="picker-cell-right"><strong>开票数量</strong> <span class="ashan-req">*</span></th>
+                                <th class="picker-cell-right"><strong>不含税单价</strong> <span class="ashan-req">*</span></th>
+                                <th class="picker-cell-right">不含税金额</th>
+                                <th class="picker-cell-right">税率 %</th>
+                                <th class="picker-cell-right">税额</th>
+                                <th class="picker-cell-right">价税合计</th>
                                 <th>备注</th>
-                                <th>操作</th>
+                                <th class="picker-modal-cell-center">操作</th>
                             </tr>
                         </thead>
                         <tbody id="picker-modal-pi-tbody"></tbody>
                     </table>
                 </div>
 
+                <div class="picker-modal-table-toolbar">
+                    <div class="picker-modal-tax-preset-group">
+                        <span class="picker-tax-preset-lbl">统一税率:</span>
+                        <button type="button" class="ashan-btn-tax-tag" data-tax="13">13%</button>
+                        <button type="button" class="ashan-btn-tax-tag" data-tax="9">9%</button>
+                        <button type="button" class="ashan-btn-tax-tag" data-tax="6">6%</button>
+                        <button type="button" class="ashan-btn-tax-tag" data-tax="0">0%</button>
+                        <button type="button" class="ashan-btn-tax-tag" id="btn-edit-pi-gross-to-net">以当前金额作含税倒算</button>
+                    </div>
+                </div>
+
                 <div class="picker-modal-summary-bar">
                     <span>发票合计:</span>
                     <div class="picker-modal-summary-items">
                         <span>开票总数: <strong id="modal-sum-pi-qty" class="picker-summary-highlight">0.00</strong></span>
-                        <span>发票总额: <strong id="modal-sum-pi-amt" class="picker-summary-highlight">¥ 0.00</strong></span>
+                        <span>不含税金额: <strong id="modal-sum-pi-amt" class="picker-summary-highlight">¥ 0.00</strong></span>
+                        <span>税额: <strong id="modal-sum-pi-tax" class="picker-summary-highlight">¥ 0.00</strong></span>
+                        <span>价税合计: <strong id="modal-sum-pi-total" class="picker-summary-highlight">¥ 0.00</strong></span>
                     </div>
                 </div>
             </div>
@@ -5047,20 +5373,41 @@ class ProcurementOrderPickerCenter {
             ],
             primary_action_label: doc.docstatus === 1 ? __("保存修改并重新生效") : __("保存修改并正式发布"),
             primary_action: async () => {
-                const bill_no = ($wrap.find("#field-pi-bill-no").val() || "").trim();
+                const is_no_inv = selected_invoice_type === "无发票";
+                const bill_no = is_no_inv ? "" : ($wrap.find("#field-pi-bill-no").val() || "").trim();
                 const posting_date = ($wrap.find("#field-pi-posting-date").val() || "").trim();
                 if (!posting_date) {
                     frappe.msgprint(__("请选择发票入账日期。"));
                     return;
                 }
 
-                const valid_items = rows_data.filter((r) => flt(r.qty) > 0);
+                const valid_items = rows_data
+                    .filter((r) => flt(r.qty) > 0)
+                    .map((r) => ({
+                        name: r.name,
+                        material_request: r.material_request,
+                        material_request_item: r.material_request_item,
+                        pr_detail: r.pr_detail,
+                        purchase_order_item: r.purchase_order_item,
+                        item_code: r.item_code,
+                        item_name: r.item_name,
+                        spec: r.spec,
+                        uom: r.uom,
+                        warehouse: r.warehouse,
+                        qty: flt(r.qty, 4),
+                        rate: flt(r.rate, 9),
+                        amount: flt(r.amount, 2),
+                        tax_rate: is_no_inv ? 0.0 : flt(r.tax_rate, 2),
+                        tax_amount: is_no_inv ? 0.0 : flt(r.tax_amount, 2),
+                        total_amount: is_no_inv ? flt(r.amount, 2) : flt(r.total_amount, 2),
+                        remarks: r.remarks,
+                    }));
                 if (!valid_items.length) {
                     frappe.msgprint(__("请至少保留一行数量大于 0 的有效明细。"));
                     return;
                 }
 
-                if (bill_no && selected_invoice_type !== "无发票" && tiPicker) {
+                if (bill_no && !is_no_inv && tiPicker) {
                     const ok = await tiPicker.verifyBeforeSubmit({
                         billNo: bill_no,
                         docname: doc.name,
@@ -5115,6 +5462,21 @@ class ProcurementOrderPickerCenter {
         const $wrap = d.get_field("content_html").$wrapper;
         const $billInput = $wrap.find("#field-pi-bill-no");
         const $tiBarHost = $wrap.find("#edit-pi-ti-bar");
+        const $invTypeSelect = $wrap.find("#field-pi-invoice-type");
+        const $supplierInput = $wrap.find("#field-pi-supplier");
+
+        const syncNoInvoiceModeUi = (isNoInv) => {
+            $billInput.prop("readonly", isNoInv).prop("disabled", isNoInv);
+            $wrap.find("#btn-edit-pi-pick-ti, #btn-edit-pi-upload-ti, #btn-edit-pi-gross-to-net").prop("disabled", isNoInv);
+            $wrap.find(".ashan-btn-tax-tag[data-tax]").prop("disabled", isNoInv);
+            if (isNoInv) {
+                $billInput.val("");
+                $supplierInput.val("无票供应商");
+            } else {
+                $supplierInput.val(default_supplier);
+            }
+        };
+        syncNoInvoiceModeUi(selected_invoice_type === "无发票");
 
         tiPicker = new AshanUI.TaxInvoicePicker({
             company: default_company,
@@ -5125,8 +5487,19 @@ class ProcurementOrderPickerCenter {
         refreshEditTiBar = () => {
             tiPicker.renderComparisonBar($tiBarHost, linked_ti, {
                 dialogTotal: get_estimated_grand_total(),
-                dialogSupplier: default_supplier,
-                showRecalc: false,
+                dialogSupplier: selected_invoice_type === "无发票" ? "无票供应商" : default_supplier,
+                showRecalc: true,
+                onRecalc: () => {
+                    if (!linked_ti) return;
+                    if (self.reconcile_rows_with_tax_invoice(rows_data, linked_ti, tiPicker, { mode: "tax_invoice" })) {
+                        const tiMapped = tiPicker.mapInvoiceType(linked_ti.invoice_type);
+                        if (tiMapped && selected_invoice_type !== "无发票") {
+                            selected_invoice_type = tiMapped;
+                            $invTypeSelect.val(tiMapped);
+                        }
+                        render_rows(d);
+                    }
+                },
                 onDetach: () => {
                     linked_ti = null;
                     refreshEditTiBar();
@@ -5142,6 +5515,8 @@ class ProcurementOrderPickerCenter {
                 selected_bill_date = String(taxDoc.issue_date).slice(0, 10);
             }
             selected_invoice_type = tiPicker.mapInvoiceType(taxDoc.invoice_type);
+            $invTypeSelect.val(selected_invoice_type);
+            syncNoInvoiceModeUi(false);
             refreshEditTiBar();
             frappe.show_alert({
                 message: __("已关联税局发票【{0}】（{1}）", [
@@ -5152,7 +5527,18 @@ class ProcurementOrderPickerCenter {
             }, 4);
         };
 
+        $invTypeSelect.on("change", function () {
+            selected_invoice_type = $(this).val() || "专用发票";
+            const isNoInv = selected_invoice_type === "无发票";
+            if (isNoInv) {
+                linked_ti = null;
+            }
+            syncNoInvoiceModeUi(isNoInv);
+            render_rows(d);
+        });
+
         cleanupTiInput = tiPicker.wireInput($billInput, {
+            isDisabled: () => selected_invoice_type === "无发票",
             onManualChange: (val) => {
                 if (linked_ti && val !== String(linked_ti.invoice_no || "").trim()) {
                     linked_ti = null;
@@ -5163,10 +5549,12 @@ class ProcurementOrderPickerCenter {
         });
 
         $wrap.on("click", "#btn-edit-pi-pick-ti", () => {
+            if (selected_invoice_type === "无发票") return;
             tiPicker.openPickerModal({ onSelect: applyTaxDocToEdit });
         });
 
         $wrap.on("click", "#btn-edit-pi-upload-ti", () => {
+            if (selected_invoice_type === "无发票") return;
             $wrap.find("#edit-pi-ti-file-input").val("").trigger("click");
         });
 
@@ -5187,12 +5575,32 @@ class ProcurementOrderPickerCenter {
             }).then((r) => {
                 if (r && r.message && $billInput.val().trim() === default_bill_no.trim()) {
                     linked_ti = r.message;
+                    if (!selected_bill_date && r.message.issue_date) {
+                        selected_bill_date = String(r.message.issue_date).slice(0, 10);
+                    }
                     refreshEditTiBar();
                 }
             }).catch(() => {});
         }
 
         render_rows(d);
+
+        $wrap.on("click", ".ashan-btn-tax-tag[data-tax]", function () {
+            if (selected_invoice_type === "无发票") return;
+            const tax_val = flt($(this).attr("data-tax"));
+            rows_data.forEach((r) => {
+                r.tax_rate = tax_val;
+                r._preserve_exact = false;
+            });
+            render_rows(d);
+        });
+
+        $wrap.on("click", "#btn-edit-pi-gross-to-net", function () {
+            if (selected_invoice_type === "无发票") return;
+            if (self.reconcile_rows_with_tax_invoice(rows_data, linked_ti, tiPicker, { mode: "gross_to_net", defaultTaxRate: 13.0 })) {
+                render_rows(d);
+            }
+        });
 
         $wrap.on("click", ".picker-modal-del-btn", function () {
             const idx = parseInt($(this).attr("data-idx"));
@@ -5205,25 +5613,22 @@ class ProcurementOrderPickerCenter {
         });
 
         $wrap.on("input change", ".modal-input-pi-qty", function () {
-            const idx = parseInt($(this).closest("tr").attr("data-idx"));
-            if (rows_data[idx]) {
-                const q = flt($(this).val());
-                rows_data[idx].qty = q;
-                rows_data[idx].amount = flt(q * rows_data[idx].rate, 2);
-                $(this).closest("tr").find(".picker-money-cell.font-bold").text(self.fmt_money(rows_data[idx].amount));
-                update_bottom_summary($wrap);
-            }
+            recalculate_and_sync_row($(this).closest("tr"), "qty", $wrap);
         });
-
         $wrap.on("input change", ".modal-input-pi-rate", function () {
-            const idx = parseInt($(this).closest("tr").attr("data-idx"));
-            if (rows_data[idx]) {
-                const rate = flt($(this).val());
-                rows_data[idx].rate = rate;
-                rows_data[idx].amount = flt(rows_data[idx].qty * rate, 2);
-                $(this).closest("tr").find(".picker-money-cell.font-bold").text(self.fmt_money(rows_data[idx].amount));
-                update_bottom_summary($wrap);
-            }
+            recalculate_and_sync_row($(this).closest("tr"), "rate", $wrap);
+        });
+        $wrap.on("input change", ".modal-input-pi-amount", function () {
+            recalculate_and_sync_row($(this).closest("tr"), "amount", $wrap);
+        });
+        $wrap.on("input change", ".modal-input-pi-tax-rate", function () {
+            recalculate_and_sync_row($(this).closest("tr"), "tax_rate", $wrap);
+        });
+        $wrap.on("input change", ".modal-input-pi-tax-amount", function () {
+            recalculate_and_sync_row($(this).closest("tr"), "tax_amount", $wrap);
+        });
+        $wrap.on("input change", ".modal-input-pi-total-amount", function () {
+            recalculate_and_sync_row($(this).closest("tr"), "total_amount", $wrap);
         });
 
         $wrap.on("input change", ".modal-input-pi-remarks", function () {
@@ -5316,9 +5721,13 @@ class ProcurementOrderPickerCenter {
             const q = flt(it.this_qty || it.pending_qty || it.qty || 1.0);
             const r = flt(it.rate || 0.0);
             const a = flt(it.amount) || (Math.round(q * r * 100) / 100);
-            const tx_pct = flt(it.tax_rate) || 13.0;
-            const tx_amt = flt(it.tax_amount) || (Math.round(a * (tx_pct / 100.0) * 100) / 100);
-            const tot = flt(it.total_amount) || (Math.round((a + tx_amt) * 100) / 100);
+            const tx_pct = this.resolve_tax_rate_pct(it.tax_rate, 13.0);
+            const tx_amt = (it.tax_amount !== undefined && it.tax_amount !== null && it.tax_amount !== "")
+                ? flt(it.tax_amount, 2)
+                : (Math.round(a * (tx_pct / 100.0) * 100) / 100);
+            const tot = (it.total_amount !== undefined && it.total_amount !== null && it.total_amount !== "")
+                ? flt(it.total_amount, 2)
+                : (Math.round((a + tx_amt) * 100) / 100);
             return {
                 mri_name: it.mri_name || it.name,
                 mr_name: it.mr_name || it.parent || "",
@@ -5380,7 +5789,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0.0001" class="ashan-cell-input is-number modal-input-qty" value="${row.qty}">
                         </td>
                         <td class="ashan-cell-right">
-                            <input type="number" step="any" min="0" class="ashan-cell-input is-number modal-input-rate ${is_free ? 'is-disabled' : ''}" value="${flt(row.rate).toFixed(2)}" ${is_free ? 'readonly disabled' : ''}>
+                            <input type="number" step="any" min="0" class="ashan-cell-input is-number modal-input-rate ${is_free ? 'is-disabled' : ''}" value="${self.fmt_rate_val(row.rate)}" ${is_free ? 'readonly disabled' : ''}>
                         </td>
                         <td class="ashan-cell-right">
                             <input type="number" step="any" min="0" class="ashan-cell-input is-number is-total modal-input-total ${is_free ? 'is-disabled' : ''}" value="${flt(row.total_amount).toFixed(2)}" ${is_free ? 'readonly disabled' : ''}>
@@ -5761,8 +6170,8 @@ class ProcurementOrderPickerCenter {
             if (!r) return;
             r.total_amount = Math.max(0, flt($(this).val()) || 0);
             if (r.qty > 0) {
-                r.rate = Math.round((r.total_amount / r.qty) * 10000) / 10000;
-                $(this).closest("tr").find(".modal-input-rate").val(r.rate.toFixed(2));
+                r.rate = Math.round((r.total_amount / r.qty) * 1e9) / 1e9;
+                $(this).closest("tr").find(".modal-input-rate").val(self.fmt_rate_val(r.rate));
             }
             const tax_pct = flt(r.tax_rate) || 0;
             r.amount = Math.round((r.total_amount / (1 + tax_pct / 100)) * 100) / 100;
@@ -5888,7 +6297,7 @@ class ProcurementOrderPickerCenter {
             const q = flt(it.this_qty || it.pending_qty || it.qty || 1.0);
             const r = flt(it.rate || 0.0);
             const a = Math.round(q * r * 100) / 100;
-            const tx_pct = flt(it.tax_rate) || 13.0;
+            const tx_pct = this.resolve_tax_rate_pct(it.tax_rate, 13.0);
             const tx_amt = Math.round(a * (tx_pct / 100.0) * 100) / 100;
             const tot = Math.round((a + tx_amt) * 100) / 100;
             return {
@@ -5970,8 +6379,8 @@ class ProcurementOrderPickerCenter {
                 $total_amount.val(total_amount.toFixed(2));
             } else if (field_changed === "amount") {
                 if (qty > 0) {
-                    rate = Math.round((amount / qty) * 10000) / 10000;
-                    $rate.val(rate);
+                    rate = flt(amount / qty, 9);
+                    $rate.val(self.fmt_rate_val(rate));
                 }
                 tax_amount = Math.round(amount * (tax_rate / 100.0) * 100) / 100;
                 total_amount = Math.round((amount + tax_amount) * 100) / 100;
@@ -5985,15 +6394,17 @@ class ProcurementOrderPickerCenter {
                     $tax_rate.val(tax_rate);
                 }
             } else if (field_changed === "total_amount") {
-                amount = Math.round((total_amount / (1 + tax_rate / 100.0)) * 100) / 100;
+                amount = tax_rate > 0 ? Math.round((total_amount / (1 + tax_rate / 100.0)) * 100) / 100 : Math.round(total_amount * 100) / 100;
                 tax_amount = Math.round((total_amount - amount) * 100) / 100;
                 if (qty > 0) {
-                    rate = Math.round((amount / qty) * 10000) / 10000;
-                    $rate.val(rate);
+                    rate = flt(amount / qty, 9);
+                    $rate.val(self.fmt_rate_val(rate));
                 }
                 $amount.val(amount.toFixed(2));
                 $tax_amount.val(tax_amount.toFixed(2));
             }
+
+            $rate.toggleClass("modal-input-rate-required", !(rows_data[idx] && rows_data[idx].is_free_item) && flt(rate) <= 0);
 
             if (rows_data[idx]) {
                 rows_data[idx].qty = qty;
@@ -6003,6 +6414,7 @@ class ProcurementOrderPickerCenter {
                 rows_data[idx].tax_rate = tax_rate;
                 rows_data[idx].tax_amount = tax_amount;
                 rows_data[idx].total_amount = total_amount;
+                rows_data[idx]._preserve_exact = false;
             }
 
             update_bottom_summary($wrapper);
@@ -6018,7 +6430,7 @@ class ProcurementOrderPickerCenter {
                 const is_free = Boolean(r.is_free_item);
                 const rate_input_html = is_free
                     ? `<input type="number" step="any" min="0" class="modal-input-rate modal-input-disabled" value="0.00" readonly disabled title="赠品单价为0">`
-                    : `<input type="number" step="any" min="0" class="modal-input-rate ${flt(r.rate) <= 0 ? 'modal-input-rate-required' : ''}" value="${r.rate}" ${flt(r.rate) <= 0 ? 'placeholder="必填单价*" title="采购订单未定单价，入库时请录入实际到货单价"' : ''}>`;
+                    : `<input type="number" step="any" min="0" class="modal-input-rate ${flt(r.rate) <= 0 ? 'modal-input-rate-required' : ''}" value="${self.fmt_rate_val(r.rate)}" ${flt(r.rate) <= 0 ? 'placeholder="必填单价*" title="采购订单未定单价，入库时请录入实际到货单价"' : ''}>`;
 
                 const tr = `
                     <tr data-idx="${idx}">
@@ -6106,7 +6518,7 @@ class ProcurementOrderPickerCenter {
                     fieldtype: "Check",
                     fieldname: "no_invoice_supplier",
                     label: __("无票供应商（入库提交后自动生成入库同日、供应商为「无票供应商」的无票发票）"),
-                    default: 0,
+                    default: default_supplier === "无票供应商" ? 1 : 0,
                 },
                 {
                     fieldtype: "Section Break",
@@ -6285,7 +6697,7 @@ class ProcurementOrderPickerCenter {
         const opened = ws.isOpen()
             ? ws.update({
                 title: __("新建采购发票 · 选单创建与明细核算"),
-                subtitle: __("正在加载所选入库单待开票明细..."),
+                subtitle: __("正在加载所选单据待开票明细..."),
                 loading: true,
                 static: true,
                 hideFooter: true,
@@ -6293,7 +6705,7 @@ class ProcurementOrderPickerCenter {
             })
             : ws.open({
                 title: __("新建采购发票 · 选单创建与明细核算"),
-                subtitle: __("正在加载所选入库单待开票明细..."),
+                subtitle: __("正在加载所选单据待开票明细..."),
                 loading: true,
                 static: true,
                 hideFooter: true,
@@ -6301,22 +6713,43 @@ class ProcurementOrderPickerCenter {
 
         const direct_items = selected_items.filter((it) => Boolean(it.item_code));
         const doc_pr_names = Array.from(
-            new Set(selected_items.filter((it) => !it.item_code).map((it) => it.pr_name || it.name).filter(Boolean))
+            new Set(
+                selected_items
+                    .filter((it) => !it.item_code && it.source_doctype !== "Purchase Order")
+                    .map((it) => it.pr_name || it.doc_name || it.name)
+                    .filter(Boolean)
+            )
+        );
+        const doc_po_names = Array.from(
+            new Set(
+                selected_items
+                    .filter((it) => !it.item_code && (it.source_doctype === "Purchase Order" || it.po_name))
+                    .map((it) => it.po_name || it.doc_name || it.name)
+                    .filter(Boolean)
+            )
         );
 
         let fetched_items = [];
-        if (doc_pr_names.length) {
+        if (doc_pr_names.length || doc_po_names.length) {
             try {
+                const req_filters = { match_status: "pending" };
+                if (doc_pr_names.length) req_filters.pr_names = doc_pr_names;
+                if (doc_po_names.length) req_filters.po_names = doc_po_names;
+                if (doc_pr_names.length && doc_po_names.length) {
+                    req_filters.source_type = "all";
+                } else {
+                    req_filters.source_type = doc_po_names.length ? "po" : "pr";
+                }
                 const res = await frappe.call({
                     method: "ashan_cn_procurement.services.procurement_picker_service.get_pending_purchase_receipt_items",
                     args: {
                         company: target_comp,
-                        filters: { pr_names: doc_pr_names, match_status: "pending" },
+                        filters: req_filters,
                     },
                 });
                 fetched_items = (res && res.message && (res.message.rows || res.message.items)) || [];
             } catch (e) {
-                console.error("Failed to fetch pending PR items", e);
+                console.error("Failed to fetch pending PR/PO items", e);
             }
         }
         if (!ws.isCurrentSeq(opened.seq)) return;
@@ -6329,13 +6762,13 @@ class ProcurementOrderPickerCenter {
             } else {
                 ws.close();
             }
-            frappe.msgprint(__("所选采购入库单中没有待开票的物料明细（可能已全部开票）。"));
+            frappe.msgprint(__("所选单据中没有待开票的物料明细（可能已全部开票，或属于免验赠品/无票供应商采购订单）。"));
             return;
         }
 
         const bill_no_val = this.$body.find("#picker-opt-bill-no").val() || "";
         const default_supplier = expanded_items[0].supplier || "";
-        const default_pr_date = expanded_items[0].pr_date || (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today());
+        const default_pr_date = expanded_items[0].pr_date || expanded_items[0].po_date || (window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.get_today());
         let linked_ti = null;
         let user_modified_tax_rate = false;
         let refreshTiBarFn = null;
@@ -6343,15 +6776,20 @@ class ProcurementOrderPickerCenter {
         let cleanupTiInput = null;
 
         let rows_data = expanded_items.map((it) => {
+            const is_po = it.source_doctype === "Purchase Order" || Boolean(it.poi_name && !it.pri_name);
             const q = flt(it.this_qty || it.pending_qty || it.qty || 1.0);
             const r = flt(it.rate || 0.0);
             const a = Math.round(q * r * 100) / 100;
-            const tx_pct = flt(it.tax_rate) || 13.0;
+            const tx_pct = this.resolve_tax_rate_pct(it.tax_rate, 13.0);
             const tx_amt = Math.round(a * (tx_pct / 100.0) * 100) / 100;
             const tot = Math.round((a + tx_amt) * 100) / 100;
             return {
-                pri_name: it.pri_name || it.name,
-                pr_name: it.pr_name || it.parent,
+                source_doctype: is_po ? "Purchase Order" : "Purchase Receipt",
+                supplier: it.supplier || default_supplier,
+                pri_name: is_po ? "" : (it.pri_name || it.name || ""),
+                pr_name: is_po ? "" : (it.pr_name || it.parent || ""),
+                poi_name: is_po ? (it.poi_name || it.name || "") : "",
+                po_name: is_po ? (it.po_name || it.parent || "") : (it.purchase_order || ""),
                 item_code: it.item_code || "",
                 item_name: it.item_name || "",
                 spec: it.spec || it.custom_spec_model || it.custom_guige_xinghao || "",
@@ -6367,6 +6805,9 @@ class ProcurementOrderPickerCenter {
         });
 
         const recalculate_row_state = (r) => {
+            if (r._preserve_exact) {
+                return;
+            }
             const qty = flt(r.qty) || 0.0;
             const rate = flt(r.rate) || 0.0;
             r.amount = Math.round(qty * rate * 100) / 100;
@@ -6429,8 +6870,8 @@ class ProcurementOrderPickerCenter {
                 $total_amount.val(total_amount.toFixed(2));
             } else if (field_changed === "amount") {
                 if (qty > 0) {
-                    rate = Math.round((amount / qty) * 10000) / 10000;
-                    $rate.val(rate);
+                    rate = flt(amount / qty, 9);
+                    $rate.val(self.fmt_rate_val(rate));
                 }
                 tax_amount = Math.round(amount * (tax_rate / 100.0) * 100) / 100;
                 total_amount = Math.round((amount + tax_amount) * 100) / 100;
@@ -6444,15 +6885,17 @@ class ProcurementOrderPickerCenter {
                     $tax_rate.val(tax_rate);
                 }
             } else if (field_changed === "total_amount") {
-                amount = Math.round((total_amount / (1 + tax_rate / 100.0)) * 100) / 100;
+                amount = tax_rate > 0 ? Math.round((total_amount / (1 + tax_rate / 100.0)) * 100) / 100 : Math.round(total_amount * 100) / 100;
                 tax_amount = Math.round((total_amount - amount) * 100) / 100;
                 if (qty > 0) {
-                    rate = Math.round((amount / qty) * 10000) / 10000;
-                    $rate.val(rate);
+                    rate = flt(amount / qty, 9);
+                    $rate.val(self.fmt_rate_val(rate));
                 }
                 $amount.val(amount.toFixed(2));
                 $tax_amount.val(tax_amount.toFixed(2));
             }
+
+            $rate.toggleClass("modal-input-rate-required", flt(rate) <= 0);
 
             if (rows_data[idx]) {
                 rows_data[idx].qty = qty;
@@ -6462,6 +6905,7 @@ class ProcurementOrderPickerCenter {
                 rows_data[idx].tax_rate = tax_rate;
                 rows_data[idx].tax_amount = tax_amount;
                 rows_data[idx].total_amount = total_amount;
+                rows_data[idx]._preserve_exact = false;
             }
 
             update_bottom_summary($wrapper);
@@ -6496,7 +6940,7 @@ class ProcurementOrderPickerCenter {
                             <input type="number" step="any" min="0.0001" class="modal-input-qty" value="${r.qty}">
                         </td>
                         <td>
-                            <input type="number" step="any" min="0" class="modal-input-rate" value="${r.rate}">
+                            <input type="number" step="any" min="0" class="modal-input-rate ${flt(r.rate) <= 0 ? 'modal-input-rate-required' : ''}" value="${self.fmt_rate_val(r.rate)}" ${flt(r.rate) <= 0 ? 'placeholder="必填单价*" title="采购订单当前单价为 0，开票时请录入实际不含税单价，提交后将自动反填 PO 单价"' : ''}>
                         </td>
                         <td>
                             <input type="number" step="any" min="0" class="modal-input-amount" value="${flt(r.amount).toFixed(2)}">
@@ -6572,6 +7016,7 @@ class ProcurementOrderPickerCenter {
                                 r.tax_rate = 0;
                                 r.tax_amount = 0;
                                 r.total_amount = r.amount;
+                                r._preserve_exact = false;
                             });
                         } else {
                             d.set_value("supplier", default_supplier);
@@ -6583,6 +7028,7 @@ class ProcurementOrderPickerCenter {
                                 if (flt(r.tax_rate) === 0) {
                                     r.tax_rate = 13.0;
                                 }
+                                r._preserve_exact = false;
                             });
                         }
                         render_rows(d);
@@ -6709,6 +7155,12 @@ class ProcurementOrderPickerCenter {
                     return;
                 }
 
+                const distinct_suppliers = Array.from(new Set(valid_items.map((r) => (r.supplier || "").trim()).filter(Boolean)));
+                if (!isNoInv && distinct_suppliers.length > 1) {
+                    frappe.msgprint(__("专用发票 / 普通发票不能将多个不同供应商合并到同一张发票中（当前选中了：{0}）。请分开勾选或选择「无发票」。", [distinct_suppliers.join("、")]));
+                    return;
+                }
+
                 for (let i = 0; i < valid_items.length; i++) {
                     const item = valid_items[i];
                     const item_qty = flt(item.qty || item.this_qty);
@@ -6732,8 +7184,11 @@ class ProcurementOrderPickerCenter {
                 }
 
                 const items_payload = valid_items.map((r) => ({
-                    pri_name: r.pri_name,
-                    pr_name: r.pr_name,
+                    source_doctype: r.source_doctype,
+                    pri_name: r.pri_name || "",
+                    pr_name: r.pr_name || "",
+                    poi_name: r.poi_name || "",
+                    po_name: r.po_name || "",
                     item_code: r.item_code,
                     item_name: r.item_name,
                     spec: r.spec,
@@ -6816,11 +7271,10 @@ class ProcurementOrderPickerCenter {
                 showRecalc: true,
                 onRecalc: () => {
                     if (!linked_ti) return;
-                    const rate = tiPicker.computeTaxRate(linked_ti);
-                    if (rate > 0) {
-                        rows_data.forEach((r) => { r.tax_rate = rate; });
+                    if (self.reconcile_rows_with_tax_invoice(rows_data, linked_ti, tiPicker, { mode: "tax_invoice" })) {
                         user_modified_tax_rate = false;
                         render_rows(d);
+                        rows_data.forEach((r) => { r._preserve_exact = false; });
                     }
                 },
                 onDetach: () => {
@@ -6845,12 +7299,10 @@ class ProcurementOrderPickerCenter {
                 d.set_value("bill_date", String(taxDoc.issue_date).slice(0, 10));
             }
             if (!user_modified_tax_rate) {
-                const tiRate = tiPicker.computeTaxRate(taxDoc);
-                if (tiRate > 0) {
-                    rows_data.forEach((r) => { r.tax_rate = tiRate; });
-                }
+                self.reconcile_rows_with_tax_invoice(rows_data, taxDoc, tiPicker, { mode: "tax_invoice" });
             }
             render_rows(d);
+            rows_data.forEach((r) => { r._preserve_exact = false; });
             frappe.show_alert({
                 message: __("已关联税局发票【{0}】（{1}）", [
                     taxDoc.invoice_no,
@@ -7744,8 +8196,17 @@ class ProcurementOrderPickerCenter {
                 doctype = "Purchase Invoice";
                 selected_items.forEach(i => { if (i.pi_name || i.name) docnames.add(i.pi_name || i.name); });
             } else {
-                doctype = "Purchase Receipt";
-                selected_items.forEach(i => { if (i.pr_name || i.name) docnames.add(i.pr_name || i.name); });
+                const selected_dts = new Set(selected_items.map(i => i.source_doctype === "Purchase Order" ? "Purchase Order" : "Purchase Receipt"));
+                if (selected_dts.size > 1) {
+                    frappe.msgprint(__("批量删除不能同时混合选中采购入库单与采购订单，请分开选择后重试。"));
+                    return;
+                }
+                doctype = selected_dts.values().next().value || "Purchase Receipt";
+                if (doctype === "Purchase Order") {
+                    selected_items.forEach(i => { if (i.po_name || i.doc_name || i.name) docnames.add(i.po_name || i.doc_name || i.name); });
+                } else {
+                    selected_items.forEach(i => { if (i.pr_name || i.doc_name || i.name) docnames.add(i.pr_name || i.doc_name || i.name); });
+                }
             }
         } else if (stage === "pi_to_rr") {
             if (is_all_view) {
