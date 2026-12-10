@@ -34,7 +34,7 @@ app_include_js = [
     "/assets/ashan_cn_procurement/js/ashan_product_shell.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/ashan_domain_refactor.js?v=20261125.01",
     "/assets/ashan_cn_procurement/js/doc_details_list.js?v=20261125.01",
-    "/assets/ashan_cn_procurement/js/procurement_workbench.js?v=20261202.02",
+    "/assets/ashan_cn_procurement/js/procurement_workbench.js?v=20261210.01",
 ]
 
 # App Switcher Dropdown Registration (Frappe 16 Official Multi-App Standard)

@@ -6921,8 +6921,57 @@ class ProcurementOrderPickerCenter {
         });
     }
 
-    open_create_rr_from_pi_dialog(selected_items, target_comp, source_doc = null) {
+    async hydrate_rr_selection_quota(selected_items, target_comp) {
+        // 单据详情抽屉的「生成整算单」快捷入口只带单据主字段，缺 net_available_amount /
+        // occupied_amount / invoice_type。这三项缺失会被前端兜底成 0，导致「剩余可用」显示 0.00，
+        // 本次金额的 max 也是 0，整算单永远提交不了。这里统一按服务端权威额度补齐。
+        const pi_names = Array.from(new Set(selected_items.map((item) => item && item.pi_name).filter(Boolean)));
+        if (!pi_names.length) return selected_items;
+        let cards = [];
+        try {
+            const response = await frappe.call({
+                method: "ashan_cn_procurement.services.reimbursement_picker_service.get_purchase_invoice_cards_for_settlement",
+                args: { company: target_comp, purchase_invoice_names: pi_names },
+                freeze: true,
+            });
+            cards = (response.message && response.message.cards) || [];
+        } catch (e) {
+            frappe.msgprint(
+                (e && e.message) || __("读取采购发票剩余额度失败，请回到「待整算」列表勾选后再生成整算单。"),
+            );
+            return null;
+        }
+        const card_by_pi = {};
+        cards.forEach((card) => {
+            if (card && card.source_pi) card_by_pi[card.source_pi] = card;
+        });
+        return selected_items.map((item) => {
+            const card = card_by_pi[item && item.pi_name];
+            if (!card) return item;
+            const available = flt(card.available_amount, 2);
+            return {
+                ...item,
+                company: item.company || card.company,
+                supplier: item.supplier || card.supplier,
+                bill_no: item.bill_no || card.invoice_no,
+                bill_date: item.bill_date || card.invoice_date,
+                posting_date: item.posting_date || card.invoice_date,
+                grand_total: flt(card.grand_total, 2),
+                invoice_grand_total: flt(card.tax_invoice_total, 2) || flt(card.grand_total, 2),
+                occupied_amount: flt(card.occupied_amount, 2),
+                net_available_amount: available,
+                this_amount: available,
+                invoice_type: card.invoice_type || item.invoice_type,
+            };
+        });
+    }
+
+    async open_create_rr_from_pi_dialog(selected_items, target_comp, source_doc = null) {
         const self = this;
+        if (selected_items.some((item) => item && item.net_available_amount === undefined)) {
+            selected_items = await this.hydrate_rr_selection_quota(selected_items, target_comp);
+            if (!selected_items) return;
+        }
         const applicant_val = this.$body.find("#picker-opt-applicant").val() || "";
         const invoice_names = Array.from(new Set(selected_items.map((item) => item.pi_name).filter(Boolean)));
         const invoice_item_names = Array.from(new Set(selected_items.map((item) => item.pii_name).filter(Boolean)));
