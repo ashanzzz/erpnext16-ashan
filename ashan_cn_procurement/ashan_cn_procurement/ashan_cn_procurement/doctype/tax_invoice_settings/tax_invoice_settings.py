@@ -21,3 +21,23 @@ class TaxInvoiceSettings(Document):
 				frappe.throw(f"购买方“{buyer_name}”只能配置一条公司识别规则。")
 			seen_buyer_names.add(buyer_name)
 			mapping.buyer_name = buyer_name
+
+		seen_fuel_keys = set()
+		for mapping in self.get("fuel_mappings") or []:
+			fuel_type = (mapping.fuel_type or "").strip()
+			fuel_grade = (mapping.fuel_grade or "").replace("#", "").strip()
+			key = (fuel_type, fuel_grade)
+			if key in seen_fuel_keys:
+				frappe.throw(f"成品油映射“{fuel_type} {fuel_grade}#”重复配置。")
+			seen_fuel_keys.add(key)
+			if not mapping.item_code or not frappe.db.exists("Item", mapping.item_code):
+				frappe.throw(f"成品油映射“{fuel_type} {fuel_grade}#”的物料号不存在：{mapping.item_code or '空'}")
+			item = frappe.get_cached_doc("Item", mapping.item_code)
+			if item.disabled:
+				frappe.throw(f"成品油映射物料已停用：{mapping.item_code}")
+			if item.stock_uom != mapping.uom:
+				frappe.throw(f"成品油映射单位不一致：{mapping.item_code} 的库存单位为 {item.stock_uom}，配置为 {mapping.uom}。")
+			if item.stock_uom != "升" or int(item.is_stock_item or 0):
+				frappe.throw(f"成品油映射物料必须为非库存升制物料：{mapping.item_code}")
+			mapping.item_name = item.item_name
+			mapping.spec_model = (mapping.spec_model or "").strip() or f"{fuel_grade}#"

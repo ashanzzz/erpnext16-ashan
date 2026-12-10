@@ -13,7 +13,9 @@
   "pdf_parser_enabled",
   "max_files_per_batch",
   "sec_mapping",
-  "company_mappings"
+  "company_mappings",
+  "sec_fuel_mapping",
+  "fuel_mappings"
  ],
  "fields": [
   {
@@ -66,6 +68,22 @@
    "fieldtype": "Table",
    "label": "公司识别规则",
    "options": "Tax Invoice Company Mapping"
+  },
+  {
+   "fieldname": "sec_fuel_mapping",
+   "fieldtype": "Section Break",
+   "label": "整算成品油物料映射"
+  },
+  {
+   "fieldname": "fuel_mapping_help",
+   "fieldtype": "HTML",
+   "options": "<div class=\"alert alert-info\">按汽油/柴油油号配置税局发票对应的 ERPNext 物料。系统按此映射生成成品油明细；缺少映射时阻止自动建单，不猜测、不新建物料。</div>"
+  },
+  {
+   "fieldname": "fuel_mappings",
+   "fieldtype": "Table",
+   "label": "汽油 / 柴油油号对应物料",
+   "options": "Tax Invoice Fuel Mapping"
   }
  ],
  "index_web_pages_for_search": 1,

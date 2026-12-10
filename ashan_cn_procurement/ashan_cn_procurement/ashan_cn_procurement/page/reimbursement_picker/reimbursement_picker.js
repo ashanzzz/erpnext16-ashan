@@ -2924,6 +2924,10 @@ class ReimbursementPicker {
         $wrapper.on("click", ".reim-btn-delete-row", function () {
             const $card = $(this).closest(".reim-inv-card");
             const $row = $(this).closest("tr");
+            if ($row.find(".modal-row-item-input").prop("disabled")) {
+                frappe.show_alert({ message: __("税局成品油发票明细已锁定，不能移除。"), indicator: "orange" });
+                return;
+            }
             const invId = $card.data("inv-id");
             $row.remove();
             me.recalculate_invoice(invId);
@@ -3213,8 +3217,26 @@ class ReimbursementPicker {
         });
 
         // Calculation Handlers
+        $wrapper.on("input", ".modal-row-rate, .modal-row-tax-rate, .modal-row-amount-input, .modal-row-tax-amount-input, .modal-row-line-total-input", function () {
+            const $row = $(this).closest("tr");
+            if ($row.find(".modal-row-item-input").prop("disabled")) {
+                frappe.show_alert({ message: __("税局成品油发票明细已锁定，不能修改。"), indicator: "orange" });
+                return;
+            }
+            const invId = $(this).closest(".reim-inv-card").data("inv-id");
+            const field = $(this).hasClass("modal-row-rate") ? "rate"
+                : ($(this).hasClass("modal-row-tax-rate") ? "tax_rate"
+                    : ($(this).hasClass("modal-row-amount-input") ? "amount"
+                        : ($(this).hasClass("modal-row-tax-amount-input") ? "tax_amount" : "line_total")));
+            me.handle_row_calc(field, $row, invId);
+        });
+
         $wrapper.on("input", ".modal-row-qty", function () {
             const $row = $(this).closest("tr");
+            if ($row.find(".modal-row-item-input").prop("disabled")) {
+                frappe.show_alert({ message: __("税局成品油发票明细已锁定，不能修改。"), indicator: "orange" });
+                return;
+            }
             const invId = $(this).closest(".reim-inv-card").data("inv-id");
             me.handle_row_calc("qty", $row, invId);
         });
@@ -4042,7 +4064,9 @@ class ReimbursementPicker {
         const cardSourcePi = ($card.attr("data-source-pi") || "").trim();
         const rowSourcePi = ((initItem && initItem.source_pi) || cardSourcePi || "").trim();
         const rowSourcePiItem = ((initItem && initItem.source_pi_item) || "").trim();
-        const isRemarkLocked = Boolean(rowSourcePi || rowSourcePiItem || (initItem && initItem.remark_locked));
+        const fuelLocked = Boolean(initItem && initItem.fuel_locked);
+        const isRemarkLocked = Boolean(fuelLocked || rowSourcePi || rowSourcePiItem || (initItem && initItem.remark_locked));
+        const lockClass = fuelLocked ? " fuel-line-locked" : "";
 
         const nameVal = initItem ? (initItem.item_name || "") : "";
         const codeVal = initItem ? (initItem.item_code || "") : "";
@@ -4063,48 +4087,48 @@ class ReimbursementPicker {
         const remarkAutoAttr = (!isRemarkLocked && isDefaultOrEmptyRemark) ? "1" : "0";
 
         const rowHtml = `
-            <tr data-row-idx="${rowIdx}" data-source-pi="${esc(rowSourcePi)}" data-source-pi-item="${esc(rowSourcePiItem)}">
+            <tr data-row-idx="${rowIdx}" data-source-pi="${esc(rowSourcePi)}" data-source-pi-item="${esc(rowSourcePiItem)}" data-fuel-locked="${fuelLocked ? "1" : "0"}" data-source-tax-invoice="${esc((initItem && initItem.source_tax_invoice) || "")}" data-source-tax-item="${esc((initItem && initItem.source_tax_item) || "")}">
                 <td class="text-center font-bold text-muted reim-row-seq-td">${rowIdx}</td>
                 <td class="ashan-cell-center reim-col-item-code-td">
                     <span class="modal-row-item-code-display${codeVal ? '' : ' is-empty'}" title="${esc(codeVal || '待选')}">${esc(codeVal || "待选")}</span>
                 </td>
                 <td>
                     <div class="picker-suggest-wrapper">
-                        <input type="text" class="reim-cell-input modal-row-item-input" placeholder="输入或选择物料..." value="${esc(nameVal)}" />
+                        <input type="text" class="reim-cell-input modal-row-item-input${lockClass}" placeholder="输入或选择物料..." value="${esc(nameVal)}"${fuelLocked ? " disabled readonly" : ""} />
                         <div class="picker-suggest-dropdown" id="reim-item-dd-${invId}-${rowIdx}"></div>
                         <input type="hidden" class="modal-row-item-code" value="${esc(codeVal)}" />
                         <input type="hidden" class="modal-row-item-name" value="${esc(nameVal)}" />
                     </div>
                 </td>
                 <td>
-                    <input type="text" class="reim-cell-input readonly modal-row-spec" placeholder="自动带出" value="${esc(specVal)}" readonly />
+                    <input type="text" class="reim-cell-input readonly modal-row-spec${lockClass}" placeholder="自动带出" value="${esc(specVal)}" readonly${fuelLocked ? " disabled" : ""} />
                 </td>
                 <td>
-                    <input type="text" class="reim-cell-input text-center readonly modal-row-uom" value="${esc(uomVal)}" readonly />
+                    <input type="text" class="reim-cell-input text-center readonly modal-row-uom${lockClass}" value="${esc(uomVal)}" readonly${fuelLocked ? " disabled" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" min="0.0001" class="reim-cell-input number modal-row-qty" value="${qtyVal}" />
+                    <input type="number" step="any" min="0.0001" class="reim-cell-input number modal-row-qty" value="${qtyVal}"${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" min="0.01" class="reim-cell-input number modal-row-rate" placeholder="0.00" value="${rateVal}" />
+                    <input type="number" step="any" min="0.01" class="reim-cell-input number modal-row-rate" placeholder="0.00" value="${rateVal}"${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number modal-row-tax-rate" value="${taxRateVal}" ${isTaxDisabled} />
+                    <input type="number" step="any" class="reim-cell-input number modal-row-tax-rate" value="${taxRateVal}" ${isTaxDisabled}${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number modal-row-amount-input" placeholder="0.00" value="${amtVal}" />
+                    <input type="number" step="any" class="reim-cell-input number modal-row-amount-input" placeholder="0.00" value="${amtVal}"${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number modal-row-tax-amount-input" placeholder="0.00" value="${taxAmtVal}" />
+                    <input type="number" step="any" class="reim-cell-input number modal-row-tax-amount-input" placeholder="0.00" value="${taxAmtVal}"${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number font-bold text-primary modal-row-line-total-input" placeholder="0.00" value="${lineTotalVal}" />
+                    <input type="number" step="any" class="reim-cell-input number font-bold text-primary modal-row-line-total-input" placeholder="0.00" value="${lineTotalVal}"${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
                     <input type="text" class="reim-cell-input modal-row-remarks${isRemarkLocked ? ' ashan-po-input-readonly' : ''}" data-remark-auto="${remarkAutoAttr}" placeholder="必填用途/说明..." value="${esc(remarksVal)}" ${isRemarkLocked ? 'readonly tabindex="-1" title="源自关联采购发票明细，备注已锁定不可修改"' : ''} />
                 </td>
                 <td class="text-center">
-                    <button type="button" class="ashan-btn-row-del reim-btn-delete-row" title="移除此行">移除</button>
+                    <button type="button" class="ashan-btn-row-del reim-btn-delete-row" title="移除此行"${fuelLocked ? " disabled" : ""}>移除</button>
                 </td>
             </tr>
         `;
@@ -4610,20 +4634,8 @@ class ReimbursementPicker {
                 return;
             }
 
-            const res = await frappe.call({
-                method: REIM_API.get_tax_invoice_detail,
-                args: { invoice_no: invoiceNo },
-            });
-            const taxDoc = res && res.message;
-            if (!taxDoc) return;
-            if (lockedComp && taxDoc.company && taxDoc.company !== lockedComp) {
-                frappe.show_alert({
-                    message: __("当前报销单已绑定【{0}】，不能混入【{1}】的发票。", [lockedComp, taxDoc.company]),
-                    indicator: "orange",
-                }, 5);
-                return;
-            }
-            this.apply_tax_invoice_to_card($card, taxDoc);
+            this.apply_resolved_card_to_card($card, cardData);
+            return;
         } catch (err) {
             console.error("Failed to fetch tax invoice detail:", err);
             frappe.msgprint((err && err.message) || __("读取税局发票详情失败"));
@@ -5394,15 +5406,13 @@ class ReimbursementPicker {
             const lineTotal = flt(it.line_total != null ? it.line_total : (amount + taxAmt), 2);
             const sourceQty = flt(it.quantity);
             const sourceUnit = String(it.unit || "").trim();
-            // 成品油行只按发票标注的「升」口径处理；其他单位必须保留，不能伪标成升。
-            const fuelUnitMismatch = fuel && sourceUnit && sourceUnit !== "升";
+            const literUnits = ["升", "公升", "l", "lt", "liter", "litre", "litter"];
+            const sourceUnitNormalized = sourceUnit.toLowerCase();
+            const fuelUnitMismatch = fuel && sourceUnit && !literUnits.includes(sourceUnitNormalized);
             const normalizedFuel = fuel && !fuelUnitMismatch ? fuel : null;
             const qty = normalizedFuel
-                ? (sourceQty > 0
-                    ? sourceQty
-                    : (amount > 0 && flt(it.unit_price) > 0
-                        ? flt(amount / flt(it.unit_price), 6)
-                        : sourceQty))
+                ? (sourceQty > 0 ? sourceQty : (amount > 0 && flt(it.unit_price) > 0
+                    ? flt(amount / flt(it.unit_price), 6) : sourceQty))
                 : (sourceQty > 0 ? sourceQty : 1);
             const rate = flt(it.unit_price) > 0
                 ? flt(it.unit_price, 6)
@@ -5414,6 +5424,7 @@ class ReimbursementPicker {
             this.add_item_row(invId, {
                 item_code: "",
                 item_name: normalizedFuel ? normalizedFuel.item_name : (String(it.item_name || "").trim()),
+                fuel_locked: Boolean(normalizedFuel),
                 spec: normalizedFuel ? normalizedFuel.spec : (String(it.spec_model || "").trim() || "-"),
                 uom: normalizedFuel ? normalizedFuel.uom : (sourceUnit || "个"),
                 qty: qty,
@@ -5993,6 +6004,8 @@ class ReimbursementPicker {
                         tax_amount: taxAmount,
                         remarks: remarks,
                         source_pi_item: ($row.attr("data-source-pi-item") || "").trim(),
+                        source_tax_invoice: ($row.attr("data-source-tax-invoice") || "").trim(),
+                        source_tax_item: ($row.attr("data-source-tax-item") || "").trim(),
                     });
                 }
             });

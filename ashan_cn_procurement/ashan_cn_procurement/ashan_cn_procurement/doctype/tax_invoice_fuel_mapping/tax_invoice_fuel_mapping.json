@@ -1,0 +1,30 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-10 00:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": ["fuel_type", "fuel_grade", "item_code", "item_name", "spec_model", "uom", "enabled"],
+ "fields": [
+  {"fieldname": "fuel_type", "fieldtype": "Select", "in_list_view": 1, "label": "油品类型", "options": "汽油\n柴油", "reqd": 1},
+  {"fieldname": "fuel_grade", "fieldtype": "Data", "in_list_view": 1, "label": "油号", "reqd": 1},
+  {"fieldname": "item_code", "fieldtype": "Link", "in_list_view": 1, "label": "物料号", "options": "Item", "reqd": 1},
+  {"fieldname": "item_name", "fieldtype": "Data", "in_list_view": 1, "label": "物料名称", "read_only": 1},
+  {"fieldname": "spec_model", "fieldtype": "Data", "in_list_view": 1, "label": "规格", "read_only": 1},
+  {"fieldname": "uom", "fieldtype": "Link", "in_list_view": 1, "label": "单位", "options": "UOM", "reqd": 1},
+  {"default": "1", "fieldname": "enabled", "fieldtype": "Check", "in_list_view": 1, "label": "启用"}
+ ],
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-10 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Ashan CN Procurement",
+ "name": "Tax Invoice Fuel Mapping",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "idx",
+ "sort_order": "ASC",
+ "states": []
+}
