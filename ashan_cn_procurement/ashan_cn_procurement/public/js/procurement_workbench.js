@@ -2,6 +2,32 @@
 // Shared, role-focused procurement workbench runtime.
 
 (() => {
+function open_wl_item_quick_entry_for_row($trigger, rows_data, on_updated) {
+    const $tr = $trigger.closest("tr");
+    const idx = parseInt($tr.attr("data-idx"), 10);
+    const typed_val = ($tr.find(".modal-input-code").val() || "").trim();
+    const typed_name = ($tr.find(".modal-input-name").val() || "").trim();
+    const prefill_name = typed_name || (typed_val && typed_val !== "WL-######" ? typed_val : "");
+    frappe.route_options = prefill_name ? { name_field: prefill_name } : null;
+    frappe.ui.form.make_quick_entry("Item", (doc) => {
+        if (!doc || !doc.name) return;
+        const spec_text = frappe.utils.strip_html(doc.description || doc.custom_guige_xinghao || "").trim();
+        if (!Number.isNaN(idx) && rows_data[idx]) {
+            rows_data[idx].item_code = doc.name;
+            rows_data[idx].item_name = doc.item_name || rows_data[idx].item_name || doc.name;
+            rows_data[idx].spec = spec_text;
+            rows_data[idx].uom = doc.stock_uom || rows_data[idx].uom || "个";
+            if (typeof on_updated === "function") {
+                on_updated();
+            }
+        }
+        frappe.show_alert({
+            message: __("物料 [{0}] {1} 已创建并回填", [doc.name, doc.item_name || doc.name]),
+            indicator: "green",
+        });
+    });
+}
+
 const PROCUREMENT_WORKBENCH_PROFILES = {
     request: {
         key: "request",
@@ -3985,7 +4011,7 @@ class ProcurementOrderPickerCenter {
         // Quick create item click
         $wrap.on("click", "#modal-create-new-item-btn", function () {
             $wrap.find(".picker-suggest-dropdown").removeClass("is-open");
-            frappe.new_doc("Item");
+            open_wl_item_quick_entry_for_row($(this), rows_data, () => render_rows(d));
         });
 
         // Close dropdown when clicking outside
@@ -4533,7 +4559,7 @@ class ProcurementOrderPickerCenter {
         // Quick create item click
         $wrap.on("click", "#modal-create-new-item-po-btn", function () {
             $wrap.find(".picker-suggest-dropdown").removeClass("is-open");
-            frappe.new_doc("Item");
+            open_wl_item_quick_entry_for_row($(this), rows_data, () => render_rows(d));
         });
 
         // Close dropdown when clicking outside
