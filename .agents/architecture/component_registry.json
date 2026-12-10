@@ -267,6 +267,12 @@
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/tax_invoice_fuel_mapping/tax_invoice_fuel_mapping.py",
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/tax_invoice_fuel_mapping/__init__.py"
       ],
+      "reuse_searches": [
+        "Tax Invoice Settings",
+        "Tax Invoice Fuel Mapping",
+        "成品油 油号 物料映射"
+      ],
+      "why_existing_cannot_extend": "Tax Invoice Settings 单例配置需要结构化存储成品油油号(fuel_grade)与标准 Item 的确定性映射子表；Frappe Child Table 必须在对应 doctype/tax_invoice_fuel_mapping 下拥有独立 DocType schema 与控制器，无法塞入现有单字段或硬编码字典。",
       "reuse_keywords": [
         "tax invoice",
         "税局发票",
