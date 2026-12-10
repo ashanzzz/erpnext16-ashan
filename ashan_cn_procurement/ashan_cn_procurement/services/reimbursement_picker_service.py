@@ -2776,6 +2776,7 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
             "tax_amount": tax_amt,
             "line_total": line_total,
             "remarks": (getattr(row, "source_note", None) or tax_inv.display_summary or item_name or "").strip(),
+            "remark_is_default": True,
             "source_pi": "",
             "source_pi_item": "",
             "remark_locked": False,

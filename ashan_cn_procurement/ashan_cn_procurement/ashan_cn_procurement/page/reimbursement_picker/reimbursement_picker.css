@@ -1164,6 +1164,31 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.reim-inv-card-subtitle {
+    white-space: nowrap;
+}
+
+.reim-inv-card-summary {
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+    max-width: 480px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.reim-inv-card.is-collapsed .reim-inv-card-header {
+    border-bottom: none;
+}
+
+.reim-inv-card.is-collapsed .reim-inv-card-body {
+    display: none;
 }
 
 .reim-inv-badge {
@@ -1234,6 +1259,109 @@
 
 .reim-inv-table tr:hover td {
     background: #f8fbff;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table,
+.ashan-ws-drawer .reim-inv-table.ashan-po-item-table {
+    width: 100%;
+    min-width: 960px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table th,
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table td {
+    padding: 3px 3px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .reim-cell-input {
+    padding: 0 4px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .modal-row-uom {
+    padding: 0 2px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-item-code {
+    width: 88px;
+    min-width: 82px;
+    max-width: 96px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-name {
+    width: 148px;
+    min-width: 132px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-spec {
+    width: 76px;
+    min-width: 66px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-uom {
+    width: 54px;
+    min-width: 50px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-qty {
+    width: 74px;
+    min-width: 68px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-rate {
+    width: 90px;
+    min-width: 84px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-tax-rate {
+    width: 58px;
+    min-width: 54px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-amount {
+    width: 98px;
+    min-width: 90px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-tax-amount {
+    width: 84px;
+    min-width: 76px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-total {
+    width: 98px;
+    min-width: 90px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-remarks {
+    width: auto;
+    min-width: 160px;
+}
+
+.reim-v2-modal-container .reim-inv-table.ashan-po-item-table .col-w-action {
+    width: 50px;
+    min-width: 48px;
+}
+
+.reim-col-item-code-td {
+    max-width: 96px;
+    overflow: hidden;
+}
+
+.modal-row-item-code-display {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #334155;
+    vertical-align: middle;
+}
+
+.modal-row-item-code-display.is-empty {
+    color: #94a3b8;
+    font-weight: 500;
 }
 
 .reim-inv-footer {
@@ -1915,12 +2043,18 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    flex-wrap: wrap;
-    padding: 7px 14px;
+    flex-wrap: nowrap;
+    padding: 5px 14px;
     background: #f0fdf4;
     border-bottom: 1px solid #bbf7d0;
     color: #166534;
     font-size: 12px;
+}
+
+.reim-tax-lock-banner.is-unbalanced {
+    background: #fffbeb;
+    border-bottom-color: #fde68a;
+    color: #92400e;
 }
 
 .reim-tax-lock-banner:empty {
@@ -1930,31 +2064,95 @@
 .reim-tax-lock-info {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
+    min-width: 0;
     flex-wrap: wrap;
+}
+
+.reim-tax-lock-sep {
+    color: #cbd5e1;
 }
 
 .reim-tax-lock-actions {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.reim-title-full-row {
+    grid-column: 1 / -1;
+}
+
+.reim-batch-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-top: 8px;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
+
+.reim-batch-item-controls,
+.reim-batch-quick-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
-.reim-btn-save-card-draft {
-    height: 28px;
-    padding: 0 10px;
-    font-size: 11.5px;
-    font-weight: 600;
-    background: #eff6ff;
-    border: 1px solid #bfdbfe;
-    border-radius: 4px;
-    color: #1d4ed8;
-    cursor: pointer;
+.reim-batch-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+    white-space: nowrap;
 }
 
-.reim-btn-save-card-draft:hover {
-    background: #dbeafe;
-    border-color: #93c5fd;
+.reim-batch-code-pill {
+    display: inline-block;
+    min-width: 72px;
+    max-width: 140px;
+    height: 28px;
+    line-height: 26px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-family: var(--ashan-font-mono, monospace);
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.reim-batch-code-pill.is-empty {
+    border-color: #cbd5e1;
+    background: #ffffff;
+    color: #94a3b8;
+    font-weight: 500;
+}
+
+.reim-batch-item-wrap {
+    width: 220px;
+    min-width: 180px;
+}
+
+.reim-batch-item-input {
+    height: 28px;
+    font-size: 12.5px;
+}
+
+.reim-btn-toggle-card {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11.5px;
 }
 
 .reim-btn-unlink-tax,
