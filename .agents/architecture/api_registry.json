@@ -852,6 +852,17 @@
       "permission_guard": "assert_doctype_permission('Purchase Invoice', 'submit') plus assert_company_access and assert_standard_lifecycle_permissions",
       "company_scope": "required",
       "reason": "Expose existing draft wire transfer submission API called by wire_transfer_picker.js drawer action."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.reimbursement_picker_service.quick_create_reimbursement_item",
+      "domain": "reimbursement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "assert_doctype_permission('Item', 'create')",
+      "company_scope": "not-applicable (Item is global master)",
+      "reason": "Pre-approve signature update for WL-###### autocode Item creation endpoint in reimbursement_picker_service.py."
     }
   ]
 }
