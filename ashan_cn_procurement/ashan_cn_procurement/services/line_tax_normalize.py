@@ -256,7 +256,7 @@ def _allocate_ledger_tax(items: list[dict], ledger: list[dict]) -> list[dict]:
 			# 底账税率文本为空但有税额时，按「税额 / 不含税额」反算，避免出现 0% 却带税额
 			if rate <= 0 and tax > 0 and total - tax > 0:
 				rate = flt(tax / (total - tax) * 100, 2)
-			out.append({"tax_rate": rate, "tax_amount": tax})
+			out.append({"tax_rate": rate, "tax_amount": tax, "line_total": total})
 		return out
 
 	total_tax = sum(flt(row.get("tax_amount")) for row in ledger)
@@ -264,9 +264,29 @@ def _allocate_ledger_tax(items: list[dict], ledger: list[dict]) -> list[dict]:
 	total_w = sum(weights) or 1.0
 	rate_sum = sum(parse_rate_text(row.get("tax_rate_text")) for row in ledger) / len(ledger)
 	return [
-		{"tax_rate": flt(rate_sum, 2), "tax_amount": flt(total_tax * w / total_w, 2)}
+		{"tax_rate": flt(rate_sum, 2), "tax_amount": flt(total_tax * w / total_w, 2), "line_total": 0.0}
 		for w in weights
 	]
+
+
+def gross_from_ledger(qty, net_amount, tax_amount, ledger_line_total) -> tuple[float, float]:
+	"""按底账行价税合计推导 (价税合计, 含税单价)。
+
+	税票上印出的 `line_total` 是真实价税合计，比「净额 ×(1+税率)」更权威：
+	税票存在分位抹零时两者会差 1 分，必须以票面为准。底账缺该列（或行数不一致
+	走比例分摊）时才回退到「净额 + 税额」。
+
+	历史缺陷：提交时把 `custom_gross_rate/custom_gross_amount` 写成 `rate/amount`
+	（本身已是净额），行「价税合计」等于净额，下游按「价税合计」取数的认领、
+	付款与打印全部少算一道税。
+	"""
+	qty = flt(qty) or 1.0
+	line_total = flt(ledger_line_total)
+	if line_total > 0:
+		gross_amount = flt(line_total, 2)
+	else:
+		gross_amount = flt(flt(net_amount) + flt(tax_amount), 2)
+	return gross_amount, flt(gross_amount / qty, 4)
 
 
 def _apply_to_purchase_invoice(invoice_name: str, dry_run: bool) -> dict:
@@ -282,15 +302,30 @@ def _apply_to_purchase_invoice(invoice_name: str, dry_run: bool) -> dict:
 
 	changes = []
 	for item, target in zip(items, alloc):
-		before = (flt(item.get("custom_tax_rate")), flt(item.get("custom_tax_amount")))
-		after = (flt(target["tax_rate"]), flt(target["tax_amount"]))
-		if abs(before[0] - after[0]) < 0.0001 and abs(before[1] - after[1]) < 0.01:
+		rate = flt(target["tax_rate"])
+		tax_amount = flt(target["tax_amount"])
+		gross_amount, gross_rate = gross_from_ledger(
+			item.get("qty"), item.get("amount"), tax_amount, target.get("line_total")
+		)
+		before = (
+			flt(item.get("custom_tax_rate")),
+			flt(item.get("custom_tax_amount")),
+			flt(item.get("custom_gross_rate")),
+			flt(item.get("custom_gross_amount")),
+		)
+		after = (rate, tax_amount, gross_rate, gross_amount)
+		if (
+			abs(before[0] - after[0]) < 0.0001
+			and abs(before[1] - after[1]) < 0.01
+			and abs(before[2] - after[2]) < 0.0001
+			and abs(before[3] - after[3]) < 0.01
+		):
 			continue
 		changes.append(
 			{
 				"item": item.item_code,
-				"before": f"{before[0]:g}% / {before[1]:,.2f}",
-				"after": f"{after[0]:g}% / {after[1]:,.2f}",
+				"before": f"{before[0]:g}% / 税额 {before[1]:,.2f} / 价税合计 {before[3]:,.2f}",
+				"after": f"{after[0]:g}% / 税额 {after[1]:,.2f} / 价税合计 {after[3]:,.2f}",
 			}
 		)
 		if not dry_run:
@@ -298,10 +333,10 @@ def _apply_to_purchase_invoice(invoice_name: str, dry_run: bool) -> dict:
 				"Purchase Invoice Item",
 				item.name,
 				{
-					"custom_tax_rate": after[0],
-					"custom_tax_amount": after[1],
-					"custom_gross_rate": flt(item.rate),
-					"custom_gross_amount": flt(item.amount),
+					"custom_tax_rate": rate,
+					"custom_tax_amount": tax_amount,
+					"custom_gross_rate": gross_rate,
+					"custom_gross_amount": gross_amount,
 				},
 				update_modified=False,
 			)
@@ -331,14 +366,20 @@ def _apply_to_linked_receipts(invoice_name: str, dry_run: bool) -> int:
 		pr_item = frappe.db.get_value(
 			"Purchase Receipt Item",
 			row.pr_detail,
-			["rate", "amount", "custom_tax_rate", "custom_tax_amount"],
+			["qty", "rate", "amount", "custom_tax_rate", "custom_tax_amount",
+			 "custom_gross_rate", "custom_gross_amount"],
 			as_dict=True,
 		)
 		if not pr_item:
 			continue
+		gross_amount, gross_rate = gross_from_ledger(
+			pr_item.qty, pr_item.amount, row.custom_tax_amount, 0.0
+		)
 		same = (
 			abs(flt(pr_item.custom_tax_rate) - flt(row.custom_tax_rate)) < 0.0001
 			and abs(flt(pr_item.custom_tax_amount) - flt(row.custom_tax_amount)) < 0.01
+			and abs(flt(pr_item.custom_gross_rate) - gross_rate) < 0.0001
+			and abs(flt(pr_item.custom_gross_amount) - gross_amount) < 0.01
 		)
 		if same:
 			continue
@@ -350,8 +391,8 @@ def _apply_to_linked_receipts(invoice_name: str, dry_run: bool) -> int:
 				{
 					"custom_tax_rate": flt(row.custom_tax_rate),
 					"custom_tax_amount": flt(row.custom_tax_amount),
-					"custom_gross_rate": flt(pr_item.rate),
-					"custom_gross_amount": flt(pr_item.amount),
+					"custom_gross_rate": gross_rate,
+					"custom_gross_amount": gross_amount,
 				},
 				update_modified=False,
 			)
