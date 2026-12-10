@@ -2828,7 +2828,7 @@ def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[d
         source, fuel_line, mapping = source_fuel[source_key]
         assert mapping is not None
         source_name = (mapping.get("item_name") or fuel_line["item_name"]).strip()
-        source_spec = (mapping.get("spec_model") or fuel_line["spec_model"]).strip()
+        source_spec = (fuel_line["spec_model"] or (mapping.get("spec_model") or "")).strip()
         source_uom = (mapping.get("uom") or fuel_line["uom"]).strip()
         expected_tax_rate = flt(_resolve_tax_invoice_row_tax_rate(source), 2)
         if row.get("item_code") != mapping.get("item_code"):
@@ -2904,7 +2904,8 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
             item_name = fuel_mapping.get("item_name") or fuel_line["item_name"]
             fuel_line["item_code"] = fuel_mapping.get("item_code") or ""
             fuel_line["item_name"] = item_name
-            fuel_line["spec_model"] = fuel_mapping.get("spec_model") or fuel_line["spec_model"]
+            # 规格统一取发票归一口径，映射规格仅作兜底，避免卡片展示与落库规格不一致
+            fuel_line["spec_model"] = fuel_line["spec_model"] or (fuel_mapping.get("spec_model") or "")
             fuel_line["uom"] = fuel_mapping.get("uom") or fuel_line["uom"]
         # Try matching exact catalog Item; keep item_code blank if not yet catalogued so user picks cleanly
         matched_item = None
