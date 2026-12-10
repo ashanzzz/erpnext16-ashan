@@ -864,7 +864,7 @@ def create_self_service_wire_transfer_bundle(
             item_meta = frappe._dict({
                 "item_name": new_item.item_name,
                 "stock_uom": new_item.stock_uom,
-                "is_stock_item": is_stock_val,
+                "is_stock_item": new_item.is_stock_item,
                 "item_group": "All Item Groups",
                 "description": new_item.description,
             })
