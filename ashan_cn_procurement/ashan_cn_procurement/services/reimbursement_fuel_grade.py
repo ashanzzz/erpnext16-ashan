@@ -58,6 +58,10 @@ _LITER_UNITS = {"升", "公升", "l", "lt", "liter", "litre", "litter"}
 
 # 形如 92 / 92# / 92号 / -10# / -10 号
 _GRADE_RE = re.compile(r"(-?\d{1,2})\s*(?:#|号)?")
+# 带标号后缀（#/号）的数字优先，避免把 ``E10 92#`` 里的 10 当成标号
+_GRADE_TAGGED_RE = re.compile(r"(-?\d{1,2})\s*(?:#|号)")
+# 裸数字：左右都不能紧贴字母或数字，避免型号里的 E10 / VI 误判
+_GRADE_BARE_RE = re.compile(r"(?<![A-Za-z0-9])(-?\d{1,2})(?![0-9])")
 
 
 def _clean_text(*values: Any) -> str:
@@ -104,11 +108,33 @@ def is_fuel_line(item_name: Any = "", spec_model: Any = "") -> bool:
 
 
 def _extract_grade_number(text: str) -> str:
-    """从文本里取标号，返回 '92' / '-10' 这样的字符串，取不到返回空串。"""
-    match = _GRADE_RE.search(text)
-    if not match:
+    """从文本里取标号，返回 '92' / '-10' 这样的字符串，取不到返回空串。
+
+    优先取紧跟 ``#`` / ``号`` 的数字（``E10 92#`` 取 92），其次取不紧贴字母的裸数字。
+    """
+    for pattern in (_GRADE_TAGGED_RE, _GRADE_BARE_RE):
+        match = pattern.search(text)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def normalize_grade_key(value: Any) -> str:
+    """把配置里录入的油号归一成可比较的键：``92号``/``９２＃``/``-10`` -> ``92``/``-10``。"""
+    text = str(value or "").strip()
+    if not text:
         return ""
-    return match.group(1)
+    text = text.translate(
+        str.maketrans(
+            "０１２３４５６７８９＃－（）　",
+            "0123456789#-() ",
+        )
+    )
+    text = text.replace("负", "-").replace(" ", "").strip().upper()
+    extracted = _extract_grade_number(text)
+    if extracted:
+        return extracted
+    return text.replace("号", "").replace("#", "")
 
 
 def resolve_fuel_grade(item_name: Any = "", spec_model: Any = "") -> str:
