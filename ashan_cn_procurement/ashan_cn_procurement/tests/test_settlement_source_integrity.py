@@ -1,0 +1,412 @@
+"""Executable behaviour tests for the settlement integrity owner.
+
+These tests run the real ``reimbursement/service.py`` (and the real picker
+replacement/type helpers) against an in-memory Frappe stand-in, so they assert
+decisions, amounts and raised errors — not source spelling. No ERPNext site,
+document, invoice, tax invoice or payment is created, submitted or modified.
+
+Covered defect classes (PR #101 rework):
+  * authoritative invoice type — placeholders never default to 有票
+  * 有票 / 无票 purity at the single backend gate
+  * fund rail immutability, including cross-settlement (cross-RR) evidence
+  * quota reads happen under row locks (locking read, not a stale snapshot)
+  * paid-PI detection joins the Payment Entry parent, not the child docstatus
+  * reservations are released with an audit trail, never deleted, never swallowed
+  * invalid replacement targets fail loudly and the old->new link is recorded
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+APP_ROOT = Path(__file__).resolve().parents[2]
+if str(APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(APP_ROOT))
+
+from ashan_cn_procurement.tests.settlement_fake_site import (  # noqa: E402
+    FakeFrappeError,
+    FakeSite,
+    load_module,
+)
+
+SERVICE_MODULE = "ashan_cn_procurement.reimbursement.service"
+PICKER_MODULE = "ashan_cn_procurement.services.reimbursement_picker_service"
+COMPANY = "祺富"
+
+
+def load_service(site: FakeSite):
+    return load_module(SERVICE_MODULE, SERVICE_MODULE, site)
+
+
+def load_picker(site: FakeSite):
+    return load_module(PICKER_MODULE, PICKER_MODULE, site)
+
+
+class SettlementTestCase(unittest.TestCase):
+    """Base case: fresh fake site + freshly imported real service module."""
+
+    def setUp(self):
+        self.site = FakeSite()
+        self.service = load_service(self.site)
+
+    def assert_throws(self, callable_, *fragments, args=(), kwargs=None):
+        with self.assertRaises(FakeFrappeError) as ctx:
+            callable_(*args, **(kwargs or {}))
+        message = str(ctx.exception)
+        for fragment in fragments:
+            self.assertIn(fragment, message)
+        return message
+
+
+class TestAuthoritativeInvoiceType(SettlementTestCase):
+    def test_placeholder_bill_numbers_never_count_as_has_invoice(self):
+        placeholders = ["", "0", "00000000", "--", "无", "无发票", "无票", "未开票", "暂未收票", "N/A", "null", "None", "没有"]
+        for index, placeholder in enumerate(placeholders):
+            with self.subTest(placeholder=placeholder):
+                site = FakeSite()
+                service = load_service(site)
+                name = f"PI-{index}"
+                site.add_purchase_invoice(name, bill_no=placeholder, custom_invoice_type="")
+                snapshot = service.get_settlement_source_snapshot(COMPANY, [name])
+                self.assertEqual(snapshot[name]["invoice_group"], "无票", placeholder)
+                self.assertEqual(snapshot[name]["invoice_type"], "无发票", placeholder)
+
+    def test_real_tax_invoice_overrides_declared_no_invoice(self):
+        self.site.add_purchase_invoice("PI-1", bill_no="", custom_invoice_type="无发票")
+        self.site.tax_invoices["TI-1"] = {
+            "name": "TI-1",
+            "matched_purchase_invoice": "PI-1",
+            "invoice_no": "26122000001098981511",
+            "invoice_type": "专用发票",
+            "company": COMPANY,
+        }
+        snapshot = self.service.get_settlement_source_snapshot(COMPANY, ["PI-1"])
+        self.assertEqual(snapshot["PI-1"]["invoice_group"], "有票")
+        self.assertEqual(snapshot["PI-1"]["invoice_type"], "专用发票")
+        self.assertEqual(snapshot["PI-1"]["tax_invoice"], "TI-1")
+        self.assertFalse(snapshot["PI-1"]["invoice_type_declared_conflict"])
+
+    def test_declared_has_invoice_without_evidence_is_rejected(self):
+        self.site.add_purchase_invoice("PI-1", bill_no="", custom_invoice_type="专用发票")
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "无法证明已取得发票",
+            args=(COMPANY, ["PI-1"], "报销"),
+        )
+
+    def test_mixed_has_and_without_invoice_is_rejected(self):
+        self.site.add_purchase_invoice("PI-1", bill_no="12345678", custom_invoice_type="专用发票")
+        self.site.add_purchase_invoice("PI-2", bill_no="", custom_invoice_type="无发票")
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "严禁同时混入",
+            args=(COMPANY, ["PI-1", "PI-2"], "报销"),
+        )
+
+    def test_client_declared_type_cannot_override_authoritative_type(self):
+        self.site.add_purchase_invoice("PI-1", bill_no="", custom_invoice_type="无发票")
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "发票类型",
+            args=(COMPANY, ["PI-1"], "报销"),
+            kwargs={"declared_types": {"PI-1": "专用发票"}},
+        )
+
+
+class TestFundRail(SettlementTestCase):
+    def test_invoice_bound_to_wire_rail_rejects_cash_settlement(self):
+        self.site.add_purchase_invoice("PI-1", custom_biz_mode="自办电汇")
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "资金轨冲突",
+            args=(COMPANY, ["PI-1"], "报销"),
+        )
+        # Same invoice, same rail -> allowed.
+        self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "电汇申请")
+
+    def test_unconstrained_invoice_accepts_first_rail_then_binds_it(self):
+        self.site.add_purchase_invoice("PI-1", custom_biz_mode="", grand_total=1000, outstanding_amount=1000)
+        self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "报销")
+
+        # A submitted settlement on the wire rail now binds the invoice.
+        self.site.add_reimbursement_request("RR-1", total_amount=400, outstanding_amount=400, custom_biz_mode="电汇申请")
+        self.site.add_claim("RR-1", "PI-1", 400)
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "资金轨冲突",
+            args=(COMPANY, ["PI-1"], "报销"),
+        )
+        self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "电汇申请")
+
+    def test_draft_settlement_does_not_bind_the_rail(self):
+        self.site.add_purchase_invoice("PI-1", custom_biz_mode="", grand_total=1000, outstanding_amount=1000)
+        self.site.add_reimbursement_request("RR-1", docstatus=0, total_amount=400, custom_biz_mode="电汇申请")
+        self.site.add_claim("RR-1", "PI-1", 400)
+        self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "报销")
+
+    def test_history_already_on_two_rails_is_reported_loudly(self):
+        self.site.add_purchase_invoice("PI-1", custom_biz_mode="", grand_total=1000, outstanding_amount=1000)
+        self.site.add_reimbursement_request("RR-1", total_amount=100, outstanding_amount=100, custom_biz_mode="电汇申请")
+        self.site.add_reimbursement_request("RR-2", total_amount=100, outstanding_amount=100, custom_biz_mode="报销")
+        self.site.add_claim("RR-1", "PI-1", 100)
+        self.site.add_claim("RR-2", "PI-1", 100)
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "不同资金轨",
+            args=(COMPANY, ["PI-1"], "报销"),
+        )
+
+    def test_cash_and_reimbursement_share_one_family(self):
+        self.site.add_purchase_invoice("PI-1", custom_biz_mode="报销")
+        self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "现金")
+
+
+class TestPaidAndUnsubmittedSources(SettlementTestCase):
+    def test_fully_paid_invoice_is_rejected(self):
+        self.site.add_purchase_invoice("PI-1", outstanding_amount=0.0)
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "已付清",
+            args=(COMPANY, ["PI-1"], "报销"),
+        )
+
+    def test_partially_paid_invoice_keeps_its_remaining_amount(self):
+        self.site.add_purchase_invoice("PI-1", grand_total=1000, outstanding_amount=400)
+        snapshot = self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "报销")
+        self.assertAlmostEqual(snapshot["PI-1"]["outstanding_amount"], 400.0)
+        self.assertAlmostEqual(snapshot["PI-1"]["available_amount"], 400.0)
+
+    def test_paid_sources_can_be_allowed_for_historical_backfill(self):
+        self.site.add_purchase_invoice("PI-1", outstanding_amount=0.0)
+        snapshot = self.service.prepare_settlement_sources(
+            COMPANY, ["PI-1"], "报销", allow_paid_sources=True
+        )
+        self.assertIn("PI-1", snapshot)
+
+    def test_unsubmitted_invoice_is_rejected(self):
+        self.site.add_purchase_invoice("PI-1", docstatus=0)
+        self.assert_throws(
+            self.service.prepare_settlement_sources,
+            "尚未提交",
+            args=(COMPANY, ["PI-1"], "报销"),
+        )
+
+
+class TestQuotaLocking(SettlementTestCase):
+    def test_settlement_gate_locks_rows_and_claim_rows_before_reading(self):
+        self.site.add_purchase_invoice("PI-1", custom_biz_mode="")
+        self.site.add_reimbursement_request("RR-1", total_amount=100, custom_biz_mode="报销")
+        self.site.add_claim("RR-1", "PI-1", 100)
+
+        self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "报销")
+
+        locking = " || ".join(self.site.locking_reads)
+        self.assertIn("`tabPurchase Invoice`", locking)
+        self.assertIn("`tabReimbursement Invoice Item`", locking)
+
+    def test_plain_quota_read_is_not_locking_and_locked_read_is(self):
+        self.site.add_purchase_invoice("PI-1")
+        self.service.get_purchase_invoices_quota_map(["PI-1"])
+        self.assertEqual(self.site.locking_reads, [])
+
+        self.service.get_purchase_invoices_quota_map(["PI-1"], locked=True)
+        self.assertTrue(any("FOR UPDATE" in sql.upper() for sql in self.site.locking_reads))
+
+    def test_locked_read_sees_claims_committed_after_the_caller_started(self):
+        self.site.add_purchase_invoice("PI-1", grand_total=1000, outstanding_amount=1000)
+        # One REPEATABLE READ transaction: the caller's first plain read freezes
+        # the read view, and a competing settlement commits afterwards.
+        with self.site.snapshot_isolation():
+            self.service.get_purchase_invoices_quota_map(["PI-1"])
+            self.site.add_reimbursement_request("RR-1", total_amount=600, custom_biz_mode="报销")
+            self.site.add_claim("RR-1", "PI-1", 600)
+
+            snapshot = self.service.prepare_settlement_sources(COMPANY, ["PI-1"], "报销")
+
+        self.assertAlmostEqual(snapshot["PI-1"]["occupied_amount"], 600.0)
+        self.assertAlmostEqual(snapshot["PI-1"]["available_amount"], 400.0)
+
+    def test_plain_quota_read_inside_the_read_view_stays_stale(self):
+        # Control for the test above: proves the fake site really models the
+        # snapshot, i.e. that a plain read would have missed the competing claim.
+        self.site.add_purchase_invoice("PI-1", grand_total=1000, outstanding_amount=1000)
+        with self.site.snapshot_isolation():
+            self.service.get_purchase_invoices_quota_map(["PI-1"])
+            self.site.add_reimbursement_request("RR-1", total_amount=600, custom_biz_mode="报销")
+            self.site.add_claim("RR-1", "PI-1", 600)
+
+            stale = self.service.get_purchase_invoices_quota_map(["PI-1"])
+
+        self.assertAlmostEqual(stale["PI-1"]["occupied_amount"], 0.0)
+        self.assertAlmostEqual(stale["PI-1"]["available_amount"], 1000.0)
+
+
+class TestSubmittedPaymentDetection(SettlementTestCase):
+    def test_submitted_payment_is_detected_via_parent_docstatus(self):
+        self.site.add_purchase_invoice("PI-1")
+        self.site.add_payment("PE-1", "PI-1", 300, docstatus=1)
+        payments = self.service.get_purchase_invoice_submitted_payments(["PI-1"])
+        self.assertEqual(len(payments["submitted"]["PI-1"]), 1)
+        self.assertEqual(payments["submitted"]["PI-1"][0]["payment_entry"], "PE-1")
+        self.assertFalse(payments["draft"])
+
+    def test_draft_payment_is_reported_separately_and_does_not_block(self):
+        self.site.add_purchase_invoice("PI-1")
+        self.site.add_payment("PE-1", "PI-1", 300, docstatus=0)
+        payments = self.service.get_purchase_invoice_submitted_payments(["PI-1"])
+        self.assertFalse(payments["submitted"])
+        self.assertEqual(len(payments["draft"]["PI-1"]), 1)
+
+    def test_cancelled_payment_is_ignored(self):
+        self.site.add_purchase_invoice("PI-1")
+        self.site.add_payment("PE-1", "PI-1", 300, docstatus=2)
+        payments = self.service.get_purchase_invoice_submitted_payments(["PI-1"])
+        self.assertFalse(payments["submitted"])
+        self.assertFalse(payments["draft"])
+
+
+class TestReservationRelease(SettlementTestCase):
+    def _add_reservation(self, name, pi_name, status="Submitted"):
+        self.site.reservations[name] = {
+            "name": name,
+            "source_purchase_invoice": pi_name,
+            "status": status,
+            "reimbursement_request": "RR-1",
+        }
+
+    def test_release_keeps_the_record_and_writes_an_audit_comment(self):
+        self.site.add_purchase_invoice("PI-1")
+        self._add_reservation("RES-1", "PI-1")
+
+        result = self.service.release_reservations_for_purchase_invoices(
+            ["PI-1"], reason="整算单作废"
+        )
+
+        self.assertEqual(result["released"], ["RES-1"])
+        self.assertEqual(result["failed"], [])
+        self.assertIn("RES-1", self.site.reservations)  # never physically deleted
+        self.assertEqual(self.site.reservations["RES-1"]["status"], "Released")
+        audit = [c for c in self.site.comments if "释放审计" in c["content"]]
+        self.assertEqual(len(audit), 1)
+        self.assertIn("整算单作废", audit[0]["content"])
+
+    def test_already_released_reservation_is_left_alone(self):
+        self.site.add_purchase_invoice("PI-1")
+        self._add_reservation("RES-1", "PI-1", status="Released")
+        result = self.service.release_reservations_for_purchase_invoices(["PI-1"])
+        self.assertEqual(result, {"released": [], "failed": []})
+
+    def test_one_failure_is_reported_without_hiding_the_rest(self):
+        self.site.add_purchase_invoice("PI-1")
+        self._add_reservation("RES-1", "PI-1")
+        self._add_reservation("RES-2", "PI-1")
+
+        original_set_value = self.site.db.set_value
+
+        def _flaky_set_value(doctype, name, values, *args, **kwargs):
+            if name == "RES-2":
+                raise RuntimeError("row is locked")
+            return original_set_value(doctype, name, values, *args, **kwargs)
+
+        self.site.db.set_value = _flaky_set_value
+        result = self.service.release_reservations_for_purchase_invoices(["PI-1"])
+
+        self.assertEqual(result["released"], ["RES-1"])
+        self.assertEqual([f["reservation"] for f in result["failed"]], ["RES-2"])
+        self.assertIn("row is locked", result["failed"][0]["error"])
+        self.assertTrue(self.site.logged_errors)
+
+
+class TestReplacementRetirement(unittest.TestCase):
+    def setUp(self):
+        self.site = FakeSite()
+        self.picker = load_picker(self.site)
+        # Deleting the old bundle is exercised elsewhere; here we assert the guard
+        # and the audit link, so the delete is a no-op recording the call.
+        self.deleted = []
+        self.picker.delete_reimbursement_bundle = lambda name: self.deleted.append(name)
+
+    def test_missing_target_raises_instead_of_being_ignored(self):
+        with self.assertRaises(FakeFrappeError) as ctx:
+            self.picker._retire_reimbursement_for_replacement("RR-GONE", COMPANY)
+        self.assertIn("不存在", str(ctx.exception))
+        self.assertEqual(self.deleted, [])
+
+    def test_cross_company_target_raises(self):
+        self.site.add_reimbursement_request("RR-1", company="吉众")
+        with self.assertRaises(FakeFrappeError) as ctx:
+            self.picker._retire_reimbursement_for_replacement("RR-1", COMPANY)
+        self.assertIn("禁止跨公司替换", str(ctx.exception))
+
+    def test_cancelled_target_raises(self):
+        self.site.add_reimbursement_request("RR-1", docstatus=2)
+        with self.assertRaises(FakeFrappeError) as ctx:
+            self.picker._retire_reimbursement_for_replacement("RR-1", COMPANY)
+        self.assertIn("已作废", str(ctx.exception))
+
+    def test_paid_target_cannot_be_replaced(self):
+        self.site.add_reimbursement_request(
+            "RR-1", total_amount=1000, outstanding_amount=400, paid_amount=600
+        )
+        with self.assertRaises(FakeFrappeError) as ctx:
+            self.picker._retire_reimbursement_for_replacement("RR-1", COMPANY)
+        self.assertIn("已发生付款", str(ctx.exception))
+        self.assertEqual(self.deleted, [])
+
+    def test_valid_target_is_retired_and_linked_to_the_new_document(self):
+        self.site.add_reimbursement_request("RR-OLD", total_amount=1000, outstanding_amount=1000)
+        self.site.add_reimbursement_request("RR-NEW", total_amount=1000, outstanding_amount=1000)
+
+        retired = self.picker._retire_reimbursement_for_replacement("RR-OLD", COMPANY)
+        self.assertEqual(retired, "RR-OLD")
+        self.assertEqual(self.deleted, ["RR-OLD"])
+
+        audit = self.picker._record_replacement_audit("RR-OLD", "RR-NEW")
+        self.assertEqual(audit, {"new": True, "old": True})
+
+        contents = [c["content"] for c in self.site.comments]
+        self.assertTrue(
+            any(self.picker.REPLACEMENT_AUDIT_REPLACED_BY in text and "RR-NEW" in text for text in contents)
+        )
+        self.assertTrue(
+            any(self.picker.REPLACEMENT_AUDIT_REPLACED_FROM in text and "RR-OLD" in text for text in contents)
+        )
+
+
+class TestManualRowInvoiceType(unittest.TestCase):
+    def setUp(self):
+        self.site = FakeSite()
+        self.picker = load_picker(self.site)
+
+    def test_linked_row_uses_authoritative_type_and_rejects_client_override(self):
+        self.site.add_purchase_invoice("PI-1", bill_no="", custom_invoice_type="无发票")
+        snapshot = self.picker.prepare_settlement_sources(COMPANY, ["PI-1"], "报销")
+        with self.assertRaises(FakeFrappeError):
+            self.picker._resolve_manual_row_invoice_type(
+                {"source_pi": "PI-1", "invoice_type": "专用发票"}, 1, snapshot
+            )
+        label, group = self.picker._resolve_manual_row_invoice_type(
+            {"source_pi": "PI-1", "invoice_type": "无发票"}, 1, snapshot
+        )
+        self.assertEqual((label, group), ("无发票", "无票"))
+
+    def test_new_row_without_a_type_is_rejected_instead_of_defaulting(self):
+        with self.assertRaises(FakeFrappeError) as ctx:
+            self.picker._resolve_manual_row_invoice_type({"invoice_type": ""}, 1, {})
+        self.assertIn("发票类型", str(ctx.exception))
+
+    def test_new_row_with_valid_type_maps_to_the_right_group(self):
+        label, group = self.picker._resolve_manual_row_invoice_type(
+            {"invoice_type": "普通发票"}, 2, {}
+        )
+        self.assertEqual((label, group), ("普通发票", "有票"))
+        label, group = self.picker._resolve_manual_row_invoice_type(
+            {"invoice_type": "无发票"}, 3, {}
+        )
+        self.assertEqual((label, group), ("无发票", "无票"))
+
+
+if __name__ == "__main__":
+    unittest.main()

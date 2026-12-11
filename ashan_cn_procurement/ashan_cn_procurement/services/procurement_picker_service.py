@@ -29,7 +29,10 @@ from ashan_cn_procurement.reimbursement.service import (
     get_rr_expense_mode_profile,
     normalize_names,
     normalize_requested_amounts,
+    prepare_settlement_sources,
+    release_reservations_for_purchase_invoices,
     resolve_valid_reimbursement_payee,
+    run_with_deadlock_retry,
 )
 from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
@@ -4620,6 +4623,7 @@ def make_reimbursement_from_invoices(
     fold_remark: str | None = None,
     requested_amounts: dict | str | None = None,
     reimbursement_payee: str | None = None,
+    posting_date: str | None = None,
 ) -> dict:
     """Create one submitted settlement request from selected invoice sources."""
     _assert_stage_access("pi_to_rr", "create")
@@ -4667,18 +4671,39 @@ def make_reimbursement_from_invoices(
         else ""
     )
 
+    # 结算来源校验必须在同一个临界区内完成：先按稳定顺序对采购发票加行锁，
+    # 再用锁定读取得最新已提交的额度/占用，最后判定权威发票类型纯度与资金轨。
+    # 任何一步失败都不会写库，客户端也无法用 invoice_type 绕过。
+    source_snapshot = run_with_deadlock_retry(
+        lambda: prepare_settlement_sources(target_company, invoice_names, biz_mode)
+    ) or {}
+    invalid_sources = sorted(
+        name
+        for name, row in source_snapshot.items()
+        if row.get("missing") or row.get("company") != target_company
+    )
+    if invalid_sources:
+        frappe.throw(
+            _("所选采购发票不存在或不属于当前公司【{0}】：{1}").format(
+                target_company, "、".join(invalid_sources)
+            )
+        )
+
+    settlement_posting_date = get_effective_work_date(posting_date)
+
     candidates = get_purchase_invoice_item_candidates(
         company=target_company,
         purchase_invoice_names=invoice_names,
         purchase_invoice_item_names=item_names or None,
         requested_amounts=normalize_requested_amounts(requested_amounts),
+        locked=True,
     )
     if not candidates:
         frappe.throw(_("所选采购发票没有可用的整算明细行。"))
 
     rr = frappe.new_doc("Reimbursement Request")
     rr.company = target_company
-    rr.posting_date = get_effective_work_date()
+    rr.posting_date = settlement_posting_date
     rr.title = (purpose or "").strip() or f"采购整算_{settlement_method}_{nowdate()}"
     apply_bill_folding_if_requested(
         rr,
@@ -4717,6 +4742,7 @@ def make_reimbursement_from_invoices(
         "reimbursement_name": rr.name,
         "company": target_company,
         "settlement_method": settlement_method,
+        "posting_date": settlement_posting_date,
         "invoice_count": len(invoice_names),
         "total_amount": flt(rr.get("total_amount") or sum(flt(c["row"]["amount"]) for c in candidates)),
         "message": _("成功生成并正式提交采购整算单：{0}").format(rr.name),
@@ -5282,10 +5308,14 @@ def make_wire_transfer_payment_from_invoices(
     if len(distinct_suppliers) > 1:
         frappe.throw(_("对公电汇付款单仅支持同一供应商的发票合并结算。所选发票跨越了多个供应商：{0}").format(", ".join(distinct_suppliers)))
 
-    quota_map = get_purchase_invoices_quota_map([inv.name for inv in invoices])
+    # 先加锁并取权威快照，再算任何付款金额：对公电汇同样是整算入口，必须与
+    # 报销/现金走同一套资金轨、权威发票类型与额度判定，且读取必须是最新已提交值。
+    source_snapshot = run_with_deadlock_retry(
+        lambda: prepare_settlement_sources(company, [inv.name for inv in invoices], "电汇申请")
+    ) or {}
     for inv in invoices:
-        snap = quota_map.get(inv.name)
-        if snap and snap.get("is_overclaimed"):
+        snap = source_snapshot.get(inv.name) or {}
+        if snap.get("is_overclaimed"):
             frappe.throw(_build_quota_conflict_message(snap))
 
     target_supplier = distinct_suppliers[0]
@@ -5299,11 +5329,13 @@ def make_wire_transfer_payment_from_invoices(
     if not payable_account:
         frappe.throw(_("无法确定供应商 {0} 在公司 {1} 的应付账款科目。").format(target_supplier, company))
 
-    # Calculate payment allocations
+    # Calculate payment allocations from the locked snapshot (not from the
+    # pre-lock row reads above, which could already be stale).
     total_payment = 0.0
     allocated_refs = []
     for inv in invoices:
-        avail_outstanding = flt(inv.outstanding_amount)
+        snap = source_snapshot.get(inv.name) or {}
+        avail_outstanding = flt(snap.get("outstanding_amount"), 2)
         if avail_outstanding <= 0.0001:
             continue
         req_amt = flt(invoices_payload.get(inv.name)) if inv.name in invoices_payload else avail_outstanding
@@ -5313,7 +5345,7 @@ def make_wire_transfer_payment_from_invoices(
             allocated_refs.append({
                 "reference_doctype": "Purchase Invoice",
                 "reference_name": inv.name,
-                "total_amount": flt(inv.grand_total),
+                "total_amount": flt(snap.get("grand_total") or inv.grand_total),
                 "outstanding_amount": avail_outstanding,
                 "allocated_amount": flt(amt_to_pay, 2),
             })
@@ -7912,11 +7944,11 @@ def delete_procurement_document(doctype: str, name: str, cascade: bool | int | s
 
         doc_to_del = frappe.get_doc(item_dt, item_nm)
 
-        # 1. Release reimbursement reservation if any
-        if item_dt == "Purchase Invoice" and frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-            frappe.db.delete("Reimbursement Source Reservation", {"source_purchase_invoice": item_nm})
-        elif item_dt == "Reimbursement Request" and frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-            frappe.db.delete("Reimbursement Source Reservation", {"reimbursement_request": item_nm})
+        # 1. Release (never delete) reimbursement reservations: they are audit
+        # records of who claimed which source. RR rows are released by their own
+        # on_cancel/on_trash lifecycle hooks below.
+        if item_dt == "Purchase Invoice":
+            release_reservations_for_purchase_invoices([item_nm])
 
         # 2. Cancel if submitted
         if doc_to_del.docstatus == 1:

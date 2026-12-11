@@ -35,6 +35,8 @@ from ashan_cn_procurement.reimbursement.service import (
     get_purchase_invoice_item_candidates,
     get_purchase_invoice_quota_snapshot,
     get_purchase_invoices_quota_map,
+    prepare_settlement_sources,
+    run_with_deadlock_retry,
 )
 
 
@@ -1581,12 +1583,19 @@ def create_wire_transfer_payment_entry(
     pi = frappe.get_doc("Purchase Invoice", pi_name.strip())
     assert_company_access(pi.company)
 
-    if flt(pi.outstanding_amount) <= 0.0001:
+    # 自办电汇也是整算入口：先按稳定顺序加行锁并取权威快照（最新已提交的
+    # outstanding / 占用 / 资金轨 / 权威发票类型），再算付款金额与建单。
+    source_snapshot = run_with_deadlock_retry(
+        lambda: prepare_settlement_sources(pi.company, [pi.name], "自办电汇")
+    ) or {}
+    locked_snapshot = source_snapshot.get(pi.name) or {}
+    locked_outstanding = flt(locked_snapshot.get("outstanding_amount"), 2)
+
+    if locked_outstanding <= 0.0001:
         frappe.throw(_("发票【{0}】待付款余额为 0，无需重复生成付款单。").format(pi.name))
 
-    snap = get_purchase_invoice_quota_snapshot(pi.name)
-    if snap and snap.get("is_overclaimed"):
-        frappe.throw(_build_quota_conflict_message(snap))
+    if locked_snapshot.get("is_overclaimed"):
+        frappe.throw(_build_quota_conflict_message(locked_snapshot))
 
     # 解析所属公司唯一的银行账单科目
     bank_acc = None
@@ -1635,7 +1644,7 @@ def create_wire_transfer_payment_entry(
         ensure_reimbursement_request_for_purchase_invoices,
     )
 
-    pay_amt = flt(paid_amount) if (paid_amount and flt(paid_amount) > 0) else flt(pi.outstanding_amount)
+    pay_amt = flt(paid_amount) if (paid_amount and flt(paid_amount) > 0) else locked_outstanding
     pe_posting_date = str(posting_date or pi.posting_date or get_effective_work_date())[:10]
 
     rr_name = ensure_reimbursement_request_for_purchase_invoices(
