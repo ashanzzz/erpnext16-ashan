@@ -136,7 +136,15 @@ class TestInvoiceTypePurity(unittest.TestCase):
         self.assertEqual(group("普通发票"), self.service.INVOICE_TYPE_GROUP_WITH_INVOICE)
         self.assertEqual(group("无发票"), self.service.INVOICE_TYPE_GROUP_WITHOUT_INVOICE)
         self.assertEqual(group("无票"), self.service.INVOICE_TYPE_GROUP_WITHOUT_INVOICE)
-        self.assertEqual(group(""), self.service.INVOICE_TYPE_GROUP_WITH_INVOICE)
+        # 空值不得默认成有票（F3）：空/None 判为「无法判定」（调用方会报错拒绝），
+        # 占位票号判为「无票」。
+        self.assertEqual(group(""), "")
+        self.assertEqual(group(None), "")
+        for placeholder in ("--", "未开票", "N/A", "none"):
+            self.assertEqual(
+                group(placeholder), self.service.INVOICE_TYPE_GROUP_WITHOUT_INVOICE, placeholder
+            )
+        self.assertNotEqual(group(""), self.service.INVOICE_TYPE_GROUP_WITH_INVOICE)
 
     def test_mixing_with_and_without_invoice_is_rejected(self):
         with self.assertRaises(FrappeTestError) as ctx:
@@ -213,19 +221,22 @@ class TestSettlementServiceWiring(unittest.TestCase):
         self.assertNotIn('rr.posting_date = get_effective_work_date()', self.body)
 
     def test_sources_are_locked_before_quota_is_computed(self):
-        # 额度并发 TOCTOU：先加行锁，再计算候选额度
-        self.assertIn("lock_purchase_invoices(", self.body)
+        # 额度并发 TOCTOU：必须走唯一门禁（内部按稳定顺序加行锁 + 锁定读），
+        # 且发生在任何额度候选计算之前。行为级验证见
+        # test_settlement_source_integrity.TestQuotaLocking。
+        self.assertIn("prepare_settlement_sources(", self.body)
         self.assertLess(
-            self.body.index("lock_purchase_invoices("),
+            self.body.index("prepare_settlement_sources("),
             self.body.index("get_purchase_invoice_item_candidates("),
         )
 
     def test_invoice_type_and_fund_rail_are_enforced_server_side(self):
-        # 校验必须基于后端权威快照（税局发票 > custom_invoice_type > bill_no）
-        self.assertIn("get_settlement_source_snapshot(", self.body)
-        self.assertIn("assert_settlement_sources_settleable(", self.body)
+        # 权威发票类型与资金轨校验必须由后端门禁完成（税局发票 > custom_invoice_type > bill_no），
+        # 客户端 invoice_type 不得覆盖。行为级验证见
+        # test_settlement_source_integrity.TestAuthoritativeInvoiceType / TestFundRail。
+        self.assertIn("prepare_settlement_sources(", self.body)
         self.assertLess(
-            self.body.index("get_settlement_source_snapshot("),
+            self.body.index("prepare_settlement_sources("),
             self.body.index("get_purchase_invoice_item_candidates("),
         )
 

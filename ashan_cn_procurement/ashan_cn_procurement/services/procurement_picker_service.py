@@ -24,16 +24,15 @@ from frappe.utils import cint, flt, getdate, nowdate
 from ashan_cn_procurement.reimbursement.service import (
     _allocate_invoice_remaining,
     _build_quota_conflict_message,
-    assert_settlement_sources_settleable,
     get_purchase_invoice_item_candidates,
     get_purchase_invoices_quota_map,
     get_rr_expense_mode_profile,
-    get_settlement_source_snapshot,
-    lock_purchase_invoices,
     normalize_names,
     normalize_requested_amounts,
+    prepare_settlement_sources,
     release_reservations_for_purchase_invoices,
     resolve_valid_reimbursement_payee,
+    run_with_deadlock_retry,
 )
 from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
@@ -4672,10 +4671,12 @@ def make_reimbursement_from_invoices(
         else ""
     )
 
-    # 结算来源校验必须在同一个临界区内完成：先对采购发票加行锁，再读取
-    # 已付/已占用状态，避免两个并发请求同时通过额度校验后重复占用（TOCTOU）。
-    lock_purchase_invoices(invoice_names)
-    source_snapshot = get_settlement_source_snapshot(target_company, invoice_names)
+    # 结算来源校验必须在同一个临界区内完成：先按稳定顺序对采购发票加行锁，
+    # 再用锁定读取得最新已提交的额度/占用，最后判定权威发票类型纯度与资金轨。
+    # 任何一步失败都不会写库，客户端也无法用 invoice_type 绕过。
+    source_snapshot = run_with_deadlock_retry(
+        lambda: prepare_settlement_sources(target_company, invoice_names, biz_mode)
+    ) or {}
     invalid_sources = sorted(
         name
         for name, row in source_snapshot.items()
@@ -4687,8 +4688,6 @@ def make_reimbursement_from_invoices(
                 target_company, "、".join(invalid_sources)
             )
         )
-    # 有票/无票混装、已付清、未提交与资金轨冲突一律在落库前拦截。
-    assert_settlement_sources_settleable(source_snapshot, biz_mode)
 
     settlement_posting_date = get_effective_work_date(posting_date)
 
@@ -4697,6 +4696,7 @@ def make_reimbursement_from_invoices(
         purchase_invoice_names=invoice_names,
         purchase_invoice_item_names=item_names or None,
         requested_amounts=normalize_requested_amounts(requested_amounts),
+        locked=True,
     )
     if not candidates:
         frappe.throw(_("所选采购发票没有可用的整算明细行。"))
@@ -5308,10 +5308,14 @@ def make_wire_transfer_payment_from_invoices(
     if len(distinct_suppliers) > 1:
         frappe.throw(_("对公电汇付款单仅支持同一供应商的发票合并结算。所选发票跨越了多个供应商：{0}").format(", ".join(distinct_suppliers)))
 
-    quota_map = get_purchase_invoices_quota_map([inv.name for inv in invoices])
+    # 先加锁并取权威快照，再算任何付款金额：对公电汇同样是整算入口，必须与
+    # 报销/现金走同一套资金轨、权威发票类型与额度判定，且读取必须是最新已提交值。
+    source_snapshot = run_with_deadlock_retry(
+        lambda: prepare_settlement_sources(company, [inv.name for inv in invoices], "电汇申请")
+    ) or {}
     for inv in invoices:
-        snap = quota_map.get(inv.name)
-        if snap and snap.get("is_overclaimed"):
+        snap = source_snapshot.get(inv.name) or {}
+        if snap.get("is_overclaimed"):
             frappe.throw(_build_quota_conflict_message(snap))
 
     target_supplier = distinct_suppliers[0]
@@ -5325,11 +5329,13 @@ def make_wire_transfer_payment_from_invoices(
     if not payable_account:
         frappe.throw(_("无法确定供应商 {0} 在公司 {1} 的应付账款科目。").format(target_supplier, company))
 
-    # Calculate payment allocations
+    # Calculate payment allocations from the locked snapshot (not from the
+    # pre-lock row reads above, which could already be stale).
     total_payment = 0.0
     allocated_refs = []
     for inv in invoices:
-        avail_outstanding = flt(inv.outstanding_amount)
+        snap = source_snapshot.get(inv.name) or {}
+        avail_outstanding = flt(snap.get("outstanding_amount"), 2)
         if avail_outstanding <= 0.0001:
             continue
         req_amt = flt(invoices_payload.get(inv.name)) if inv.name in invoices_payload else avail_outstanding
@@ -5339,7 +5345,7 @@ def make_wire_transfer_payment_from_invoices(
             allocated_refs.append({
                 "reference_doctype": "Purchase Invoice",
                 "reference_name": inv.name,
-                "total_amount": flt(inv.grand_total),
+                "total_amount": flt(snap.get("grand_total") or inv.grand_total),
                 "outstanding_amount": avail_outstanding,
                 "allocated_amount": flt(amt_to_pay, 2),
             })

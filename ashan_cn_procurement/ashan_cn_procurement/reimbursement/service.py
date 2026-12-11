@@ -12,7 +12,22 @@ from frappe.utils import flt
 
 ACTIVE_RESERVATION_STATUSES = ("Draft", "Submitted")
 NON_INVOICE_KEYWORDS = ("无发票", "无票", "暂无", "没有", "未开", "null", "none")
-NON_INVOICE_EXACT = {"", "0", "无", "-", "--"}
+# 精确占位值：这些文字/符号不代表任何真实发票号码，绝不能被当成有票。
+NON_INVOICE_EXACT = {
+    "",
+    "0",
+    "无",
+    "-",
+    "--",
+    "n/a",
+    "n.a.",
+    "na",
+    "nan",
+    "null",
+    "none",
+    "未开票",
+    "暂未收票",
+}
 
 
 def normalize_names(values: str | Iterable[str] | None) -> list[str]:
@@ -129,13 +144,22 @@ def resolve_valid_reimbursement_payee(payee_name: str | None, *, required: bool 
     return clean
 
 
+INVOICE_TYPE_DEDICATED = "专用发票"
+INVOICE_TYPE_GENERAL = "普通发票"
+INVOICE_TYPE_NONE = "无发票"
+VALID_INVOICE_TYPES = (INVOICE_TYPE_DEDICATED, INVOICE_TYPE_GENERAL, INVOICE_TYPE_NONE)
+
 INVOICE_TYPE_GROUP_WITH_INVOICE = "有票"
 INVOICE_TYPE_GROUP_WITHOUT_INVOICE = "无票"
-NO_INVOICE_TYPE_LABELS = ("无发票", "无票", "未开票")
 
-# Purchase Invoice.custom_biz_mode -> fund rail it was recorded on. Values that
-# carry no fund-rail meaning (常规采购/采购申请/月结补录) deliberately stay
-# unconstrained so normal procurement invoices can be settled either way.
+# Display-only hints whose text carries no invoice evidence (占位词，不得当成有票)
+PLACEHOLDER_INVOICE_LABELS = ("无发票", "无票", "未开票", "无需发票", "暂未收票", "暂无", "没有", "无", "-", "--")
+PLACEHOLDER_INVOICE_WORDS = ("null", "none", "n/a", "n.a.", "na", "nan")
+
+# Purchase Invoice.custom_biz_mode -> fund rail it was recorded on.
+# Values that carry no fund-rail meaning (常规采购/采购申请/月结补录/空) stay
+# unconstrained on purpose: the first settlement of such an invoice defines the
+# rail, and every later settlement must stay on that same rail.
 PI_FUND_RAIL_BY_BIZ_MODE: dict[str, str] = {
     "自办电汇": "电汇",
     "电汇申请": "电汇",
@@ -160,32 +184,179 @@ def _doctype_has_field(doctype: str, fieldname: str) -> bool:
         return False
 
 
+def _clean_invoice_text(raw_value) -> str:
+    return " ".join(str(raw_value or "").split()).strip()
+
+
+def normalize_invoice_type_label(raw_type) -> str:
+    """Normalize any ERP / Tax invoice type text to 专用发票 / 普通发票 / 无发票.
+
+    Returns ``""`` for text that cannot be classified, so an unknown label is
+    never silently treated as 有票 by the callers.
+    """
+    text = _clean_invoice_text(raw_type)
+    if not text:
+        return ""
+    if text in PLACEHOLDER_INVOICE_LABELS or text.lower() in PLACEHOLDER_INVOICE_WORDS:
+        return INVOICE_TYPE_NONE
+    if "专" in text:
+        return INVOICE_TYPE_DEDICATED
+    if "普" in text:
+        return INVOICE_TYPE_GENERAL
+    return ""
+
+
+def resolve_authoritative_invoice_type(
+    *,
+    bill_no: str | None = None,
+    custom_invoice_type: str | None = None,
+    tax_invoice_type: str | None = None,
+    tax_invoice_linked: bool = False,
+) -> dict:
+    """Return the authoritative 有票 / 无票 classification of one Purchase Invoice.
+
+    Authority order: 税局发票类型 > Purchase Invoice.custom_invoice_type > 发票号码.
+    Fail-closed: an empty / placeholder 发票号码 can never produce 有票 on its own,
+    so neither a stale custom field nor a client-declared type can upgrade a 无票
+    invoice into 有票.
+
+    Returns ``{"label", "group", "reason", "declared_conflict"}`` where
+    ``declared_conflict`` is True when an explicit 专票/普票 declaration exists but
+    the invoice number is a placeholder (the declaration cannot be verified).
+    """
+    declared = normalize_invoice_type_label(custom_invoice_type)
+    tax_type = normalize_invoice_type_label(tax_invoice_type)
+    real_no = is_real_invoice_no(bill_no)
+
+    if tax_invoice_linked and tax_type:
+        if tax_type == INVOICE_TYPE_NONE:
+            return {
+                "label": INVOICE_TYPE_NONE,
+                "group": INVOICE_TYPE_GROUP_WITHOUT_INVOICE,
+                "reason": "税局发票标记为无发票",
+                "declared_conflict": False,
+            }
+        return {
+            "label": tax_type,
+            "group": INVOICE_TYPE_GROUP_WITH_INVOICE,
+            "reason": "税局发票类型",
+            "declared_conflict": False,
+        }
+
+    if declared == INVOICE_TYPE_NONE:
+        return {
+            "label": INVOICE_TYPE_NONE,
+            "group": INVOICE_TYPE_GROUP_WITHOUT_INVOICE,
+            "reason": "采购发票标记为无发票",
+            "declared_conflict": False,
+        }
+
+    if not real_no:
+        return {
+            "label": INVOICE_TYPE_NONE,
+            "group": INVOICE_TYPE_GROUP_WITHOUT_INVOICE,
+            "reason": "发票号码为空或占位值",
+            "declared_conflict": bool(declared),
+        }
+
+    return {
+        "label": declared or "",
+        "group": INVOICE_TYPE_GROUP_WITH_INVOICE,
+        "reason": f"有效发票号码 {(_clean_invoice_text(bill_no))}",
+        "declared_conflict": False,
+    }
+
+
 def group_purchase_invoice_type(raw_type: str | None) -> str:
-    """Bucket an authoritative invoice type into 有票 / 无票."""
-    if (raw_type or "").strip() in NO_INVOICE_TYPE_LABELS:
+    """Bucket a stored invoice type label into 有票 / 无票, or ``""`` when unknown.
+
+    Fail-closed: an empty / placeholder label is 无票, never 有票.
+    """
+    label = normalize_invoice_type_label(raw_type)
+    if label == INVOICE_TYPE_NONE:
         return INVOICE_TYPE_GROUP_WITHOUT_INVOICE
-    return INVOICE_TYPE_GROUP_WITH_INVOICE
+    if label in (INVOICE_TYPE_DEDICATED, INVOICE_TYPE_GENERAL):
+        return INVOICE_TYPE_GROUP_WITH_INVOICE
+    return ""
 
 
-def assert_single_invoice_type_group(invoice_types: dict[str, str]) -> None:
-    """Reject one settlement request that mixes 有票 with 无票 sources."""
-    with_invoice = sorted(
-        name
-        for name, raw_type in (invoice_types or {}).items()
-        if group_purchase_invoice_type(raw_type) == INVOICE_TYPE_GROUP_WITH_INVOICE
+def _resolve_invoice_group(name: str, row: dict) -> str:
+    """Return the authoritative purity group of a settlement source row."""
+    group = (row.get("invoice_group") or "").strip()
+    if group in (INVOICE_TYPE_GROUP_WITH_INVOICE, INVOICE_TYPE_GROUP_WITHOUT_INVOICE):
+        return group
+    derived = group_purchase_invoice_type(row.get("invoice_type"))
+    if derived:
+        return derived
+    frappe.throw(
+        _(
+            "采购发票【{0}】的发票类型无法判定（类型标记【{1}】，发票号码【{2}】），"
+            "无法证明有票/无票纯度。请先补全发票类型或发票号码后再整算。"
+        ).format(name, _clean_invoice_text(row.get("invoice_type")), _clean_invoice_text(row.get("bill_no")))
     )
-    without_invoice = sorted(
-        name
-        for name, raw_type in (invoice_types or {}).items()
-        if group_purchase_invoice_type(raw_type) == INVOICE_TYPE_GROUP_WITHOUT_INVOICE
-    )
+    return ""
+
+
+def assert_single_invoice_type_group(invoice_groups: dict[str, str]) -> None:
+    """Reject one settlement request that mixes 有票 with 无票 sources.
+
+    ``invoice_groups`` maps source name -> authoritative 有票 / 无票 group.
+    """
+    with_invoice: list[str] = []
+    without_invoice: list[str] = []
+    for name, group in (invoice_groups or {}).items():
+        resolved = group if group in (
+            INVOICE_TYPE_GROUP_WITH_INVOICE,
+            INVOICE_TYPE_GROUP_WITHOUT_INVOICE,
+        ) else group_purchase_invoice_type(group)
+        if resolved == INVOICE_TYPE_GROUP_WITH_INVOICE:
+            with_invoice.append(name)
+        elif resolved == INVOICE_TYPE_GROUP_WITHOUT_INVOICE:
+            without_invoice.append(name)
+        else:
+            frappe.throw(
+                _("发票【{0}】的有票/无票归属无法判定，禁止参与整算。").format(name),
+                title=_("发票类型无法判定"),
+            )
     if with_invoice and without_invoice:
         frappe.throw(
             _(
                 "整算单据违规：同一张整算申请单内严禁同时混入【有发票】与【无发票】明细！"
                 "有发票：{0}；无发票：{1}。请拆分为两张独立单据分别提交。"
-            ).format("、".join(with_invoice), "、".join(without_invoice))
+            ).format("、".join(sorted(with_invoice)), "、".join(sorted(without_invoice)))
         )
+
+
+def assert_declared_invoice_type_matches_authoritative(
+    source_name: str,
+    declared_type: str | None,
+    authoritative: dict,
+) -> None:
+    """Block a client-declared 有票/无票 claim that contradicts the authoritative source.
+
+    专票 vs 普票 differences are cosmetic and simply defer to the authoritative
+    label; only a purity-group contradiction is fatal.
+    """
+    declared_group = group_purchase_invoice_type(declared_type)
+    authoritative_group = (
+        (authoritative or {}).get("invoice_group") or (authoritative or {}).get("group") or ""
+    )
+    if not declared_group or not authoritative_group:
+        return
+    if declared_group == authoritative_group:
+        return
+    frappe.throw(
+        _(
+            "发票来源【{0}】类型冲突：本次声明为【{1}】，但系统权威判定为【{2}（{3}）】。"
+            "客户端选择的发票类型不能覆盖采购发票/税局发票的权威来源，请勿伪造有票或无票。"
+        ).format(
+            source_name,
+            _clean_invoice_text(declared_type),
+            authoritative.get("label") or "-",
+            authoritative.get("reason") or "-",
+        ),
+        title=_("发票类型冲突"),
+    )
 
 
 def resolve_purchase_invoice_fund_rail(raw_biz_mode: str | None) -> str:
@@ -198,23 +369,93 @@ def resolve_settlement_fund_rail(settlement_biz_mode: str | None) -> str:
     return FUND_RAIL_FAMILY.get(resolve_rr_expense_mode(settlement_biz_mode), "")
 
 
+def fund_rail_family(rail: str | None) -> str:
+    """Collapse 报销/现金 to the shared 现金 family; keep 电汇 separate."""
+    return FUND_RAIL_FAMILY.get((rail or "").strip(), "")
+
+
+def compute_effective_fund_rail(
+    own_rail: str | None,
+    claimed_rails: Iterable[str] | None,
+) -> dict:
+    """Return ``{"rail", "conflict", "claimed_families"}`` for one Purchase Invoice.
+
+    Pure: reports the conflict instead of raising, so read-only callers (quota
+    display) never blow up on inconsistent history; the settlement policy raises
+    through :func:`resolve_effective_invoice_fund_rail`.
+    """
+    own_family = fund_rail_family(own_rail)
+    claimed_families = sorted(
+        {fund_rail_family(rail) for rail in (claimed_rails or []) if fund_rail_family(rail)}
+    )
+    conflict = ""
+    if len(claimed_families) > 1:
+        conflict = "already_multi_rail"
+    elif own_family and claimed_families and own_family != claimed_families[0]:
+        conflict = "own_vs_claimed"
+    return {
+        "rail": own_family or (claimed_families[0] if claimed_families else ""),
+        "conflict": conflict,
+        "claimed_families": claimed_families,
+    }
+
+
+def resolve_effective_invoice_fund_rail(
+    pi_name: str,
+    own_rail: str | None,
+    claimed_rails: Iterable[str] | None,
+) -> str:
+    """Return the single fund rail a Purchase Invoice is already bound to (or '').
+
+    A Purchase Invoice is bound by its own ``custom_biz_mode`` and by every
+    already-submitted settlement that claims it. Both must agree; any
+    disagreement is a data-integrity error reported loudly instead of silently
+    picking one side. Invoices with no rail evidence (普通采购 / 月结补录 / 空)
+    stay unconstrained so the first settlement defines the rail and every later
+    settlement must stay on it.
+    """
+    computed = compute_effective_fund_rail(own_rail, claimed_rails)
+    if computed["conflict"] == "already_multi_rail":
+        frappe.throw(
+            _(
+                "采购发票【{0}】已被不同资金轨重复整算（{1}），数据已不一致。"
+                "请先核对并作废其中一条整算单后再继续。"
+            ).format(pi_name, "、".join(computed["claimed_families"])),
+            title=_("资金轨冲突"),
+        )
+    if computed["conflict"] == "own_vs_claimed":
+        frappe.throw(
+            _(
+                "采购发票【{0}】业务登记的资金轨为【{1}】，但已有整算单按【{2}】轨结算过。"
+                "同一张发票的资金轨必须严格一致，请先修正发票业务模式或作废冲突单据。"
+            ).format(
+                pi_name,
+                fund_rail_family(own_rail),
+                "、".join(computed["claimed_families"]),
+            ),
+            title=_("资金轨冲突"),
+        )
+    return computed["rail"]
+
+
 def assert_settlement_fund_rail_consistency(
     invoice_rails: dict[str, str],
     settlement_rail: str,
 ) -> None:
     """Block settling invoices on a different fund rail than the one they carry."""
-    target_family = FUND_RAIL_FAMILY.get(settlement_rail, "")
+    target_family = fund_rail_family(settlement_rail)
     if not target_family:
         return
     conflicts = sorted(
         f"{name}（{rail}）"
         for name, rail in (invoice_rails or {}).items()
-        if rail and FUND_RAIL_FAMILY.get(rail, "") != target_family
+        if fund_rail_family(rail) and fund_rail_family(rail) != target_family
     )
     if conflicts:
         frappe.throw(
             _(
                 "资金轨冲突：采购发票【{0}】已按原申请方式登记，与本次支出方式【{1}】不一致。"
+                "同一张发票的资金轨一旦确定必须严格一致，禁止改用另一种方式分段结算。"
                 "请改用与发票一致的方式，或先在采购发票上修正业务模式后再整算。"
             ).format("、".join(conflicts), settlement_rail)
         )
@@ -223,11 +464,15 @@ def assert_settlement_fund_rail_consistency(
 def assert_settlement_sources_settleable(
     snapshot: dict[str, dict],
     settlement_biz_mode: str | None,
+    *,
+    allow_paid_sources: bool = False,
 ) -> None:
     """Reject unsettled, paid, mixed-type or fund-rail-conflicting settlement sources.
 
     Pure policy over an already-locked snapshot, so callers can run it inside a
     row-lock critical section without another database round trip.
+    ``allow_paid_sources`` is only for the historical 已付款补录 path, which
+    deliberately records invoices that were already paid outside ERPNext.
     """
     if not snapshot:
         return
@@ -241,21 +486,37 @@ def assert_settlement_sources_settleable(
         )
 
     paid = sorted(
-        name for name, row in snapshot.items() if flt(row.get("outstanding_amount"), 2) <= 0.0001
+        name
+        for name, row in snapshot.items()
+        if not allow_paid_sources and flt(row.get("outstanding_amount"), 2) <= 0.0001
     )
     if paid:
         frappe.throw(
             _(
                 "采购发票【{0}】已付清（未付余额 ¥0.00），不能再生成整算单。"
+                "部分付款的发票可以继续结算剩余金额，已全额付清或草稿付款的发票不允许占用额度；"
                 "请核对该发票的付款记录，或先作废相关付款单。"
             ).format("、".join(paid))
         )
 
     assert_single_invoice_type_group(
-        {name: row.get("invoice_type") or "" for name, row in snapshot.items()}
+        {
+            name: _resolve_invoice_group(name, row) if not row.get("invoice_group") else row["invoice_group"]
+            for name, row in snapshot.items()
+        }
     )
+    # 历史数据里已经出现「同一张发票被不同资金轨结算」时，必须大声报错，
+    # 不能靠 effective rail 挑一边然后继续叠加第三条结算。
+    for name, row in snapshot.items():
+        if row.get("fund_rail_conflict"):
+            resolve_effective_invoice_fund_rail(
+                name, row.get("fund_rail") or "", row.get("claimed_fund_rails") or []
+            )
     assert_settlement_fund_rail_consistency(
-        {name: row.get("fund_rail") or "" for name, row in snapshot.items()},
+        {
+            name: (row.get("effective_fund_rail") or row.get("fund_rail") or "")
+            for name, row in snapshot.items()
+        },
         resolve_settlement_fund_rail(settlement_biz_mode),
     )
 
@@ -288,21 +549,108 @@ def format_occupancy_summary_lines(occupancies: list[dict]) -> str:
     return "；".join(parts)
 
 
+def lock_purchase_invoice_claim_rows(pi_names: Iterable[str] | str | None) -> list[str]:
+    """Row-lock the claim rows that reference these Purchase Invoices.
+
+    Needed in addition to :func:`lock_purchase_invoices`: a plain ``SELECT``
+    after a ``FOR UPDATE`` still reads the transaction's REPEATABLE READ
+    snapshot, so the occupancy aggregate could miss a claim committed by the
+    transaction that released the invoice lock. A locking read always returns the
+    latest committed rows, and the access path stays on the indexed
+    ``source_pi`` column so only the matching rows are locked.
+    """
+    names = sorted(normalize_names(pi_names))
+    if not names:
+        return []
+    frappe.db.sql(
+        """
+        SELECT name
+        FROM `tabReimbursement Invoice Item`
+        WHERE source_pi IN %s
+        ORDER BY source_pi, name
+        FOR UPDATE
+        """,
+        (names,),
+    )
+    return names
+
+
+def _load_linked_tax_invoices(pi_rows: Iterable) -> dict[str, dict]:
+    """Bulk-load the linked Tax Invoice of each Purchase Invoice row (2 queries, no N+1).
+
+    Returns ``{pi_name: {"name", "invoice_no", "invoice_type", ...}}`` for every
+    Purchase Invoice that has a tax-bureau invoice attached, either through
+    ``matched_purchase_invoice`` or through an identical real invoice number.
+    """
+    rows = [row for row in (pi_rows or []) if row]
+    if not rows or not frappe.db.table_exists("Tax Invoice"):
+        return {}
+
+    by_name = {row.get("name"): row for row in rows if row.get("name")}
+    fields = ["name", "invoice_no", "invoice_type", "matched_purchase_invoice", "company"]
+    linked: dict[str, dict] = {}
+
+    if by_name:
+        for ti in frappe.get_all(
+            "Tax Invoice",
+            filters={"matched_purchase_invoice": ["in", list(by_name)]},
+            fields=fields,
+            order_by="name ASC",
+        ) or []:
+            pi_name = ti.get("matched_purchase_invoice")
+            if pi_name and pi_name not in linked:
+                linked[pi_name] = dict(ti)
+
+    pending_keys: dict[tuple[str, str], str] = {}
+    for pi_name, row in by_name.items():
+        if pi_name in linked:
+            continue
+        bill_no = (row.get("bill_no") or "").strip()
+        if is_real_invoice_no(bill_no):
+            pending_keys[(bill_no, row.get("company") or "")] = pi_name
+    if pending_keys:
+        for ti in frappe.get_all(
+            "Tax Invoice",
+            filters={"invoice_no": ["in", sorted({key[0] for key in pending_keys})]},
+            fields=fields,
+            order_by="name ASC",
+        ) or []:
+            key = ((ti.get("invoice_no") or "").strip(), ti.get("company") or "")
+            pi_name = pending_keys.get(key)
+            if pi_name and pi_name not in linked:
+                linked[pi_name] = dict(ti)
+    return linked
+
+
 def get_purchase_invoices_quota_map(
     pi_names: Iterable[str],
     exclude_rr_name: str | None = None,
+    *,
+    locked: bool = False,
 ) -> dict[str, dict]:
-    """Compute authoritative invoice quota, occupancy breakdown, and remaining amount per Purchase Invoice."""
+    """Compute authoritative invoice quota, occupancy breakdown, and remaining amount per Purchase Invoice.
+
+    ``locked=True`` is the only correct mode inside a settlement write path: the
+    Purchase Invoice rows and their claim rows are read with locking reads, so
+    the numbers are the latest committed ones instead of the transaction's
+    REPEATABLE READ snapshot taken before the caller acquired the row locks.
+    """
     names = normalize_names(pi_names)
     if not names:
         return {}
 
+    has_biz_mode = _doctype_has_field("Purchase Invoice", "custom_biz_mode")
+    biz_mode_col = "custom_biz_mode" if has_biz_mode else "'' AS custom_biz_mode"
+    lock_clause = "FOR UPDATE" if locked else ""
     pi_rows = frappe.db.sql(
-        """
+        f"""
         SELECT name, company, supplier, bill_no, bill_date, posting_date,
-               grand_total, outstanding_amount, docstatus, custom_invoice_type
+               grand_total, outstanding_amount, docstatus, custom_invoice_type,
+               {biz_mode_col}
         FROM `tabPurchase Invoice`
         WHERE name IN %(names)s
+        ORDER BY name
+        {lock_clause}
         """,
         {"names": names},
         as_dict=True,
@@ -311,6 +659,12 @@ def get_purchase_invoices_quota_map(
         return {}
 
     pi_by_name = {row.name: row for row in pi_rows}
+    if locked:
+        # 锁定这些发票的占用明细行。锁定读永远返回最新已提交版本，因此绕开了
+        # 事务早先建立的 REPEATABLE READ 一致性快照——这正是「先 FOR UPDATE
+        # 再普通 SELECT」仍然读到旧额度的根因。
+        lock_purchase_invoice_claim_rows(list(pi_by_name.keys()))
+    linked_tax_invoices = _load_linked_tax_invoices(pi_rows)
     bill_no_to_pi: dict[str, str] = {}
     real_bill_nos: list[str] = []
     for row in pi_rows:
@@ -333,6 +687,12 @@ def get_purchase_invoices_quota_map(
         exclude_clause = "AND rr.name != %(exclude_rr)s"
         params["exclude_rr"] = exclude_rr_name
 
+    # The occupancy aggregate itself must be a locking read. A plain SELECT here
+    # would be served from the transaction's REPEATABLE READ read view, i.e. from
+    # the snapshot taken before the caller acquired the invoice locks, so a claim
+    # committed by the transaction that just released the lock would be invisible
+    # and the same quota could be claimed twice.
+    claim_lock_clause = "FOR UPDATE" if locked else ""
     claim_rows = frappe.db.sql(
         f"""
         SELECT
@@ -357,6 +717,7 @@ def get_purchase_invoices_quota_map(
           {exclude_clause}
           AND ({" OR ".join(where_match)})
         ORDER BY rr.docstatus ASC, rr.posting_date DESC, rr.name DESC, rii.idx ASC
+        {claim_lock_clause}
         """,
         params,
         as_dict=True,
@@ -438,6 +799,24 @@ def get_purchase_invoices_quota_map(
         is_overclaimed = occupied_amount > grand_total + 0.01
         overclaimed_amount = max(0.0, flt(occupied_amount - grand_total, 2))
 
+        tax_invoice = linked_tax_invoices.get(pi_name) or {}
+        resolved_type = resolve_authoritative_invoice_type(
+            bill_no=pi.bill_no,
+            custom_invoice_type=getattr(pi, "custom_invoice_type", None),
+            tax_invoice_type=tax_invoice.get("invoice_type"),
+            tax_invoice_linked=bool(tax_invoice),
+        )
+        # 只有已提交的整算单才真正绑定资金轨；草稿可以反悔，提交时会被再次校验。
+        claimed_rails = [
+            occ["biz_mode_label"]
+            for occ in occupancies
+            if occ["docstatus"] == 1 and occ.get("biz_mode_label")
+        ]
+        rail_state = compute_effective_fund_rail(
+            resolve_purchase_invoice_fund_rail(getattr(pi, "custom_biz_mode", None)),
+            claimed_rails,
+        )
+
         snapshots[pi_name] = {
             "pi_name": pi_name,
             "bill_no": (pi.bill_no or "").strip(),
@@ -446,10 +825,17 @@ def get_purchase_invoices_quota_map(
             "company": pi.company,
             "supplier": pi.supplier,
             "docstatus": int(pi.docstatus or 0),
-            "custom_invoice_type": (
-                getattr(pi, "custom_invoice_type", None)
-                or ("无发票" if not (pi.bill_no or "").strip() else "普通发票")
-            ),
+            # 展示用发票类型：一律来自权威解析（税局发票 > 采购发票类型 > 发票号码）
+            "custom_invoice_type": resolved_type["label"],
+            "invoice_type": resolved_type["label"],
+            "invoice_group": resolved_type["group"],
+            "invoice_type_reason": resolved_type["reason"],
+            "invoice_type_declared_conflict": resolved_type["declared_conflict"],
+            "tax_invoice": tax_invoice.get("name") or "",
+            "fund_rail": resolve_purchase_invoice_fund_rail(getattr(pi, "custom_biz_mode", None)),
+            "claimed_fund_rails": sorted(set(claimed_rails)),
+            "effective_fund_rail": rail_state["rail"],
+            "fund_rail_conflict": rail_state["conflict"],
             "grand_total": grand_total,
             "outstanding_amount": outstanding_amount,
             "occupied_amount": occupied_amount,
@@ -462,7 +848,6 @@ def get_purchase_invoices_quota_map(
             "unitemized_occupied": flt(unitemized_occupied.get(pi_name, 0.0), 2),
         }
     return snapshots
-
 
 def get_purchase_invoice_quota_snapshot(
     pi_name: str,
@@ -514,70 +899,280 @@ def lock_purchase_invoices(pi_names: Iterable[str] | str | None) -> list[str]:
 def get_settlement_source_snapshot(
     company: str,
     pi_names: Iterable[str] | str | None,
+    *,
+    exclude_rr_name: str | None = None,
+    locked: bool = True,
 ) -> dict[str, dict]:
     """Return the authoritative settlement snapshot of the selected Purchase Invoices.
 
-    Holds the data the settlement policy needs: docstatus, outstanding amount,
-    authoritative invoice type (Tax Invoice > custom field > bill_no) and the
-    fund rail recorded on the invoice. Call it inside :func:`lock_purchase_invoices`.
+    Holds everything the settlement policy needs: docstatus, outstanding amount,
+    authoritative 有票/无票 group (税局发票 > custom_invoice_type > 发票号码) and
+    the fund rail the invoice is already bound to (its own business mode plus
+    every submitted settlement that claims it).
+
+    ``locked=True`` (the default) is required for write paths: it takes the
+    Purchase Invoice row locks and reads occupancy with locking reads, in one
+    deterministic order, before any policy decision.
     """
     names = normalize_names(pi_names)
     if not names:
         return {}
 
-    fields = ["name", "company", "docstatus", "outstanding_amount", "bill_no", "supplier"]
-    if _doctype_has_field("Purchase Invoice", "custom_invoice_type"):
-        fields.append("custom_invoice_type")
-    if _doctype_has_field("Purchase Invoice", "custom_biz_mode"):
-        fields.append("custom_biz_mode")
-
-    rows = {
-        row.name: row
-        for row in frappe.get_all(
-            "Purchase Invoice",
-            filters={"name": ["in", names]},
-            fields=fields,
-            order_by="name ASC",
-        )
-    }
+    quota_map = get_purchase_invoices_quota_map(
+        names, exclude_rr_name=exclude_rr_name, locked=locked
+    )
 
     snapshot: dict[str, dict] = {}
     for name in names:
-        row = rows.get(name)
-        if row is None:
+        row = quota_map.get(name)
+        if not row:
             snapshot[name] = {
                 "name": name,
+                "pi_name": name,
                 "company": "",
                 "docstatus": 0,
                 "outstanding_amount": 0.0,
                 "invoice_type": "",
+                "invoice_group": "",
                 "fund_rail": "",
+                "effective_fund_rail": "",
                 "missing": True,
             }
             continue
-        # 只把解析发票类型所需的 4 个字段交给解析器，避免为每张发票加载完整单据
-        # （每张 PI 的 get_doc 会连带加载明细与税费行，批量整算时是明显的 N+1）。
-        pi_view = frappe._dict(
-            name=name,
-            bill_no=row.bill_no,
-            supplier=row.supplier,
-            custom_invoice_type=getattr(row, "custom_invoice_type", None) or "",
-        )
-        _tax_invoice_name, invoice_type = _resolve_linked_tax_invoice_and_type(
-            pi_view, company or row.company
-        )
         snapshot[name] = {
             "name": name,
-            "company": row.company,
-            "docstatus": int(row.docstatus or 0),
-            "outstanding_amount": flt(row.outstanding_amount, 2),
-            "invoice_type": invoice_type,
-            "fund_rail": resolve_purchase_invoice_fund_rail(
-                getattr(row, "custom_biz_mode", None)
-            ),
+            "pi_name": name,
+            "bill_no": row.get("bill_no") or "",
+            "company": row.get("company") or "",
+            "docstatus": int(row.get("docstatus") or 0),
+            "outstanding_amount": flt(row.get("outstanding_amount"), 2),
+            "grand_total": flt(row.get("grand_total"), 2),
+            "occupied_amount": flt(row.get("occupied_amount"), 2),
+            "available_amount": flt(row.get("available_amount"), 2),
+            "is_overclaimed": bool(row.get("is_overclaimed")),
+            "overclaimed_amount": flt(row.get("overclaimed_amount"), 2),
+            "occupancies": list(row.get("occupancies") or []),
+            "invoice_type": row.get("invoice_type") or "",
+            "invoice_group": row.get("invoice_group") or "",
+            "invoice_type_reason": row.get("invoice_type_reason") or "",
+            "invoice_type_declared_conflict": bool(row.get("invoice_type_declared_conflict")),
+            "tax_invoice": row.get("tax_invoice") or "",
+            "fund_rail": row.get("fund_rail") or "",
+            "claimed_fund_rails": list(row.get("claimed_fund_rails") or []),
+            "effective_fund_rail": row.get("effective_fund_rail") or "",
+            "fund_rail_conflict": row.get("fund_rail_conflict") or "",
             "missing": False,
         }
     return snapshot
+
+
+def assert_single_company_sources(company: str, snapshot: dict[str, dict]) -> None:
+    """Reject sources that do not exist / belong to another company than the settlement."""
+    invalid = sorted(
+        name
+        for name, row in (snapshot or {}).items()
+        if row.get("missing") or (company and row.get("company") != company)
+    )
+    if invalid:
+        frappe.throw(
+            _("所选采购发票不存在或不属于当前公司【{0}】：{1}").format(
+                company, "、".join(invalid)
+            )
+        )
+
+
+def prepare_settlement_sources(
+    company: str,
+    pi_names: Iterable[str] | str | None,
+    settlement_biz_mode: str | None,
+    *,
+    exclude_rr_name: str | None = None,
+    declared_types: dict[str, str] | None = None,
+    allow_paid_sources: bool = False,
+) -> dict[str, dict]:
+    """The single backend gate every settlement entry point must pass.
+
+    Ordering is deliberate and is the whole point of this function:
+
+    1. take the Purchase Invoice row locks in a stable (sorted) order,
+    2. read quota / occupancy with locking reads so the numbers are the latest
+       committed ones rather than the transaction's REPEATABLE READ snapshot,
+    3. resolve authoritative invoice type + fund rail per invoice,
+    4. apply the settlement policy (纯度 / 资金轨 / 未提交 / 已付清).
+
+    ``declared_types`` carries what the client claimed per source; a claim that
+    contradicts the authoritative 有票/无票 group is rejected instead of being
+    silently trusted.
+    """
+    snapshot = get_settlement_source_snapshot(
+        company, pi_names, exclude_rr_name=exclude_rr_name, locked=True
+    )
+    assert_single_company_sources(company, snapshot)
+
+    for name, declared in (declared_types or {}).items():
+        row = snapshot.get(name)
+        if row and declared:
+            assert_declared_invoice_type_matches_authoritative(name, declared, row)
+
+    # 声明了有票类型但发票号码仍是占位值时，证据不足，必须让用户先补全，不能默默当有票。
+    unverifiable = sorted(
+        name
+        for name, row in snapshot.items()
+        if row.get("invoice_type_declared_conflict")
+    )
+    if unverifiable:
+        frappe.throw(
+            _(
+                "采购发票【{0}】标记为有票类型，但发票号码为空或占位值（{1}），无法证明已取得发票。"
+                "请先补录真实发票号码，或在采购发票上改为无发票后再整算。"
+            ).format(
+                "、".join(unverifiable),
+                "、".join(
+                    sorted(
+                        set(
+                            (snapshot[name].get("bill_no") or "空").strip() or "空"
+                            for name in unverifiable
+                        )
+                    )
+                ),
+            ),
+            title=_("发票证据不足"),
+        )
+
+    assert_settlement_sources_settleable(
+        snapshot, settlement_biz_mode, allow_paid_sources=allow_paid_sources
+    )
+    return snapshot
+
+
+def get_purchase_invoice_submitted_payments(
+    pi_names: Iterable[str] | str | None,
+) -> dict[str, dict[str, list[dict]]]:
+    """Return effective / draft payments of these Purchase Invoices, grouped by invoice.
+
+    ``Payment Entry Reference`` is a child table and its own ``docstatus`` is
+    always 0, so the parent ``Payment Entry.docstatus`` is the only source of
+    truth for "this invoice has really been paid". Draft payments are returned
+    separately because they are not effective yet and must not block settlement
+    or deletion.
+    """
+    names = normalize_names(pi_names)
+    if not names:
+        return {"submitted": {}, "draft": {}}
+
+    rows = frappe.db.sql(
+        """
+        SELECT per.reference_name AS purchase_invoice,
+               pe.name AS payment_entry,
+               pe.docstatus AS payment_docstatus,
+               pe.posting_date AS posting_date,
+               per.allocated_amount AS allocated_amount,
+               pe.paid_amount AS paid_amount
+        FROM `tabPayment Entry Reference` per
+        INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
+        WHERE per.reference_doctype = 'Purchase Invoice'
+          AND per.reference_name IN %(pis)s
+          AND pe.docstatus < 2
+        ORDER BY per.reference_name, pe.name
+        """,
+        {"pis": names},
+        as_dict=True,
+    ) or []
+
+    submitted: dict[str, list[dict]] = defaultdict(list)
+    draft: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        target = submitted if int(row.get("payment_docstatus") or 0) == 1 else draft
+        target[row.get("purchase_invoice")].append(dict(row))
+    return {"submitted": dict(submitted), "draft": dict(draft)}
+
+
+def assert_reimbursement_request_settlement_sources(request) -> None:
+    """Last-line defense for every Reimbursement Request write.
+
+    Runs on save/submit through the doctype controller, so it also covers the
+    entries that never call :func:`prepare_settlement_sources` (手工录入、明细导入、
+    Desk 直接建单、修订/替换). It re-derives the authoritative 有票/无票 group and
+    fund rail from the linked Purchase Invoices instead of trusting any value
+    carried on the request rows, and it takes the invoice row locks so the check
+    cannot be raced by a concurrent settlement.
+    """
+    items = request.get("invoice_items") or []
+    if not items:
+        return
+
+    source_pis = sorted(
+        {
+            (row.get("source_pi") or "").strip()
+            for row in items
+            if (row.get("source_pi") or "").strip()
+        }
+    )
+    snapshot: dict[str, dict] = {}
+    if source_pis:
+        snapshot = get_settlement_source_snapshot(
+            request.company,
+            source_pis,
+            exclude_rr_name=None if request.is_new() else request.name,
+            locked=True,
+        )
+        assert_single_company_sources(request.company, snapshot)
+        for name, row in snapshot.items():
+            docstatus = int(row.get("docstatus") or 0)
+            if docstatus == 2:
+                frappe.throw(
+                    _("来源采购发票【{0}】已作废，无法继续整算或提交。").format(name)
+                )
+            if docstatus == 0 and int(request.docstatus or 0) == 1:
+                frappe.throw(
+                    _("来源采购发票【{0}】尚未提交生效，不能提交整算单。").format(name)
+                )
+            if row.get("fund_rail_conflict"):
+                # 数据已不一致（发票业务模式与既有整算单资金轨冲突），直接阻断并给出原因
+                resolve_effective_invoice_fund_rail(
+                    name, row.get("fund_rail"), row.get("claimed_fund_rails")
+                )
+
+    groups: dict[str, str] = {}
+    for row in items:
+        source_pi = (row.get("source_pi") or "").strip()
+        if source_pi:
+            group = (snapshot.get(source_pi) or {}).get("invoice_group") or ""
+            if group:
+                groups[source_pi] = group
+            continue
+        # 尚未挂采购发票的行：真实发票号视为有票，占位号视为无票（fail-closed）
+        label = "有票" if is_real_invoice_no(row.get("invoice_no")) else "无票"
+        groups[f"第{row.get('idx') or '?'}行"] = label
+
+    assert_single_invoice_type_group(groups)
+    assert_settlement_fund_rail_consistency(
+        {
+            name: row.get("effective_fund_rail") or row.get("fund_rail") or ""
+            for name, row in snapshot.items()
+        },
+        resolve_settlement_fund_rail(getattr(request, "custom_biz_mode", None)),
+    )
+
+
+def run_with_deadlock_retry(callback, *, attempts: int = 3, delay: float = 0.2):
+    """Run a settlement lock acquisition, retrying InnoDB deadlocks cleanly.
+
+    A deadlock aborts the whole transaction, so the retry first rolls it back to
+    restore a usable connection. Only wrap work that performs no writes of its
+    own (lock + authoritative read), otherwise the rollback would discard them.
+    """
+    import time
+
+    for attempt in range(attempts):
+        try:
+            return callback()
+        except frappe.QueryDeadlockError:
+            frappe.db.rollback()
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(delay * (attempt + 1))
+    return None
 
 
 def _build_quota_conflict_message(snapshot: dict, requested_amount: float | None = None) -> str:
@@ -641,6 +1236,10 @@ def validate_reimbursement_request_quotas(request) -> None:
                     )
                 row.source_pi = existing_pi.name
 
+    # 1.5 来源纯度 / 权威发票类型 / 资金轨（提交与保存的最后防线）。
+    # 放在自动关联之后，这样真实发票号已经挂到采购发票上，判定才有权威来源。
+    assert_reimbursement_request_settlement_sources(request)
+
     # 2. Aggregate amounts per source_pi and per source_pi_item in this request
     pi_requested: dict[str, float] = defaultdict(float)
     item_requested: dict[str, float] = defaultdict(float)
@@ -659,7 +1258,10 @@ def validate_reimbursement_request_quotas(request) -> None:
 
     # 3. Validate each referenced Purchase Invoice against cumulative quota
     exclude_name = None if request.is_new() else request.name
-    quota_map = get_purchase_invoices_quota_map(list(pi_requested.keys()), exclude_rr_name=exclude_name)
+    # 锁定读：占用额度必须在同一事务的锁定读下取得，否则会读到 REPEATABLE READ 旧快照。
+    quota_map = get_purchase_invoices_quota_map(
+        list(pi_requested.keys()), exclude_rr_name=exclude_name, locked=True
+    )
 
     for pi_name, req_amt in pi_requested.items():
         snapshot = quota_map.get(pi_name)
@@ -755,6 +1357,7 @@ def import_purchase_invoice_items(
         {row.source_pi_item for row in request.get("invoice_items") if row.source_pi_item},
         requested_amounts=requested_amounts,
         exclude_rr_name=request.name,
+        locked=True,
     )
     for candidate in candidates:
         request.append("invoice_items", candidate["row"])
@@ -774,8 +1377,14 @@ def get_purchase_invoice_item_candidates(
     existing_sources: set[str] | None = None,
     requested_amounts: str | dict | None = None,
     exclude_rr_name: str | None = None,
+    *,
+    locked: bool = False,
 ) -> list[dict]:
-    """Return server-verified source snapshots without writing a reimbursement draft."""
+    """Return server-verified source snapshots without writing a reimbursement draft.
+
+    ``locked=True`` must be used inside a settlement write path: the invoice row
+    locks are taken first and the remaining quota is read with locking reads.
+    """
     if not company:
         frappe.throw(_("请先填写公司。"))
 
@@ -809,7 +1418,9 @@ def get_purchase_invoice_item_candidates(
     if unavailable:
         frappe.throw(_("所选采购发票不可导入、已付清、公司不一致或没有读取权限：{0}").format(", ".join(unavailable)))
 
-    quota_map = get_purchase_invoices_quota_map(invoice_names, exclude_rr_name=exclude_rr_name)
+    quota_map = get_purchase_invoices_quota_map(
+        invoice_names, exclude_rr_name=exclude_rr_name, locked=locked
+    )
     candidates = []
     for invoice_name in invoice_names:
         invoice = frappe.get_doc("Purchase Invoice", invoice_name)
@@ -1128,6 +1739,27 @@ def reserve_request_sources(request) -> None:
             reservation.insert()
 
 
+def _release_reservations_safely(names: Iterable[str], *, reason: str) -> dict:
+    """Release reservations one by one, containing per-record failures in hooks.
+
+    Cancel/delete hooks must not be aborted by one dirty historical reservation,
+    so failures are logged and reported instead of raised.
+    """
+    released: list[str] = []
+    failed: list[dict] = []
+    for name in names:
+        try:
+            _release_reservation_row(name, reason=reason)
+            released.append(name)
+        except Exception as exc:
+            failed.append({"reservation": name, "error": str(exc)})
+            frappe.log_error(
+                title=_("整算单预留释放失败"),
+                message=f"{name}\n{frappe.get_traceback()}",
+            )
+    return {"released": released, "failed": failed}
+
+
 def release_removed_reservations(request) -> None:
     """Release draft claims that no longer have a corresponding child row."""
     if not frappe.db.exists("DocType", "Reimbursement Source Reservation"):
@@ -1146,11 +1778,8 @@ def release_removed_reservations(request) -> None:
         },
         fields=["name", "active_source_key"],
     )
-    for row in reservations:
-        if row.active_source_key not in active_keys:
-            reservation = frappe.get_doc("Reimbursement Source Reservation", row.name)
-            reservation.status = "Released"
-            reservation.save()
+    stale = [row.name for row in reservations if row.active_source_key not in active_keys]
+    _release_reservations_safely(stale, reason=_("整算单明细已删除"))
 
 
 def release_all_reservations(request) -> None:
@@ -1158,30 +1787,63 @@ def release_all_reservations(request) -> None:
     if not frappe.db.exists("DocType", "Reimbursement Source Reservation"):
         return
 
-    for name in frappe.get_all(
+    names = frappe.get_all(
         "Reimbursement Source Reservation",
         filters={
             "reimbursement_request": request.name,
             "status": ["in", ACTIVE_RESERVATION_STATUSES],
         },
         pluck="name",
-    ):
+        order_by="name ASC",
+    )
+    _release_reservations_safely(names, reason=_("整算单作废或删除"))
+
+
+def _release_reservation_row(name: str, *, reason: str = "") -> None:
+    """Flip one reservation to ``Released`` with an audit comment, without link validation.
+
+    ``frappe.db.set_value`` is used on purpose: a reservation whose Purchase
+    Invoice / Reimbursement Request was removed long ago still carries dangling
+    links, and a full ``doc.save()`` would fail link validation — turning an
+    unrelated delete or cancel flow into a hard error. The audit reason is
+    written as a comment on the reservation so the release stays traceable.
+    """
+    frappe.db.set_value(
+        "Reimbursement Source Reservation", name, {"status": "Released"}
+    )
+    try:
         reservation = frappe.get_doc("Reimbursement Source Reservation", name)
-        reservation.status = "Released"
-        reservation.save()
+        reservation.add_comment(
+            "Info",
+            _("【释放审计】预留已释放（原因：{0}；经办：{1}）").format(
+                reason or "未注明", frappe.session.user
+            ),
+        )
+    except Exception:
+        # 状态已经释放成功；审计备注写失败不能回滚业务，但必须留下可追溯的错误日志。
+        frappe.log_error(
+            title=_("预留释放审计备注写入失败"),
+            message=frappe.get_traceback(),
+        )
 
 
-def release_reservations_for_purchase_invoices(pi_names: Iterable[str] | str | None) -> int:
-    """Mark active reservations on these Purchase Invoices as ``Released``.
+def release_reservations_for_purchase_invoices(
+    pi_names: Iterable[str] | str | None,
+    *,
+    reason: str = "",
+) -> dict:
+    """Mark active reservations of these Purchase Invoices as ``Released``.
 
-    Reservations are audit records (who claimed which source, when). Deleting
+    Reservations are audit records (who claimed which source, when); deleting
     them physically destroys that trail, so releasing is the only allowed exit.
+    Returns ``{"released": [...], "failed": [{"reservation", "error"}]}`` so the
+    caller can surface partial failures instead of swallowing them.
     """
     names = normalize_names(pi_names)
+    result: dict = {"released": [], "failed": []}
     if not names or not frappe.db.exists("DocType", "Reimbursement Source Reservation"):
-        return 0
+        return result
 
-    released = 0
     for name in frappe.get_all(
         "Reimbursement Source Reservation",
         filters={
@@ -1191,11 +1853,16 @@ def release_reservations_for_purchase_invoices(pi_names: Iterable[str] | str | N
         pluck="name",
         order_by="name ASC",
     ):
-        reservation = frappe.get_doc("Reimbursement Source Reservation", name)
-        reservation.status = "Released"
-        reservation.save()
-        released += 1
-    return released
+        try:
+            _release_reservation_row(name, reason=reason)
+            result["released"].append(name)
+        except Exception as exc:
+            result["failed"].append({"reservation": name, "error": str(exc)})
+            frappe.log_error(
+                title=_("采购发票预留释放失败"),
+                message=f"{name}\n{frappe.get_traceback()}",
+            )
+    return result
 
 
 def _make_candidates(
@@ -1634,39 +2301,55 @@ def _strip_html_plain(text: str | None) -> str:
 
 
 def _resolve_linked_tax_invoice_and_type(pi_doc, company: str) -> tuple[str, str]:
-    """Resolve matching Tax Invoice name and authoritative normalized invoice type for a Purchase Invoice."""
-    from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
-        _invoice_type as _normalize_pi_invoice_type,
-        _is_reimbursement_bill_no,
-    )
+    """Resolve the linked Tax Invoice name and the authoritative 有票/无票 label.
 
-    ti_row = None
-    if frappe.db.table_exists("Tax Invoice"):
+    Thin adapter over :func:`resolve_authoritative_invoice_type` so there is
+    exactly one invoice-type rule in the app; it accepts a Purchase Invoice row
+    or a ``frappe._dict`` view with just ``name`` / ``bill_no`` / ``supplier`` /
+    ``custom_invoice_type``.
+    """
+    pi_name = (getattr(pi_doc, "name", None) or "").strip()
+    bill_no = (getattr(pi_doc, "bill_no", None) or "").strip()
+    tax_invoice = find_linked_tax_invoice(
+        pi_name, bill_no, company or (getattr(pi_doc, "company", None) or "")
+    )
+    resolved = resolve_authoritative_invoice_type(
+        bill_no=bill_no,
+        custom_invoice_type=getattr(pi_doc, "custom_invoice_type", None),
+        tax_invoice_type=(tax_invoice or {}).get("invoice_type"),
+        tax_invoice_linked=bool(tax_invoice),
+    )
+    return (tax_invoice or {}).get("name") or "", resolved["label"]
+
+
+def find_linked_tax_invoice(
+    pi_name: str | None,
+    bill_no: str | None,
+    company: str | None,
+) -> dict | None:
+    """Return the Tax Invoice attached to one Purchase Invoice, if any."""
+    if not frappe.db.table_exists("Tax Invoice"):
+        return None
+    fields = ["name", "invoice_no", "invoice_type", "company"]
+    if pi_name:
         ti_row = frappe.db.get_value(
             "Tax Invoice",
-            {"matched_purchase_invoice": pi_doc.name},
-            ["name", "invoice_type"],
+            {"matched_purchase_invoice": pi_name},
+            fields,
             as_dict=True,
         )
-        if not ti_row and is_real_invoice_no(pi_doc.bill_no):
-            ti_row = frappe.db.get_value(
-                "Tax Invoice",
-                {"invoice_no": (pi_doc.bill_no or "").strip(), "company": company},
-                ["name", "invoice_type"],
-                as_dict=True,
-            )
-
-    ti_name = (ti_row.get("name") if ti_row else "") or ""
-    bill_no = (pi_doc.bill_no or "").strip()
-    inv_type = _normalize_pi_invoice_type({
-        "tax_invoice_type": ti_row.get("invoice_type") if ti_row else "",
-        "custom_invoice_type": getattr(pi_doc, "custom_invoice_type", None) or "",
-        "bill_no": bill_no,
-        "supplier": getattr(pi_doc, "supplier", None) or "",
-    })
-    if not inv_type:
-        inv_type = "无发票" if (_is_reimbursement_bill_no(bill_no) or not bill_no) else "专用发票"
-    return ti_name, inv_type
+        if ti_row:
+            return dict(ti_row)
+    if is_real_invoice_no(bill_no):
+        ti_row = frappe.db.get_value(
+            "Tax Invoice",
+            {"invoice_no": (bill_no or "").strip(), "company": company},
+            fields,
+            as_dict=True,
+        )
+        if ti_row:
+            return dict(ti_row)
+    return None
 
 
 def ensure_reimbursement_request_for_purchase_invoices(
@@ -1690,9 +2373,17 @@ def ensure_reimbursement_request_for_purchase_invoices(
         return None
 
     pi_names = list(clean_map.keys())
-    # Serialize quota claims on these invoices before reading occupancy.
-    lock_purchase_invoices(pi_names)
-    quota_map = get_purchase_invoices_quota_map(pi_names)
+    # 资金轨 / 权威发票类型 / 未提交 / 已付清 与额度占用必须在同一个锁定临界区内
+    # 判定：先按稳定顺序加采购发票行锁，再用锁定读取最新已提交的占用额度。
+    run_with_deadlock_retry(
+        lambda: prepare_settlement_sources(
+            company,
+            pi_names,
+            biz_mode,
+            allow_paid_sources=allow_already_paid_backfill,
+        )
+    )
+    quota_map = get_purchase_invoices_quota_map(pi_names, locked=True)
 
     # 1. Reuse an existing submitted RR when it already covers all selected Purchase Invoices.
     existing_rrs = frappe.db.sql(

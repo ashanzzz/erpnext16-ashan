@@ -2869,8 +2869,21 @@ class ReimbursementPicker {
             if (snap.supplier) {
                 $card.find(".modal-inv-supplier-input").val(snap.supplier);
             }
-            if (snap.custom_invoice_type === "普通发票" || snap.custom_invoice_type === "专用发票") {
-                $card.find(`.modal-inv-type-segmented .reim-segment-btn[data-value="${snap.custom_invoice_type}"]`).trigger("click");
+            // 关联既有采购发票后，发票类型必须跟随后端权威来源（税局发票 > 采购发票类型 > 发票号码）。
+            // 「无发票」同样要把类型胶囊重置过去：否则界面会保留上一个「专用发票」，
+            // 客户端声明的类型就会与权威来源冲突（有票/无票混装的入口）。
+            const authoritativeType = String(snap.invoice_type || snap.custom_invoice_type || "").trim();
+            if (["普通发票", "专用发票", "无发票"].includes(authoritativeType)) {
+                const $typeBtn = $card.find(
+                    `.modal-inv-type-segmented .reim-segment-btn[data-value="${authoritativeType}"]`
+                );
+                if ($typeBtn.length && !$typeBtn.hasClass("active")) {
+                    $typeBtn.trigger("click");
+                }
+            }
+            if (snap.invoice_group) {
+                $card.attr("data-invoice-group", snap.invoice_group);
+                $card.find(".modal-inv-type-segmented .reim-segment-btn").addClass("is-locked");
             }
             if (snap.bill_date) {
                 $card.find(".modal-inv-date-input").val(snap.bill_date);
