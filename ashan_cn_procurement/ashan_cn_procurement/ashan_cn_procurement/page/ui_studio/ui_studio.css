@@ -1,0 +1,71 @@
+.ashan-ui-studio-page {
+    color: var(--ashan-text, #0f172a);
+    font-family: var(--ashan-font-family-ui, inherit);
+}
+
+.ashan-ui-studio-page .ui-studio-header,
+.ashan-ui-studio-page .ui-studio-panel-heading,
+.ashan-ui-studio-page .ui-studio-header-actions,
+.ashan-ui-studio-page .ui-studio-region-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.ashan-ui-studio-page .ui-studio-header {
+    align-items: flex-start;
+    margin: 0 0 16px;
+    padding: 0 0 12px;
+    border-bottom: 1px solid var(--ashan-border, #e2e8f0);
+}
+
+.ashan-ui-studio-page h2,
+.ashan-ui-studio-page h3,
+.ashan-ui-studio-page p {
+    margin-top: 0;
+}
+
+.ashan-ui-studio-page h2 { margin-bottom: 4px; font-size: 20px; }
+.ashan-ui-studio-page h3 { margin-bottom: 4px; font-size: 15px; }
+.ashan-ui-studio-page p { margin-bottom: 0; color: var(--ashan-text-secondary, #475569); }
+.ashan-ui-studio-page .ui-studio-header-actions { flex-wrap: wrap; justify-content: flex-end; }
+.ashan-ui-studio-page .ui-studio-header-actions select { width: auto; min-width: 100px; }
+.ashan-ui-studio-page .ui-studio-workbench { display: grid; grid-template-columns: minmax(320px, 0.85fr) minmax(460px, 1.15fr); gap: 16px; }
+.ashan-ui-studio-page .ui-studio-target-panel { display: grid; gap: 8px; }
+.ashan-ui-studio-page .ui-studio-target-panel h3,
+.ashan-ui-studio-page .ui-studio-target-panel p { margin: 0; }
+.ashan-ui-studio-page .ui-studio-target { max-width: 720px; }
+.ashan-ui-studio-page .ui-studio-panel { min-width: 0; margin-bottom: 16px; padding: 14px; border: 1px solid var(--ashan-border, #e2e8f0); background: var(--ashan-surface, #fff); }
+.ashan-ui-studio-page .ui-studio-panel-heading { margin-bottom: 12px; }
+.ashan-ui-studio-page .ui-studio-count,
+.ashan-ui-studio-page .ui-studio-readonly { color: var(--ashan-text-secondary, #475569); font-size: 12px; }
+.ashan-ui-studio-page .ui-studio-region-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ashan-ui-studio-page .ui-studio-region { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 10px; border: 1px solid var(--ashan-border, #e2e8f0); background: var(--ashan-surface, #fff); }
+.ashan-ui-studio-page .ui-studio-region:focus-within { outline: 2px solid var(--ashan-focus-ring, #2563eb); outline-offset: 1px; }
+.ashan-ui-studio-page .ui-studio-region.is-hidden { color: var(--ashan-text-secondary, #475569); background: var(--ashan-surface-subtle, #f8fafc); }
+.ashan-ui-studio-page .ui-studio-drag { flex: 0 0 auto; color: var(--ashan-text-secondary, #475569); font-size: 11px; cursor: grab; }
+.ashan-ui-studio-page .ui-studio-region-copy { display: grid; flex: 1 1 auto; gap: 2px; min-width: 100px; }
+.ashan-ui-studio-page .ui-studio-region-copy small { color: var(--ashan-text-secondary, #475569); }
+.ashan-ui-studio-page .ui-studio-region-controls { justify-content: flex-end; flex-wrap: wrap; }
+.ashan-ui-studio-page .ui-studio-toggle { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 0 4px; font-weight: 400; }
+.ashan-ui-studio-page .ui-studio-table-wrap { overflow-x: auto; }
+.ashan-ui-studio-page .ui-studio-component-table { margin-bottom: 0; }
+.ashan-ui-studio-page .ui-studio-component-table td,
+.ashan-ui-studio-page .ui-studio-component-table th { vertical-align: middle; }
+.ashan-ui-studio-page .ui-studio-component-table code { overflow-wrap: anywhere; white-space: normal; }
+.ashan-ui-studio-page .ui-studio-preview-canvas { display: grid; gap: 8px; }
+.ashan-ui-studio-page .ui-studio-preview-region { min-height: 34px; padding: 8px 10px; border: 1px dashed var(--ashan-border-strong, #94a3b8); background: var(--ashan-surface-subtle, #f8fafc); }
+.ashan-ui-studio-page[data-density="comfortable"] .ui-studio-preview-region { min-height: 48px; padding: 14px 12px; }
+.ashan-ui-studio-page .ui-studio-status { padding: 8px 0; color: var(--ashan-text-secondary, #475569); }
+
+@media (max-width: 900px) {
+    .ashan-ui-studio-page .ui-studio-header { flex-direction: column; }
+    .ashan-ui-studio-page .ui-studio-header-actions { justify-content: flex-start; }
+    .ashan-ui-studio-page .ui-studio-workbench { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 600px) {
+    .ashan-ui-studio-page .ui-studio-region { align-items: flex-start; flex-wrap: wrap; }
+    .ashan-ui-studio-page .ui-studio-region-controls { width: 100%; justify-content: flex-start; padding-left: 20px; }
+}
