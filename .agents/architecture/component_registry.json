@@ -564,6 +564,31 @@
       "why_existing_cannot_extend": "New dedicated DocType/Page/Service required for WYSIWYG A4 print template studio and reimbursement payee management."
     },
     {
+      "id": "ui-studio-page",
+      "kind": "page",
+      "domain": "platform",
+      "responsibility": "Admin-only visual catalog and structured layout review for Ashan UI components, with local Codex UI context capture.",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/ui_studio/ui_studio.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/ui_studio/ui_studio.js",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/ui_studio/ui_studio.css",
+        "scripts/capture_ui_context.py"
+      ],
+      "reuse_searches": [
+        "ashan_ui_kit.css and AshanUI",
+        "ashan_product_shell inspector",
+        "AshanUI keyedTable layout editor",
+        "print_template_studio",
+        "Playwright verification scripts",
+        "component_registry.json"
+      ],
+      "why_existing_cannot_extend": "The print template studio edits A4 document templates, while the product-shell inspector shows business record details. Neither provides a cross-page UI component catalog, standard-region layout review, or local browser evidence bundle for Codex.",
+      "owned_roots": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/ui_studio/"
+      ],
+      "parallel_implementations_forbidden": true
+    },
+    {
       "id": "print-template-service",
       "kind": "service",
       "domain": "platform",
