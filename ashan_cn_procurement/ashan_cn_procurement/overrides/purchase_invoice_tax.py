@@ -609,7 +609,12 @@ def check_bill_no_duplicate(bill_no=None, docname=None, pi_name=None, exclude_rr
             "bill_date": str(dup.bill_date or ""),
             "posting_date": str(dup.posting_date or ""),
             "docstatus": int(dup.docstatus or 0),
-            "custom_invoice_type": dup.custom_invoice_type or "普通发票",
+            # 发票类型一律来自权威快照（税局发票 > 采购发票类型 > 发票号码），
+            # 绝不用「普通发票」这类默认值把无票发票伪装成有票。
+            "custom_invoice_type": snapshot.get("invoice_type") or "",
+            "invoice_type": snapshot.get("invoice_type") or "",
+            "invoice_group": snapshot.get("invoice_group") or "",
+            "effective_fund_rail": snapshot.get("effective_fund_rail") or "",
             "grand_total": flt(snapshot.get("grand_total", 0.0), 2),
             "outstanding_amount": flt(snapshot.get("outstanding_amount", 0.0), 2),
             "occupied_amount": flt(snapshot.get("occupied_amount", 0.0), 2),

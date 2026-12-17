@@ -32,15 +32,20 @@ from ashan_cn_procurement.overrides.purchase_invoice_tax import (
     ensure_other_supplier,
 )
 from ashan_cn_procurement.reimbursement.service import (
+    VALID_INVOICE_TYPES,
+    assert_declared_invoice_type_matches_authoritative,
     _build_quota_conflict_message,
     get_purchase_invoice_item_candidates,
     get_purchase_invoice_quota_snapshot,
+    get_purchase_invoice_submitted_payments,
     get_purchase_invoices_quota_map,
     get_rr_expense_mode_profile,
     is_real_invoice_no,
+    prepare_settlement_sources,
     recompute_reimbursement_payment_status,
     resolve_rr_expense_mode,
     resolve_valid_reimbursement_payee,
+    run_with_deadlock_retry,
 )
 
 
@@ -987,8 +992,8 @@ def delete_reimbursement_payee(payee_name: str) -> dict:
 # =========================================================================
 # 5. Pure 3-Doc Multi-Invoice Reimbursement Engine (NO Purchase Order)
 # =========================================================================
-
-VALID_INVOICE_TYPES = ("专用发票", "普通发票", "无发票")
+# 发票类型取值集合由 reimbursement/service.py 统一提供（VALID_INVOICE_TYPES），
+# 这里不再维护第二份，避免同一规则出现两套定义。
 
 
 def _find_exact_supplier(supplier_name: str) -> dict | None:
@@ -1135,6 +1140,160 @@ def _ensure_item(item_name: str, uom: str = "个", spec: str = "") -> str:
     return item_doc.name
 
 
+def _resolve_manual_row_invoice_type(
+    inv: dict,
+    inv_idx: int,
+    linked_snapshot: dict[str, dict],
+) -> tuple[str, str]:
+    """Return ``(invoice_type_label, purity_group)`` for one manual settlement row.
+
+    Rows that link an existing Purchase Invoice take the authoritative type of
+    that invoice (税局发票 > custom_invoice_type > 发票号码); the client
+    declaration is cross-checked, never trusted. Rows that create a brand-new
+    Purchase Invoice must declare an explicit valid type: there is no default,
+    because a silently defaulted 专用发票 would fabricate 有票.
+    """
+    explicit_source_pi = (inv.get("source_pi") or "").strip()
+    declared = (inv.get("invoice_type") or "").strip()
+    if explicit_source_pi:
+        row = linked_snapshot.get(explicit_source_pi) or {}
+        if not row:
+            frappe.throw(
+                _(
+                    "关联的采购发票【{0}】不在本次整算的权威来源快照中，无法校验发票类型与资金轨，请刷新后重试。"
+                ).format(explicit_source_pi)
+            )
+        assert_declared_invoice_type_matches_authoritative(explicit_source_pi, declared, row)
+        return (row.get("invoice_type") or ""), (row.get("invoice_group") or "")
+    if declared not in VALID_INVOICE_TYPES:
+        frappe.throw(
+            _(
+                "发票 #{0} 的发票类型【{1}】无效。请明确选择「专用发票」「普通发票」或「无发票」，"
+                "系统不会再用任何默认值代替你的选择。"
+            ).format(inv_idx, declared or "空"),
+            title=_("发票类型无效"),
+        )
+    return declared, ("有票" if declared in ("专用发票", "普通发票") else "无票")
+
+
+REPLACEMENT_AUDIT_REPLACED_BY = "【替换审计】REPLACED_BY"
+REPLACEMENT_AUDIT_REPLACED_FROM = "【替换审计】REPLACED_FROM"
+
+
+def _retire_reimbursement_for_replacement(rr_name: str, company: str) -> str:
+    """Cancel (submitted) or delete (draft) the settlement being replaced, in-transaction.
+
+    Returns the retired name. Raises when the target is missing, belongs to
+    another company, is already cancelled, or has been paid: silently ignoring a
+    stale/invalid ``replace_rr_name`` would leave the old settlement alive next to
+    a brand-new one, which is exactly the double-settlement we must never allow.
+    The replacement link itself is recorded by
+    :func:`_record_replacement_audit` once the new document exists.
+    """
+    clean_name = (rr_name or "").strip()
+    if not clean_name:
+        frappe.throw(_("替换整算单时必须指定被替换的单号。"))
+    if not frappe.db.exists("Reimbursement Request", clean_name):
+        frappe.throw(
+            _(
+                "要替换的整算单【{0}】不存在或已被删除，请刷新列表后重新编辑；"
+                "系统不会静默忽略无效的替换目标。"
+            ).format(clean_name)
+        )
+
+    existing = frappe.get_doc("Reimbursement Request", clean_name)
+    if company and (existing.company or "") != company:
+        frappe.throw(
+            _("整算单【{0}】属于【{1}】，与本次整算所属公司【{2}】不一致，禁止跨公司替换。").format(
+                clean_name, existing.company or "-", company
+            )
+        )
+    if int(existing.docstatus or 0) == 2:
+        frappe.throw(
+            _("整算单【{0}】已作废，不能再作为替换目标。").format(clean_name)
+        )
+    paid_amount = max(
+        0.0, flt(existing.total_amount) - flt(existing.outstanding_amount)
+    )
+    if flt(existing.paid_amount) > 0.0001 or paid_amount > 0.0001:
+        frappe.throw(
+            _(
+                "整算单【{0}】已发生付款（已付 ¥{1:,.2f}），严禁被替换或作废。"
+                "如需更正，请先在系统中作废关联付款单。"
+            ).format(clean_name, flt(paid_amount or existing.paid_amount, 2))
+        )
+
+    delete_reimbursement_bundle(clean_name)
+    return clean_name
+
+
+def _add_audit_comment_safely(doctype: str, name: str, message: str) -> bool:
+    """Add an audit comment without letting a comment failure break the settlement."""
+    try:
+        frappe.get_doc(doctype, name).add_comment("Info", message)
+        return True
+    except Exception:
+        frappe.log_error(
+            title=_("替换审计备注写入失败"),
+            message=f"{doctype} {name}\n{frappe.get_traceback()}",
+        )
+        return False
+
+
+def _record_replacement_audit(old_rr: str, new_rr: str) -> dict:
+    """Record the 替换 relationship on both documents (audit trail without schema change).
+
+    The old document is cancelled (kept) for submitted settlements and physically
+    gone for drafts; the new document always carries the link, and the old one
+    carries the back-reference whenever it still exists.
+    """
+    stamp = now_datetime().strftime("%Y-%m-%d %H:%M:%S")
+    user = frappe.session.user
+    written: dict[str, bool] = {}
+    written["new"] = _add_audit_comment_safely(
+        "Reimbursement Request",
+        new_rr,
+        _("{0} {1}（被替换单：{2}；经办：{3}；时间：{4}）").format(
+            REPLACEMENT_AUDIT_REPLACED_FROM, new_rr, old_rr, user, stamp
+        ),
+    )
+    if old_rr and frappe.db.exists("Reimbursement Request", old_rr):
+        written["old"] = _add_audit_comment_safely(
+            "Reimbursement Request",
+            old_rr,
+            _("{0} {1}（替换单：{2}；经办：{3}；时间：{4}）").format(
+                REPLACEMENT_AUDIT_REPLACED_BY, old_rr, new_rr, user, stamp
+            ),
+        )
+    else:
+        written["old"] = False
+    return written
+
+
+def get_replacement_audit_chain(rr_name: str) -> dict:
+    """Return the 替换 predecessors / successors recorded for a Reimbursement Request."""
+    chain: dict = {"replaced_from": [], "replaced_by": []}
+    if not rr_name or not frappe.db.exists("Reimbursement Request", rr_name):
+        return chain
+    comments = frappe.get_all(
+        "Comment",
+        filters={
+            "reference_doctype": "Reimbursement Request",
+            "reference_name": rr_name,
+            "comment_type": "Info",
+        },
+        fields=["content", "creation"],
+        order_by="creation ASC",
+    ) or []
+    for row in comments:
+        content = str(row.get("content") or "")
+        if REPLACEMENT_AUDIT_REPLACED_FROM in content:
+            chain["replaced_from"].append(content)
+        elif REPLACEMENT_AUDIT_REPLACED_BY in content:
+            chain["replaced_by"].append(content)
+    return chain
+
+
 def _create_manual_multi_invoice_reimbursement_inner(
     company: str,
     posting_date: str | None = None,
@@ -1147,6 +1306,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
     fold_remark: str | None = None,
     expense_mode: str | None = None,
     reimbursement_payee: str | None = None,
+    replace_rr_name: str | None = None,
 ) -> dict:
     """Create Reimbursement Request and linked Purchase Invoices & Receipts (NO PO)."""
     assert_company_access(company)
@@ -1193,6 +1353,12 @@ def _create_manual_multi_invoice_reimbursement_inner(
             frappe.throw(_("开启【自动全部出库】时必须同时开启自动生成采购入库单。"))
         assert_standard_lifecycle_permissions("Stock Entry", create=True, submit=True)
 
+    # 编辑既有整算单 = 同事务替换：先退役旧单，再在同一事务内创建新单。
+    # 任一步失败都会整体回滚，旧单原样保留（绝不允许先删除再新建）。
+    retired_rr_name = ""
+    if replace_rr_name:
+        retired_rr_name = _retire_reimbursement_for_replacement(replace_rr_name, company)
+
     default_warehouse = frappe.db.get_value("Stock Settings", None, "default_warehouse")
     if not default_warehouse:
         default_warehouse = frappe.db.get_value("Warehouse", {"company": company, "is_group": 0}, "name")
@@ -1202,17 +1368,55 @@ def _create_manual_multi_invoice_reimbursement_inner(
     created_se_names = []
     all_rr_item_rows = []
 
-    # 强校验：严禁同一整算单内同时混入【有发票】与【无发票】
-    raw_inv_types = [inv.get("invoice_type") or "专用发票" for inv in invoices]
-    has_invoice_type = any(t in ("专用发票", "普通发票") for t in raw_inv_types)
-    has_no_invoice_type = any(t == "无发票" for t in raw_inv_types)
-    if has_invoice_type and has_no_invoice_type:
-        frappe.throw(_("整算单据违规：同一张整算申请单内严禁同时混入【有发票】与【无发票】明细！请拆分为两张独立单据分别提交。"))
+    # 资金来源纯度与资金轨一律由后端权威来源判定：客户端传来的 invoice_type 只是
+    # 「声明」，不得覆盖采购发票 / 税局发票的权威类型。凡是已经挂到既有采购发票的
+    # 行，先在同一个锁定临界区里取权威快照（行锁 + 锁定读额度 + 类型 + 资金轨）。
+    declared_source_types = {
+        (inv.get("source_pi") or "").strip(): (inv.get("invoice_type") or "").strip()
+        for inv in invoices
+        if (inv.get("source_pi") or "").strip()
+    }
+    declared_groups: dict[str, str] = {}
+    linked_snapshot: dict[str, dict] = {}
+    if declared_source_types:
+        linked_snapshot = (
+            run_with_deadlock_retry(
+                lambda: prepare_settlement_sources(
+                    company,
+                    list(declared_source_types),
+                    biz_mode,
+                    declared_types=declared_source_types,
+                )
+            )
+            or {}
+        )
+    for source_pi, row in linked_snapshot.items():
+        group = row.get("invoice_group") or ""
+        if group:
+            declared_groups[source_pi] = group
 
     for inv_idx, inv in enumerate(invoices, 1):
-        inv_type = inv.get("invoice_type") or "专用发票"
-        if inv_type not in VALID_INVOICE_TYPES:
-            inv_type = "专用发票"
+        inv_type, row_group = _resolve_manual_row_invoice_type(inv, inv_idx, linked_snapshot)
+        if row_group:
+            declared_groups[f"发票#{inv_idx}"] = row_group
+
+    # 强校验：严禁同一整算单内同时混入【有发票】与【无发票】（以权威分组为准）
+    if len(set(declared_groups.values())) > 1:
+        with_invoice = sorted(
+            key for key, group in declared_groups.items() if group == "有票"
+        )
+        without_invoice = sorted(
+            key for key, group in declared_groups.items() if group == "无票"
+        )
+        frappe.throw(
+            _(
+                "整算单据违规：同一张整算申请单内严禁同时混入【有发票】与【无发票】明细！"
+                "有发票：{0}；无发票：{1}。请拆分为两张独立单据分别提交。"
+            ).format("、".join(with_invoice), "、".join(without_invoice))
+        )
+
+    for inv_idx, inv in enumerate(invoices, 1):
+        inv_type, _row_group = _resolve_manual_row_invoice_type(inv, inv_idx, linked_snapshot)
 
         supplier_raw = (inv.get("supplier") or "").strip()
         add_as_new_supplier = bool(int(inv.get("add_as_new_supplier") or 0))
@@ -1506,7 +1710,9 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 frappe.throw(_("关联采购发票【{0}】尚未提交生效，无法关联拆分报销。").format(existing_pi.name))
 
             req_total = flt(sum(it["line_total"] for it in validated_items), 2)
-            snapshot = get_purchase_invoice_quota_snapshot(existing_pi.name) or {}
+            # 额度必须取自同一个锁定临界区（prepare_settlement_sources 已加行锁）里的
+            # 权威快照，普通查询会读到事务早先建立的 REPEATABLE READ 旧快照。
+            snapshot = dict(linked_snapshot.get(existing_pi.name) or {})
             if snapshot.get("is_overclaimed") or req_total > flt(snapshot.get("available_amount"), 2) + 0.01:
                 frappe.throw(_build_quota_conflict_message(snapshot, req_total))
 
@@ -1519,6 +1725,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 company=company,
                 purchase_invoice_names=[existing_pi.name],
                 requested_amounts={existing_pi.name: req_total},
+                locked=True,
             )
             pii_by_row_name = {p_it.name: p_it for p_it in existing_pi.items}
             default_pii_name = (
@@ -1583,7 +1790,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     "source_pi": existing_pi.name,
                     "source_pi_item": matched_pii,
                     "custom_line_remark": resolved_remark,
-                    "invoice_type": getattr(existing_pi, "custom_invoice_type", None) or inv_type,
+                    "invoice_type": inv_type,
                     "invoice_date": str(existing_pi.bill_date or bill_date_str),
                     "tax_rate": it["tax_rate"],
                     "tax_amount": it["tax_amount"],
@@ -1802,6 +2009,11 @@ def _create_manual_multi_invoice_reimbursement_inner(
     if not is_draft:
         rr.submit()
 
+    # 替换审计：新旧单互相留痕（旧单已作废则保留在新单上），保证替换关系可追溯。
+    replacement_audit: dict = {}
+    if retired_rr_name:
+        replacement_audit = _record_replacement_audit(retired_rr_name, rr.name)
+
     # 3. 刷新 custom_doc_details
     try:
         from ashan_cn_procurement.overrides.document_details import update_doc_details
@@ -1820,6 +2032,8 @@ def _create_manual_multi_invoice_reimbursement_inner(
         "created_pr_names": created_pr_names,
         "created_pi_names": created_pi_names,
         "created_se_names": created_se_names,
+        "replaced_rr": retired_rr_name,
+        "replacement_audit": replacement_audit,
     }
 
 
@@ -1836,9 +2050,33 @@ def create_manual_multi_invoice_reimbursement(
     fold_remark: str | None = None,
     expense_mode: str | None = None,
     reimbursement_payee: str | None = None,
+    replace_rr_name: str | None = None,
 ) -> dict:
-    """Whitelisted wrapper for multi-invoice settlement with deadlock resilience."""
+    """Whitelisted wrapper for multi-invoice settlement with deadlock resilience.
+
+    When ``replace_rr_name`` is set the call replaces an existing settlement:
+    retirement of the old document and creation of the new one happen in ONE
+    transaction, so a failure rolls back to the original instead of losing it.
+    """
     import time
+
+    if replace_rr_name:
+        # 替换场景禁止事务内重试：死锁会回滚整个事务，重试毫无意义且可能丢失原单。
+        return _create_manual_multi_invoice_reimbursement_inner(
+            company=company,
+            posting_date=posting_date,
+            title=title,
+            auto_receive_stock=auto_receive_stock,
+            auto_issue_stock=auto_issue_stock,
+            is_draft=is_draft,
+            invoices=invoices,
+            collapse_in_bill=collapse_in_bill,
+            fold_remark=fold_remark,
+            expense_mode=expense_mode,
+            reimbursement_payee=reimbursement_payee,
+            replace_rr_name=replace_rr_name,
+        )
+
     for attempt in range(3):
         try:
             return _create_manual_multi_invoice_reimbursement_inner(
@@ -2196,21 +2434,29 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
                 )
             )
 
-        # 检查采购发票是否存在生效的付款记录
+        # 检查采购发票是否存在生效的付款记录。
+        # Payment Entry Reference 是子表，其自身 docstatus 恒为 0，必须 join
+        # Payment Entry 父单读取 docstatus 才可能命中（旧写法是永不触发的死守卫）。
         if pi_names:
-            linked_pes = frappe.get_all(
-                "Payment Entry Reference",
-                filters={
-                    "reference_doctype": "Purchase Invoice",
-                    "reference_name": ["in", pi_names],
-                    "docstatus": 1,
-                },
-                fields=["parent"],
-            )
-            if linked_pes:
-                pe_list = "、".join(list(set(p.parent for p in linked_pes)))
+            payments = get_purchase_invoice_submitted_payments(pi_names)
+            submitted_payments = payments.get("submitted") or {}
+            if submitted_payments:
+                pe_list = "、".join(
+                    sorted(
+                        {
+                            (row.get("payment_entry") or "")
+                            for rows in submitted_payments.values()
+                            for row in rows
+                            if row.get("payment_entry")
+                        }
+                    )
+                )
+                paid_invoices = "、".join(sorted(submitted_payments))
                 frappe.throw(
-                    _("报销单【{0}】关联采购发票存在生效的付款单（{1}），无法删除！请先作废付款单。").format(rr_name, pe_list)
+                    _(
+                        "报销单【{0}】关联采购发票存在生效的付款单（{1}，发票：{2}），无法删除！"
+                        "部分付款同样视为已付款，请先作废付款单。草稿付款单不作拦截。"
+                    ).format(rr_name, pe_list or "-", paid_invoices)
                 )
 
         # 只作废整算单本身。整算单只是「认领汇总」，采购发票 / 采购入库 / 材料出库
@@ -2256,22 +2502,20 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
         draft_pi_cleanup = []
         draft_pr_cleanup = []
 
-    # 3. 清理当前报销单对应的预留/占用记录（绝不误删同一采购发票下其他整算单的占用）
-    try:
-        if frappe.db.table_exists("Reimbursement Source Reservation"):
-            frappe.db.sql("""
-                DELETE FROM `tabReimbursement Source Reservation`
-                WHERE reimbursement_request = %s
-            """, (rr_name,))
-    except Exception:
-        pass
+    # 3. 预留/占用记录是审计底稿：只允许置为 Released（由 RR 的 on_cancel /
+    #    on_trash 生命周期钩子统一释放），绝不物理删除，也不吞掉释放异常。
+    #    这里不再额外处理，避免与钩子重复或掩盖失败。
 
     # 4. 如果是已过账单据作废，绝不物理删除，严格遵循官方审计底稿留存铁律！
     if rr.docstatus == 2:
         try:
             rr.add_comment("Comment", _("【审计追踪】整算单已成功作废；采购发票与采购入库单为独立业务事实，未随之作废。单据保留作为官方审计底稿。"))
         except Exception:
-            pass
+            # 作废本身已成功，不能因审计备注失败而回滚；但必须留下可追溯的错误日志。
+            frappe.log_error(
+                title=_("整算单作废审计备注写入失败"),
+                message=frappe.get_traceback(),
+            )
         return {
             "success": True,
             "cancelled_rr": rr_name,

@@ -2869,8 +2869,21 @@ class ReimbursementPicker {
             if (snap.supplier) {
                 $card.find(".modal-inv-supplier-input").val(snap.supplier);
             }
-            if (snap.custom_invoice_type === "普通发票" || snap.custom_invoice_type === "专用发票") {
-                $card.find(`.modal-inv-type-segmented .reim-segment-btn[data-value="${snap.custom_invoice_type}"]`).trigger("click");
+            // 关联既有采购发票后，发票类型必须跟随后端权威来源（税局发票 > 采购发票类型 > 发票号码）。
+            // 「无发票」同样要把类型胶囊重置过去：否则界面会保留上一个「专用发票」，
+            // 客户端声明的类型就会与权威来源冲突（有票/无票混装的入口）。
+            const authoritativeType = String(snap.invoice_type || snap.custom_invoice_type || "").trim();
+            if (["普通发票", "专用发票", "无发票"].includes(authoritativeType)) {
+                const $typeBtn = $card.find(
+                    `.modal-inv-type-segmented .reim-segment-btn[data-value="${authoritativeType}"]`
+                );
+                if ($typeBtn.length && !$typeBtn.hasClass("active")) {
+                    $typeBtn.trigger("click");
+                }
+            }
+            if (snap.invoice_group) {
+                $card.attr("data-invoice-group", snap.invoice_group);
+                $card.find(".modal-inv-type-segmented .reim-segment-btn").addClass("is-locked");
             }
             if (snap.bill_date) {
                 $card.find(".modal-inv-date-input").val(snap.bill_date);
@@ -6130,15 +6143,6 @@ class ReimbursementPicker {
         }
 
         try {
-            if (rrName) {
-                await frappe.call({
-                    method: REIM_API.delete_bundle,
-                    type: "POST",
-                    args: { rr_name: rrName },
-                });
-                this.creation.current_rr_name = null;
-            }
-
             const r = await frappe.call({
                 method: REIM_API.create_manual,
                 type: "POST",
@@ -6154,6 +6158,9 @@ class ReimbursementPicker {
                     fold_remark: foldRemark,
                     is_draft: isDraft ? 1 : 0,
                     invoices: JSON.stringify(invoicePayload),
+                    // 编辑 = 同事务替换：后端先退役旧单再创建新单，任一步失败整体回滚，
+                    // 绝不允许前端先删除旧单再新建（失败会永久丢单）。
+                    replace_rr_name: rrName || "",
                 },
             });
 

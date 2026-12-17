@@ -3517,7 +3517,7 @@ class ProcurementOrderPickerCenter {
             if (st === "Paid") return null;
             return {
                 label: "生成整算单",
-                action: (d) => this.open_create_rr_from_pi_dialog([{ pi_name: d.name, company: d.company, supplier: d.supplier, bill_no: d.bill_no, bill_date: d.date, grand_total: d.grand_total }], d.company, d),
+                action: (d) => this.open_create_rr_from_pi_dialog([{ pi_name: d.name, company: d.company, supplier: d.supplier, bill_no: d.bill_no, bill_date: d.date, grand_total: d.grand_total, outstanding_amount: d.outstanding_amount || d.grand_total }], d.company, d),
             };
         }
         return null;
@@ -7608,6 +7608,7 @@ class ProcurementOrderPickerCenter {
                             reimbursement_payee: payeeVal,
                             applicant: applicant_val,
                             purpose: values.purpose,
+                            posting_date: values.posting_date,
                             collapse_in_bill: collapseInBill,
                             fold_remark: foldRemark,
                         },

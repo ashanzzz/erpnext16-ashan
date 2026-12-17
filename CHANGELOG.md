@@ -2,6 +2,23 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.4] - 2026-12-10
+
+### Fixed
+- **采购发票多选生成整算单（发票中心 / 税局发票中心 → 整算单）完整性与审计合规修复（#101）**：
+  - **前端单据日期贯通（A）**：`make_reimbursement_from_invoices` 新增 `posting_date` 参数，整算单落库日期改为 `get_effective_work_date(posting_date)`，不再无条件丢弃弹窗里用户选择的单据日期；`procurement_workbench.js` 提交时补传 `posting_date`。
+  - **服务端来源纯度强校验（B）**：新增 `get_settlement_source_snapshot()` 与 `assert_settlement_sources_settleable()`，在落库前统一拦截：发票不存在或跨公司、未提交（`docstatus != 1`）、已付清（`outstanding_amount <= 0`）、有票与无票混装（`assert_single_invoice_type_group()`）、资金轨冲突（`PI.custom_biz_mode` 与本次支出方式不一致，`assert_settlement_fund_rail_consistency()`）。发票类型以税局发票 → `custom_invoice_type` → `bill_no` 的权威顺序判定，前端无法绕过。
+  - **编辑流程原子化（C）**：报销工作台不再「先调 `delete_bundle` 再新建」，改为传 `replace_rr_name`；后端在同一事务内先退役旧单（`_retire_reimbursement_for_replacement`）再创建新单，任一步失败整体回滚、原单原样保留；替换场景禁用事务内死锁重试，并校验禁止跨公司替换。
+  - **额度并发 TOCTOU（D）**：新增 `lock_purchase_invoices()`（`ORDER BY name ... FOR UPDATE`），在 `make_reimbursement_from_invoices` 与 `ensure_reimbursement_request_for_purchase_invoices` 读取额度/占用前先加行锁，杜绝两个并发请求同时通过额度校验后重复占用同一张发票。
+  - **预留审计记录不再物理删除（E）**：新增 `release_reservations_for_purchase_invoices()`，`Reimbursement Source Reservation` 只置为 `Released`；移除 `delete_procurement_document` 与 `delete_reimbursement_bundle` 中 `DELETE FROM tabReimbursement Source Reservation` 的物理删除与 `except Exception: pass` 静默吞异常（改 `frappe.log_error`），保留「谁在何时认领哪张发票」的追溯链。
+  - **行操作金额口径**：采购工作台行内【生成整算单】补 `outstanding_amount`，弹窗可用金额不再退化为总额。
+
+### Changed
+- 删除 `reimbursement/service.py` 尾部 193 行完全重复的函数块（`_strip_html_plain` / `_resolve_linked_tax_invoice_and_type` / `ensure_reimbursement_request_for_purchase_invoices` 各重复定义一次，后者静默覆盖前者），消除同名函数双实现隐患。
+
+### Tests
+- 新增 `ashan_cn_procurement/tests/test_settlement_picker_integrity.py`（25 项，纯静态/桩化，不触碰任何真实单据）：覆盖日期贯通、有票/无票混装、已付清、未提交、资金轨冲突、编辑原子替换、预留记录只释放不删除、额度加锁顺序与重复函数块回归。
+
 ## [2.0.3] - 2026-12-08
 
 ### Fixed
