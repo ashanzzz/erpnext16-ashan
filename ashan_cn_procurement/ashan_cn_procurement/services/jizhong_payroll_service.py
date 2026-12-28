@@ -2083,14 +2083,25 @@ def get_jizhong_workflow_status(company="天津吉众科技有限公司", period
 		profile_rows, period_month, ins_setting
 	)
 	total_emps = len(profile_rows)
-	category_counts = {}
+	regular_emps = 0
+	rehire_emps = 0
+	temp_emps = 0
+	other_emps = 0
 	for row in profile_rows:
-		category = _jizhong_employee_category(row.employee_type, row.employment_status)
-		category_counts[category] = category_counts.get(category, 0) + 1
-	regular_emps = category_counts.get("正式工", 0)
-	rehire_emps = category_counts.get("退休返聘人员", 0)
-	temp_emps = category_counts.get("临时工", 0)
-	other_emps = category_counts.get("其他类型员工", 0)
+		raw_type = str(row.employee_type or "正式工").strip() or "正式工"
+		status = str(row.employment_status or "").strip()
+		if raw_type in {"本月离职", "本月离职人员"} or status == "本月离职":
+			continue
+		if "其他" in raw_type:
+			other_emps += 1
+		elif "返聘" in raw_type:
+			rehire_emps += 1
+		elif raw_type in {"临时工", "零工"}:
+			temp_emps += 1
+		elif raw_type == "正式工":
+			regular_emps += 1
+		else:
+			other_emps += 1
 	step1_ready = total_emps > 0 and not base_selection_issues
 	step1_confirmed = confirmations["employees"]["confirmed"]
 	step1 = {
