@@ -3,6 +3,7 @@
 # For license information, please see license.txt
 
 import frappe
+from frappe.permissions import setup_custom_perms
 from ashan_cn_procurement.services.authorization_service import (
 	MODULE_ACCESS_MODEL,
 	resync_all_active_permission_groups,
@@ -850,7 +851,7 @@ def setup_doctype_and_page_permissions():
 	set_module_permissions(
 		{
 			"Environmental Compliance Item", "Special Equipment", "Special Equipment Inspection",
-			"Special Equipment Annual Inspection",
+			"Special Equipment Annual Inspection", "Employee Certificate Item", "Compliance Equipment Item",
 		},
 		"compliance",
 	)
@@ -882,6 +883,72 @@ def setup_doctype_and_page_permissions():
 		operator_readonly_doctypes={"Ashan Insurance Setting"},
 	)
 
+	def upsert_custom_docperms(doctype_name, role_specs, *, remove_roles=()):
+		if not frappe.db.exists("DocType", doctype_name):
+			return
+		if not frappe.db.exists("Custom DocPerm", {"parent": doctype_name}):
+			setup_custom_perms(doctype_name)
+		for del_role in remove_roles:
+			frappe.db.delete("Custom DocPerm", {"parent": doctype_name, "role": del_role})
+		for role_name, perm_vals in role_specs.items():
+			existing = frappe.db.get_value(
+				"Custom DocPerm",
+				{"parent": doctype_name, "role": role_name, "permlevel": 0},
+				"name",
+			)
+			if existing:
+				dp = frappe.get_doc("Custom DocPerm", existing)
+			else:
+				dp = frappe.new_doc("Custom DocPerm")
+				dp.parent = doctype_name
+				dp.parenttype = "DocType"
+				dp.parentfield = "permissions"
+				dp.role = role_name
+				dp.permlevel = 0
+			dp.update(perm_vals)
+			dp.save()
+		frappe.clear_cache(doctype=doctype_name)
+
+	upsert_custom_docperms(
+		"Ashan Monthly Meal Settlement",
+		{
+			"Payroll Manager": {
+				"select": 1, "read": 1, "write": 1, "create": 1, "delete": 1,
+				"submit": 1, "cancel": 1, "amend": 1, "export": 1, "report": 1, "print": 1,
+			},
+			"Payroll Operator": {
+				"select": 1, "read": 1, "write": 1, "create": 1, "delete": 0,
+				"submit": 0, "cancel": 0, "amend": 0, "export": 1, "report": 1, "print": 1,
+			},
+		},
+	)
+	upsert_custom_docperms(
+		"Ashan Holiday Calendar",
+		{
+			"System Manager": {
+				"select": 1, "read": 1, "write": 1, "create": 1, "delete": 1,
+				"export": 1, "report": 1, "print": 1,
+			},
+			"HR Manager": {
+				"select": 1, "read": 1, "write": 1, "create": 1, "delete": 1,
+				"export": 1, "report": 1, "print": 1,
+			},
+			"Payroll Manager": {
+				"select": 1, "read": 1, "write": 1, "create": 1, "delete": 1,
+				"export": 1, "report": 1, "print": 1,
+			},
+			"HR User": {
+				"select": 1, "read": 1, "write": 0, "create": 0, "delete": 0,
+				"export": 1, "report": 1, "print": 1,
+			},
+			"Payroll Operator": {
+				"select": 1, "read": 1, "write": 0, "create": 0, "delete": 0,
+				"export": 1, "report": 1, "print": 1,
+			},
+		},
+		remove_roles=("All",),
+	)
+
 	# 3. 页面入口同样遵循角色边界；清除旧迁移遗留的 All / Desk User 页面放行。
 	def page_role_pair(module_key):
 		role_pair = MODULE_ACCESS_MODEL[module_key]
@@ -899,6 +966,8 @@ def setup_doctype_and_page_permissions():
 		"payroll-settlement-workbench": page_role_pair("payroll"),
 		"qifu-hr-salary-workbench": page_role_pair("payroll"),
 		"jizhong-hr-salary-workbench": page_role_pair("payroll"),
+		"meal-settlement-workbench": {"System Manager", "Payroll Manager", "Payroll Operator", "HR Manager", "HR User", "Accounts Manager"},
+		"contract-workbench": {"System Manager", "Purchase Manager", "Stock Manager", "Accounts Manager"},
 		"purchase-invoice-center": {"System Manager", "Purchase Manager", "Purchase User", "Accounts Manager", "Accounts User"},
 		"print-template-studio": {"System Manager", "Accounts Manager"},
 		"qifu-billing-workbench": {"System Manager", "Accounts Manager", "Accounts User"},
