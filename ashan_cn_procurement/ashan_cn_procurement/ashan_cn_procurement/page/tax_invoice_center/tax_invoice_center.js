@@ -9,11 +9,32 @@ frappe.pages['tax-invoice-center'].on_page_load = function (wrapper) {
     });
     $(page.wrapper).find('.page-head').hide();
     wrapper.tax_invoice_center = new TaxInvoiceCenter(page);
+    wrapper.tax_invoice_center._skipInitialShow = true;
 };
 
 frappe.pages['tax-invoice-center'].on_page_show = function (wrapper) {
-    if (wrapper.tax_invoice_center && typeof wrapper.tax_invoice_center.show === 'function') {
-        wrapper.tax_invoice_center.show();
+    const center = wrapper && wrapper.tax_invoice_center;
+    if (!center) return;
+    if (center._skipInitialShow) {
+        center._skipInitialShow = false;
+        return;
+    }
+    if (typeof center.show === 'function') {
+        center.show();
+    }
+};
+
+frappe.pages['tax-invoice-center'].on_page_hide = function (wrapper) {
+    const center = wrapper && wrapper.tax_invoice_center;
+    if (center) {
+        center._skipInitialShow = false;
+        if (center._searchTimer) {
+            clearTimeout(center._searchTimer);
+            center._searchTimer = null;
+        }
+    }
+    if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === 'function') {
+        window.AshanUI.cleanupScopedListeners(wrapper, 'taxInvoiceCenter');
     }
 };
 
@@ -363,11 +384,10 @@ class TaxInvoiceCenter {
             self.load_data();
         });
 
-        let searchTimer = null;
         this.$wrapper.find('#filter-search').on('input', function () {
-            clearTimeout(searchTimer);
+            clearTimeout(self._searchTimer);
             const val = $(this).val() || '';
-            searchTimer = setTimeout(() => {
+            self._searchTimer = setTimeout(() => {
                 self.filters.search_text = val.trim();
                 self.pagination.start = 0;
                 self.load_data();
@@ -566,6 +586,8 @@ class TaxInvoiceCenter {
 
     load_data() {
         const self = this;
+        const reqSeq = (this._loadSeq || 0) + 1;
+        this._loadSeq = reqSeq;
         frappe.call({
             method: TAX_INV_API.list,
             args: {
@@ -574,6 +596,7 @@ class TaxInvoiceCenter {
                 page_length: self.pagination.page_length,
             },
             callback: (r) => {
+                if (reqSeq !== self._loadSeq) return;
                 const payload = r && r.message ? r.message : null;
                 if (!payload) return;
                 self.current_kpis = payload.kpis || {};
@@ -596,6 +619,10 @@ class TaxInvoiceCenter {
                 self.render_summary_and_pagination();
                 self.get_table_runtime().render(self.rows);
                 self.sync_selection_bar();
+            },
+            error: () => {
+                if (reqSeq !== self._loadSeq) return;
+                frappe.show_alert({ message: __('加载税局发票列表失败，请重试'), indicator: 'red' });
             },
         });
     }
@@ -632,7 +659,10 @@ class TaxInvoiceCenter {
 
     async launch_settlement_from_tax_invoices(invoiceNos) {
         const nos = Array.from(new Set((invoiceNos || []).map((x) => String(x || '').trim()).filter(Boolean)));
-        if (!nos.length) return;
+        if (!nos.length || this._launchingSettlement) return;
+        this._launchingSettlement = true;
+        const $genBtn = this.$wrapper.find('#btn-generate-reimbursement');
+        $genBtn.prop('disabled', true);
         try {
             const r = await frappe.call({
                 method: 'ashan_cn_procurement.services.reimbursement_picker_service.resolve_tax_invoices_for_settlement',
@@ -687,6 +717,9 @@ class TaxInvoiceCenter {
             } else if (!this.has_server_messages(err)) {
                 frappe.msgprint(msgText);
             }
+        } finally {
+            this._launchingSettlement = false;
+            $genBtn.prop('disabled', false);
         }
     }
 
@@ -1114,40 +1147,64 @@ class TaxInvoiceCenter {
                     self.rematch_invoice(d.invoice_no, () => self.open_tax_invoice_drawer(d.invoice_no, navStack));
                 });
 
-                $drawer.on('click.wsContent', '.tax-drawer-unlink-offset', () => {
+                $drawer.on('click.wsContent', '.tax-drawer-unlink-offset', function () {
+                    const $btn = $(this);
+                    if ($btn.prop('disabled')) return;
                     frappe.confirm(__('确定解除红冲对冲关联？解除后双方将恢复为待录入。'), () => {
+                        $btn.prop('disabled', true);
                         frappe.call({
                             method: TAX_INV_API.unlink_offset,
                             args: { invoice_no: d.invoice_no },
                             callback: () => {
+                                $btn.prop('disabled', false);
                                 frappe.show_alert({ message: __('已解除对冲关联'), indicator: 'blue' });
                                 self.load_data();
                                 self.open_tax_invoice_drawer(d.invoice_no, navStack);
+                            },
+                            error: (err) => {
+                                $btn.prop('disabled', false);
+                                frappe.msgprint((err && err.message) || __('解除对冲关联失败，请重试'));
                             },
                         });
                     });
                 });
 
-                $drawer.on('click.wsContent', '.tax-drawer-red-reconcile', () => {
+                $drawer.on('click.wsContent', '.tax-drawer-red-reconcile', function () {
+                    const $btn = $(this);
+                    if ($btn.prop('disabled')) return;
+                    $btn.prop('disabled', true);
                     frappe.call({
                         method: TAX_INV_API.reconcile_red,
                         callback: () => {
+                            $btn.prop('disabled', false);
                             frappe.show_alert({ message: __('红冲对冲检测完成'), indicator: 'green' });
                             self.load_data();
                             self.open_tax_invoice_drawer(d.invoice_no, navStack);
                         },
+                        error: (err) => {
+                            $btn.prop('disabled', false);
+                            frappe.msgprint((err && err.message) || __('红冲对冲检测失败，请重试'));
+                        },
                     });
                 });
 
-                $drawer.on('click.wsContent', '.tax-drawer-restore', () => {
+                $drawer.on('click.wsContent', '.tax-drawer-restore', function () {
+                    const $btn = $(this);
+                    if ($btn.prop('disabled')) return;
                     frappe.confirm(__('确定将此发票恢复为待录入并重新匹配采购发票？'), () => {
+                        $btn.prop('disabled', true);
                         frappe.call({
                             method: TAX_INV_API.restore,
                             args: { invoice_no: d.invoice_no },
                             callback: () => {
+                                $btn.prop('disabled', false);
                                 frappe.show_alert({ message: __('已恢复为待录入'), indicator: 'green' });
                                 self.load_data();
                                 self.open_tax_invoice_drawer(d.invoice_no, navStack);
+                            },
+                            error: (err) => {
+                                $btn.prop('disabled', false);
+                                frappe.msgprint((err && err.message) || __('恢复发票失败，请重试'));
                             },
                         });
                     });
@@ -1161,18 +1218,32 @@ class TaxInvoiceCenter {
                     self.open_delete_invalid_buyer_invoice_dialog(d, () => ws.close());
                 });
             },
+            error: (err) => {
+                if (!ws.isCurrentSeq(reqSeq)) return;
+                ws.update({
+                    loading: false,
+                    bodyHtml: `<div class="text-danger p-4">${esc((err && err.message) || __('加载税局发票详情失败，请重试'))}</div>`,
+                });
+            },
         });
     }
 
     rematch_invoice(invoiceNo, onDone) {
         const self = this;
+        if (this._rematching) return;
+        this._rematching = true;
         frappe.call({
             method: TAX_INV_API.rematch,
             args: { invoice_no: invoiceNo },
             callback: () => {
+                self._rematching = false;
                 frappe.show_alert({ message: __('匹配状态已刷新'), indicator: 'blue' });
                 self.load_data();
                 if (typeof onDone === 'function') onDone();
+            },
+            error: (err) => {
+                self._rematching = false;
+                frappe.msgprint((err && err.message) || __('重新匹配失败，请重试'));
             },
         });
     }
@@ -1223,6 +1294,9 @@ class TaxInvoiceCenter {
                                 if (typeof onDone === 'function') onDone();
                             }
                         },
+                        error: (err) => {
+                            frappe.msgprint((err && err.message) || __('归档异常发票失败，请重试'));
+                        },
                     });
                 }
             );
@@ -1255,6 +1329,9 @@ class TaxInvoiceCenter {
                         self.load_data();
                         if (typeof onDone === 'function') onDone();
                     }
+                },
+                error: (err) => {
+                    frappe.msgprint((err && err.message) || __('标记废弃失败，请重试'));
                 },
             });
         }, __('标记发票已废弃'), __('确认废弃'));
@@ -1459,12 +1536,19 @@ class TaxInvoiceCenter {
                     primary_action_label: __('保存留存设置'),
                     secondary_action_label: __('取消'),
                     primary_action: (values) => {
+                        const $btn = dlg.get_primary_btn && dlg.get_primary_btn();
+                        $btn && $btn.prop('disabled', true);
                         frappe.call({
                             method: TAX_INV_API.save_settings,
                             args: { settings_data: values },
                             callback: () => {
+                                $btn && $btn.prop('disabled', false);
                                 frappe.show_alert({ message: __('设置已保存'), indicator: 'green' });
                                 dlg.hide();
+                            },
+                            error: (err) => {
+                                $btn && $btn.prop('disabled', false);
+                                frappe.msgprint((err && err.message) || __('保存设置失败，请重试'));
                             },
                         });
                     },
@@ -1475,11 +1559,15 @@ class TaxInvoiceCenter {
                     frappe.set_route('Form', 'Tax Invoice Settings');
                 });
 
-                dlg.$wrapper.find('#btn-run-cleanup-now').on('click', () => {
+                dlg.$wrapper.find('#btn-run-cleanup-now').on('click', function () {
+                    const $cleanupBtn = $(this);
+                    if ($cleanupBtn.prop('disabled')) return;
                     frappe.confirm(__('确认执行原始 PDF 留存审计检查？'), () => {
+                        $cleanupBtn.prop('disabled', true);
                         frappe.call({
                             method: TAX_INV_API.run_cleanup,
                             callback: (res) => {
+                                $cleanupBtn.prop('disabled', false);
                                 frappe.msgprint({
                                     title: __('审计检查结果'),
                                     indicator: 'blue',
@@ -1487,11 +1575,18 @@ class TaxInvoiceCenter {
                                 });
                                 self.load_data();
                             },
+                            error: (err) => {
+                                $cleanupBtn.prop('disabled', false);
+                                frappe.msgprint((err && err.message) || __('留存审计检查失败，请重试'));
+                            },
                         });
                     });
                 });
 
                 dlg.show();
+            },
+            error: (err) => {
+                frappe.msgprint((err && err.message) || __('读取设置失败，请重试'));
             },
         });
     }
@@ -1564,6 +1659,9 @@ class TaxInvoiceCenter {
                 if (window.AshanUI && typeof AshanUI.bindHoverTooltip === 'function') {
                     AshanUI.bindHoverTooltip(dlg.$wrapper);
                 }
+            },
+            error: (err) => {
+                frappe.msgprint((err && err.message) || __('读取导入批次记录失败，请重试'));
             },
         });
     }

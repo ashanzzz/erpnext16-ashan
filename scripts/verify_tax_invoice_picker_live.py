@@ -10,11 +10,19 @@ Usage: python scripts/verify_tax_invoice_picker_live.py
 import asyncio
 import os
 import sys
+from pathlib import Path
+from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-SITE_URL = os.getenv("ERPNEXT_SITE_URL", "http://192.168.8.11:6888")
-USERNAME = "Administrator"
-PASSWORD = os.getenv("ERPNEXT_PASSWORD", "Woo@@@204317")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / ".env")
+
+SITE_URL = os.getenv("ERPNEXT_SITE_URL")
+USERNAME = os.getenv("ERPNEXT_USERNAME")
+PASSWORD = os.getenv("ERPNEXT_PASSWORD")
+
+if not all((SITE_URL, USERNAME, PASSWORD)):
+    raise SystemExit("Set ERPNEXT_SITE_URL, ERPNEXT_USERNAME, and ERPNEXT_PASSWORD in .env before running this live verification.")
 
 PASS = "\033[92m[PASS]\033[0m"
 FAIL = "\033[91m[FAIL]\033[0m"
