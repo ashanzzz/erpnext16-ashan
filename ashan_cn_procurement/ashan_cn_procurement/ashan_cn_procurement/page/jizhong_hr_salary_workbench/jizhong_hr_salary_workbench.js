@@ -1345,6 +1345,14 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         return s || '正式工';
     }
 
+    function classify_jizhong_headcount_bucket(etype) {
+        const et = format_jizhong_employee_type(etype);
+        if (et.includes('其他')) return 'other';
+        if (et.includes('返聘')) return 'rehire';
+        if (et === '正式工') return 'regular';
+        return 'other';
+    }
+
     function get_insurance_mode_color_suffix(modeLabel) {
         const s = String(modeLabel || '').trim();
         if (s === '不参保' || s === '不缴纳' || s === '-') return 'none';
@@ -4936,9 +4944,9 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         const activeEmps = activeList.length;
         let regEmps = 0, otherEmps = 0, rehireEmps = 0;
         activeList.forEach(e => {
-            const et = String(e.employee_type || '').trim();
-            if (et.includes('返聘')) rehireEmps++;
-            else if (et.includes('其他')) otherEmps++;
+            const bucket = classify_jizhong_headcount_bucket(e.employee_type);
+            if (bucket === 'other') otherEmps++;
+            else if (bucket === 'rehire') rehireEmps++;
             else regEmps++;
         });
         $('#jz-emp-sheet-title').text(`${format_payment_month_title(current_month)}员工档案底册`);
@@ -5017,9 +5025,10 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             if (joinDate && joinDate.startsWith(current_month)) count_new_hires++;
             if (employmentStatus === '本月离职' || rawType === '本月离职' || (relDate && relDate.startsWith(current_month))) count_resigned++;
 
-            if (rawType === '正式工') {
+            const bucket = classify_jizhong_headcount_bucket(rawType);
+            if (bucket === 'regular') {
                 count_regular++;
-            } else if (['返聘工', '退休返聘人员', '退休返聘', '其他-返聘工'].includes(rawType)) {
+            } else if (bucket === 'rehire') {
                 count_rehire++;
             } else {
                 count_other++;
@@ -6556,25 +6565,25 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         const socialTotals = social.totals || {};
         const housingTotals = housing.totals || {};
 
-        // 统计社保未参保人员细分：正式工、其他员工、返聘工
+        // 统计社保未参保人员细分：正式工、其他员工、返聘工（含「其他」的类型优先归入「其他员工」）
         const unSocialRows = socialRows.filter(r => r.status === '不参保' || r.status === '未参保' || r.status === '停缴' || !r.base || Number(r.base) <= 0);
         let unSReg = 0, unSOther = 0, unSRehire = 0;
         unSocialRows.forEach(r => {
-            const et = String(r.employee_type || '').trim();
-            if (et === '正式工') unSReg++;
-            else if (['返聘工', '退休返聘', '退休返聘人员', '其他-返聘工'].includes(et)) unSRehire++;
+            const bucket = classify_jizhong_headcount_bucket(r.employee_type);
+            if (bucket === 'regular') unSReg++;
+            else if (bucket === 'rehire') unSRehire++;
             else unSOther++;
         });
         const socialSummaryText = `参保人数：${socialTotals.contributor_count || 0} 未参保人数：${unSocialRows.length}（其中：正式工${unSReg}，其他员工${unSOther}，返聘工${unSRehire}）`;
         $('#jz-social-sheet-meta').text(socialSummaryText);
 
-        // 统计公积金未参保（停缴）人员细分：正式工、其他员工、返聘工
+        // 统计公积金未参保（停缴）人员细分：正式工、其他员工、返聘工（含「其他」的类型优先归入「其他员工」）
         const unHfRows = housingRows.filter(r => r.status === '停缴' || r.status === '未缴纳' || r.status === '不缴纳' || !r.effective_base || Number(r.effective_base) <= 0);
         let unHReg = 0, unHOther = 0, unHRehire = 0;
         unHfRows.forEach(r => {
-            const et = String(r.employee_type || '').trim();
-            if (et === '正式工') unHReg++;
-            else if (['返聘工', '退休返聘', '退休返聘人员', '其他-返聘工'].includes(et)) unHRehire++;
+            const bucket = classify_jizhong_headcount_bucket(r.employee_type);
+            if (bucket === 'regular') unHReg++;
+            else if (bucket === 'rehire') unHRehire++;
             else unHOther++;
         });
         const housingSummaryText = `参保人数：${housingTotals.contributor_count || 0} 未参保人数：${unHfRows.length}（其中：正式工${unHReg}，其他员工${unHOther}，返聘工${unHRehire}）`;

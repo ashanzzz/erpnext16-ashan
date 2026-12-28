@@ -79,7 +79,9 @@ class TestJizhongEmployeeTypePolicy(unittest.TestCase):
 		self.assertIn("其他-返聘工", emp_type_options)
 		self.assertIn("其他-正式工", emp_type_options)
 		self.assertIn("临时工", emp_type_options)
-		self.assertIn("本月离职", emp_type_options)
+		category_group_options = [x.strip() for x in fields["category_group"]["options"].splitlines() if x.strip()]
+		self.assertIn("本月离职人员", category_group_options)
+		self.assertNotIn("本月离职", emp_type_options)
 
 	def test_employee_category_mapping_for_other(self):
 		from ashan_cn_procurement.services.jizhong_payroll_service import _jizhong_employee_category
