@@ -883,9 +883,25 @@ def create_self_service_wire_transfer_bundle(
         if amount <= 0:
             frappe.throw(_("第 {0} 行物料 [{1}] 金额不能为 0！").format(idx, item_code))
 
-        tax_rate = 0.0 if invoice_type == "无发票" else flt(row.get("tax_rate") or (0.0 if is_temporary_estimate else 13.0), 2)
-        tax_amount = 0.0 if invoice_type == "无发票" else flt(row.get("tax_amount") or (amount * (tax_rate / 100.0)), 2)
-        total_amount = amount if invoice_type == "无发票" else flt(row.get("total_amount") or (amount + tax_amount), 2)
+        default_wt_rate = 0.0 if is_temporary_estimate else 13.0
+        raw_wt_rate = row.get("tax_rate")
+        tax_rate = (
+            0.0
+            if invoice_type == "无发票"
+            else flt(raw_wt_rate if (raw_wt_rate is not None and raw_wt_rate != "") else default_wt_rate, 2)
+        )
+        raw_wt_tax = row.get("tax_amount")
+        tax_amount = (
+            0.0
+            if invoice_type == "无发票"
+            else flt(raw_wt_tax if (raw_wt_tax is not None and raw_wt_tax != "") else (amount * (tax_rate / 100.0)), 2)
+        )
+        raw_wt_total = row.get("total_amount")
+        total_amount = (
+            amount
+            if invoice_type == "无发票"
+            else flt(raw_wt_total if (raw_wt_total is not None and raw_wt_total != "") else (amount + tax_amount), 2)
+        )
 
         is_stock = bool(item_meta.is_stock_item)
         if is_stock:
