@@ -53,6 +53,7 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
     let cached_insurance_setting = null;
     let employee_master_rows = [];
     let qifu_period_selector = null;
+    let _skipInitialShow = true;
 
     const html = `
     <div class="qifu-wb-wrapper ashan-domain-workbench ashan-qifu-workbench">
@@ -575,7 +576,7 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
         if (['已计算', '成功', '已跳过'].includes(st)) cls = 'ok';
         else if (['计算中', '已入队', '排队中'].includes(st)) cls = 'running';
         else if (['失败', '部分完成', '计算失败'].includes(st)) cls = 'failed';
-        return `<span class="qifu-calc-status-badge ${cls}">${st}</span>`;
+        return `<span class="qifu-calc-status-badge ${cls}">${escHtml(st)}</span>`;
     }
 
     function load_calculation_center() {
@@ -610,15 +611,15 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
     function render_calculation_task_log() {
         const data = last_recalc_status || {};
         const tasks = data.tasks || [];
-        let html = `<div class="ashan-dialog-note-muted">账期 <strong>${data.period_month || current_month}</strong> · 后台任务按公司顺序处理，避免并发覆盖同一月度结算单。</div>`;
+        let html = `<div class="ashan-dialog-note-muted">账期 <strong>${escHtml(data.period_month || current_month)}</strong> · 后台任务按公司顺序处理，避免并发覆盖同一月度结算单。</div>`;
         if (!tasks.length) {
             html += '<div class="qifu-empty-cell">当前账期暂无计算任务记录。</div>';
         } else {
             html += `<div class="ashan-table-scroll-box"><table class="table table-bordered ashan-modal-table"><thead><tr><th>任务</th><th>员工</th><th>影响月份</th><th>来源</th><th>状态</th><th>请求</th><th>完成</th><th>操作</th></tr></thead><tbody>`;
             tasks.forEach(t => {
                 const retry = ['失败','部分完成','已跳过','已取消'].includes(t.status)
-                    ? `<button class="btn btn-xs btn-default btn-retry-recalc" data-task="${t.name}">重试</button>` : '';
-                html += `<tr><td class="ashan-fw-700">${t.name}</td><td>${t.employee_no ? `${t.employee_no} ${t.employee_name || ''}` : '整月'}</td><td>${t.start_period} → ${t.end_period}</td><td>${t.trigger_source || '-'}</td><td>${calcStatusBadge(t.status)}</td><td>${fmtDateTime(t.requested_at)}</td><td>${fmtDateTime(t.completed_at)}</td><td>${retry}</td></tr>`;
+                    ? `<button class="btn btn-xs btn-default btn-retry-recalc" data-task="${escHtml(t.name)}">重试</button>` : '';
+                html += `<tr><td class="ashan-fw-700">${escHtml(t.name)}</td><td>${t.employee_no ? `${escHtml(t.employee_no)} ${escHtml(t.employee_name || '')}` : '整月'}</td><td>${escHtml(t.start_period)} → ${escHtml(t.end_period)}</td><td>${escHtml(t.trigger_source || '-')}</td><td>${calcStatusBadge(t.status)}</td><td>${fmtDateTime(t.requested_at)}</td><td>${fmtDateTime(t.completed_at)}</td><td>${retry}</td></tr>`;
             });
             html += '</tbody></table></div>';
         }
@@ -653,6 +654,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 if (scope === 'employee' && !String(values.employee_no || '').trim()) {
                     frappe.msgprint('请输入员工工号。'); return;
                 }
+                const $btn = d.get_primary_btn();
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method:'ashan_cn_procurement.services.payroll_recalculation_service.request_payroll_recalculation',
                     type:'POST',
@@ -660,9 +664,17 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     freeze:true, freeze_message:'正在提交服务器计算任务...',
                     callback:function(r) {
                         if (r.message && r.message.success) {
-                            frappe.show_alert({message:r.message.message || '计算任务已提交', indicator:'green'});
+                            frappe.show_alert({message:escHtml(r.message.message || '计算任务已提交'), indicator:'green'});
                             d.hide(); load_calculation_center();
+                        } else {
+                            frappe.msgprint((r.message && escHtml(r.message.message)) || '提交计算任务失败，请重试。');
                         }
+                    },
+                    error:function() {
+                        frappe.show_alert({message:'提交服务器计算任务失败，请检查权限或网络后重试。', indicator:'red'});
+                    },
+                    always:function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -1619,18 +1631,29 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 ],
                 primary_action_label:'保存自动规则',
                 primary_action(values) {
+                    const $btn = d.get_primary_btn();
+                    if ($btn.prop('disabled')) return;
+                    $btn.prop('disabled', true);
                     frappe.call({
                         method:'ashan_cn_procurement.services.housing_fund_policy_service.save_housing_fund_policy_setting',
                         type:'POST',
                         args:{ company:COMPANY, year:(current_month.split('-')[0] || 2026), enabled:values.enabled ? 1 : 0, contribution_months:values.contribution_months, off_month_action:values.off_month_action, period_month:current_month },
                         callback:function(r) {
                             if (r.message && r.message.success) {
-                                frappe.show_alert({message:r.message.message, indicator:'green'});
+                                frappe.show_alert({message:escHtml(r.message.message), indicator:'green'});
                                 d.hide();
                                 load_housing_fund_tab();
                                 load_tax_settlement_tab();
                                 load_payroll_settlement();
+                            } else {
+                                frappe.msgprint((r.message && escHtml(r.message.message)) || '保存自动规则失败，请重试。');
                             }
+                        },
+                        error:function() {
+                            frappe.show_alert({message:'保存自动规则失败，请检查权限或网络后重试。', indicator:'red'});
+                        },
+                        always:function() {
+                            $btn.prop('disabled', false);
                         }
                     });
                 }
@@ -1655,12 +1678,17 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 fields:[{fieldtype:'HTML',fieldname:'matrix',options:body}],
                 primary_action_label:'保存长期策略',
                 primary_action() {
+                    const $btn = d.get_primary_btn();
+                    if ($btn.prop('disabled')) return;
+                    $btn.prop('disabled', true);
                     const policies = {};
                     d.$wrapper.find('.hf-long-policy-select').each(function(){ policies[$(this).attr('data-emp')] = $(this).val(); });
                     frappe.call({
                         method:'ashan_cn_procurement.services.housing_fund_policy_service.save_employee_housing_fund_policies', type:'POST',
                         args:{company:COMPANY, policies_json:JSON.stringify(policies), period_month:current_month},
-                        callback:function(r){ if(r.message && r.message.success){ frappe.show_alert({message:r.message.message,indicator:'green'}); d.hide(); load_qifu_employees(); load_housing_fund_tab(); load_tax_settlement_tab(); load_payroll_settlement(); } }
+                        callback:function(r){ if(r.message && r.message.success){ frappe.show_alert({message:escHtml(r.message.message),indicator:'green'}); d.hide(); load_qifu_employees(); load_housing_fund_tab(); load_tax_settlement_tab(); load_payroll_settlement(); } else { frappe.msgprint((r.message && escHtml(r.message.message)) || '保存长期策略失败，请重试。'); } },
+                        error:function(){ frappe.show_alert({message:'保存长期策略失败，请重试。', indicator:'red'}); },
+                        always:function(){ $btn.prop('disabled', false); }
                     });
                 }
             });
@@ -1686,12 +1714,17 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 primary_action(values) {
                     const empNo = String(values.employee || '').split('｜')[0].trim();
                     if (!empNo) return;
+                    const $btn = d.get_primary_btn();
+                    if ($btn.prop('disabled')) return;
+                    $btn.prop('disabled', true);
                     const isAuto = values.override_mode === '自动（取消例外）';
                     frappe.call({
                         method:isAuto ? 'ashan_cn_procurement.services.housing_fund_policy_service.delete_housing_fund_monthly_override' : 'ashan_cn_procurement.services.housing_fund_policy_service.save_housing_fund_monthly_override',
                         type:'POST',
                         args:isAuto ? {company:COMPANY,period_month:current_month,employee_no:empNo} : {company:COMPANY,period_month:current_month,employee_no:empNo,override_mode:values.override_mode,reason:values.reason || ''},
-                        callback:function(r){ if(r.message && r.message.success){ frappe.show_alert({message:r.message.message,indicator:'green'}); d.hide(); load_housing_fund_tab(); load_tax_settlement_tab(); load_payroll_settlement(); } }
+                        callback:function(r){ if(r.message && r.message.success){ frappe.show_alert({message:escHtml(r.message.message),indicator:'green'}); d.hide(); load_housing_fund_tab(); load_tax_settlement_tab(); load_payroll_settlement(); } else { frappe.msgprint((r.message && escHtml(r.message.message)) || '保存本月例外失败，请重试。'); } },
+                        error:function(){ frappe.show_alert({message:'保存本月例外失败，请重试。', indicator:'red'}); },
+                        always:function(){ $btn.prop('disabled', false); }
                     });
                 }
             });
@@ -1716,10 +1749,15 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     ],
                     primary_action_label:'保存比例与基数',
                     primary_action(values) {
+                        const $btn = d.get_primary_btn();
+                        if ($btn.prop('disabled')) return;
+                        $btn.prop('disabled', true);
                         frappe.call({
                             method:'ashan_cn_procurement.services.employee_salary_service.save_insurance_setting',type:'POST',
                             args:{company:COMPANY,year:year,data:JSON.stringify(values),period_month:current_month},
-                            callback:function(res){if(res.message&&res.message.success){frappe.show_alert({message:'公积金比例与基数已保存',indicator:'green'});d.hide();load_housing_fund_tab();load_tax_settlement_tab();load_payroll_settlement();}}
+                            callback:function(res){if(res.message&&res.message.success){frappe.show_alert({message:'公积金比例与基数已保存',indicator:'green'});d.hide();load_housing_fund_tab();load_tax_settlement_tab();load_payroll_settlement();} else {frappe.msgprint((res.message && escHtml(res.message.message)) || '保存失败，请重试。');}},
+                            error:function(){frappe.show_alert({message:'保存公积金比例与基数失败，请重试。',indicator:'red'});},
+                            always:function(){$btn.prop('disabled', false);}
                         });
                     }
                 });
@@ -1769,6 +1807,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     ],
                     primary_action_label: ' 保存社保公积金配置',
                     primary_action(values) {
+                        const $btn = d.get_primary_btn();
+                        if ($btn.prop('disabled')) return;
+                        $btn.prop('disabled', true);
                         frappe.call({
                             method: 'ashan_cn_procurement.services.employee_salary_service.save_insurance_setting',
                             args: {
@@ -1780,13 +1821,21 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                             type: 'POST',
                             callback: function(res) {
                                 if (res.message && res.message.success) {
-                                    frappe.show_alert({ message: res.message.message, indicator: 'green' });
+                                    frappe.show_alert({ message: escHtml(res.message.message), indicator: 'green' });
                                     d.hide();
                                     load_social_insurance_tab();
                                     load_housing_fund_tab();
                                     load_tax_settlement_tab();
                                     load_payroll_settlement();
+                                } else {
+                                    frappe.msgprint((res.message && escHtml(res.message.message)) || '保存社保公积金配置失败，请重试。');
                                 }
+                            },
+                            error: function() {
+                                frappe.show_alert({ message: '保存社保公积金配置失败，请检查权限或网络后重试。', indicator: 'red' });
+                            },
+                            always: function() {
+                                $btn.prop('disabled', false);
                             }
                         });
                     }
@@ -1838,6 +1887,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                             frappe.msgprint('申报累计周期起始月必须为 1-12。');
                             return;
                         }
+                        const $btn = d.get_primary_btn();
+                        if ($btn.prop('disabled')) return;
+                        $btn.prop('disabled', true);
                         frappe.call({
                             method: 'ashan_cn_procurement.services.employee_salary_service.save_tax_setting',
                             args: {
@@ -1850,10 +1902,18 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                             type: 'POST',
                             callback: function(res) {
                                 if (res.message && res.message.success) {
-                                    frappe.show_alert({ message: res.message.message, indicator: 'green' });
+                                    frappe.show_alert({ message: escHtml(res.message.message), indicator: 'green' });
                                     d.hide();
                                     load_tax_settlement_tab();
+                                } else {
+                                    frappe.msgprint((res.message && escHtml(res.message.message)) || '保存个税参数失败，请重试。');
                                 }
+                            },
+                            error: function() {
+                                frappe.show_alert({ message: '保存个税参数失败，请检查权限或网络后重试。', indicator: 'red' });
+                            },
+                            always: function() {
+                                $btn.prop('disabled', false);
                             }
                         });
                     }
@@ -1879,13 +1939,15 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
 
     function get_suggested_next_emp_no(list, prefix) {
         let maxSeq = 0;
-        const re = new RegExp(`^${prefix}(\d+)$`, 'i');
+        let maxWidth = 0;
+        const re = new RegExp(`^${prefix}(\\d+)$`, 'i');
         (list || []).forEach(emp => {
             const eno = String((emp && emp.employee_no) || '').trim();
             const m = eno.match(re);
             if (m) {
                 const seq = parseInt(m[1], 10);
                 if (seq > maxSeq) maxSeq = seq;
+                if (m[1].length > maxWidth) maxWidth = m[1].length;
             }
         });
         if (maxSeq === 0) {
@@ -1896,10 +1958,12 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 if (m) {
                     const seq = parseInt(m[1], 10);
                     if (seq > maxSeq) maxSeq = seq;
+                    if (m[1].length > maxWidth) maxWidth = m[1].length;
                 }
             });
         }
-        return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+        const padLen = maxWidth || 4;
+        return `${prefix}${String(maxSeq + 1).padStart(padLen, '0')}`;
     }
 
     // 新增/编辑员工档案弹窗
@@ -2383,6 +2447,7 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
     function open_add_insurance_adjustment_dialog() {
         frappe.call({
             method: 'ashan_cn_procurement.services.employee_salary_service.get_qifu_employees',
+            args: { company: COMPANY, period_month: current_month },
             callback: function(res) {
                 const emp_list = res.message || [];
                 const emp_options = emp_list.map(e => ({ label: `${e.employee_no} - ${e.employee_name} (${e.employee_type || '正式工'})`, value: e.employee_no }));
@@ -2399,6 +2464,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     ],
                     primary_action_label: '保存并加入社保台账',
                     primary_action(vals) {
+                        const $btn = d.get_primary_btn();
+                        if ($btn.prop('disabled')) return;
+                        $btn.prop('disabled', true);
                         frappe.call({
                             method: 'ashan_cn_procurement.services.payroll_settlement_service.save_social_insurance_adjustment',
                             type: 'POST',
@@ -2409,16 +2477,27 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                             },
                             callback: function(r) {
                                 if (r.message && r.message.success) {
-                                    frappe.show_alert({ message: r.message.message, indicator: 'green' });
+                                    frappe.show_alert({ message: escHtml(r.message.message), indicator: 'green' });
                                     d.hide();
                                     load_social_insurance_tab();
                                     load_payroll_settlement();
+                                } else {
+                                    frappe.msgprint((r.message && escHtml(r.message.message)) || '保存补缴记录失败，请重试。');
                                 }
+                            },
+                            error: function() {
+                                frappe.show_alert({ message: '保存社保补缴记录失败，请检查权限或网络后重试。', indicator: 'red' });
+                            },
+                            always: function() {
+                                $btn.prop('disabled', false);
                             }
                         });
                     }
                 });
                 d.show();
+            },
+            error: function() {
+                frappe.show_alert({ message: '读取祺富员工列表失败，请重试。', indicator: 'red' });
             }
         });
     }
@@ -2467,19 +2546,30 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     frappe.msgprint('缴费基数不能为负数。');
                     return;
                 }
+                const $btn = d.get_primary_btn();
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method:'ashan_cn_procurement.services.employee_salary_service.update_employee_contribution_base',
                     type:'POST',
                     args:{company:COMPANY, period_month:current_month, employee_no:employee_no, base_type:kind, amount:values.amount || 0, base_mode:values.base_mode},
                     callback:function(r) {
                         if (r.message && r.message.success) {
-                            frappe.show_alert({message:r.message.message, indicator:'green'});
+                            frappe.show_alert({message:escHtml(r.message.message), indicator:'green'});
                             d.hide();
                             load_qifu_employees();
                             if (isSS) load_social_insurance_tab(); else load_housing_fund_tab();
                             load_tax_settlement_tab();
                             load_calculation_center();
+                        } else {
+                            frappe.msgprint((r.message && escHtml(r.message.message)) || '保存缴费基数失败，请重试。');
                         }
+                    },
+                    error:function() {
+                        frappe.show_alert({message:'保存缴费基数失败，请检查权限或网络后重试。', indicator:'red'});
+                    },
+                    always:function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -2791,6 +2881,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 delete correction.employee; delete correction.period;
                 if (isNetMode) delete correction.gross_salary;
                 else delete correction.net_salary;
+                const $btn = d.get_primary_btn();
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method:'ashan_cn_procurement.services.payroll_settlement_service.save_history_payroll_input_correction',
                     type:'POST',
@@ -2804,11 +2897,19 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     freeze:true, freeze_message:'正在保存历史更正并提交后台任务...',
                     callback:function(r) {
                         if (r.message && r.message.success) {
-                            frappe.show_alert({message:r.message.message, indicator:'green'});
+                            frappe.show_alert({message:escHtml(r.message.message), indicator:'green'});
                             d.hide();
                             load_history_tab('full', current_history_employee);
                             load_calculation_center();
+                        } else {
+                            frappe.msgprint((r.message && escHtml(r.message.message)) || '保存历史更正失败，请重试。');
                         }
+                    },
+                    error:function() {
+                        frappe.show_alert({message:'保存历史更正失败，请检查权限或网络后重试。', indicator:'red'});
+                    },
+                    always:function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -3204,7 +3305,8 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     load_monthly_workflow_hub();
                     if (proof_type === 'salary') {
                         load_salary_distribution_tab();
-                        load_qifu_payroll_data();
+                        load_tax_settlement_tab();
+                        load_payroll_settlement();
                     } else if (proof_type === 'social_security') {
                         load_social_insurance_tab();
                     } else if (proof_type === 'housing_fund') {
@@ -3214,9 +3316,12 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     frappe.msgprint({
                         title: '删除失败',
                         indicator: 'red',
-                        message: r.message.message
+                        message: escHtml(r.message.message)
                     });
                 }
+            },
+            error: function() {
+                frappe.show_alert({ message: '删除凭证文件失败，请检查权限或网络后重试。', indicator: 'red' });
             }
         });
     }
@@ -3252,21 +3357,20 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                         title: ' 车间实发表导入成功',
                         indicator: 'green',
                         message: `
-                            <div style="font-size:13px; line-height:1.6;">
-                                ${r.message.message}<br><br>
+                            <div class="ashan-fs-13">
+                                ${escHtml(r.message.message)}<br><br>
                                 <strong>导入实发人数：</strong> ${r.message.total_imported || '—'} 人<br>
                                 <strong>实发总额（导入值）：</strong> ¥ ${Number(r.message.total_net_salary || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}<br>
                                 <strong>服务器状态：</strong> 已进入后台统一复核，最终税前/个税以“服务器计算中心”完成后的结果为准。<br>
-                                <strong>归档原件：</strong> <span style="color:#2563eb; font-weight:700;">${filename}</span>
+                                <strong>归档原件：</strong> <span class="ashan-text-blue ashan-fw-700">${escHtml(filename)}</span>
                             </div>
                         `
                     });
                     load_monthly_workflow_hub();
                     load_salary_distribution_tab();
-                    if (typeof load_qifu_payroll_data === 'function') load_qifu_payroll_data();
+                    load_payroll_settlement();
                     if (current_tab === 'tax') load_tax_settlement_tab();
-                    if (current_tab === 'settlement') load_payroll_settlement();
-        if (current_tab === 'history') load_history_tab();
+                    if (current_tab === 'history') load_history_tab();
                     if (on_complete) on_complete(true);
                 } else {
                     const msg = (r.message && r.message.message) || '处理 Excel 文件时发生错误，请检查文件格式！';
@@ -3293,7 +3397,7 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 frappe.msgprint({
                     title: ' 上传与解析失败',
                     indicator: 'red',
-                    message: `<div style="line-height:1.6; font-size:13px;">${error_msg}</div>`
+                    message: `<div class="ashan-fs-13">${escHtml(error_msg)}</div>`
                 });
                 if (on_complete) on_complete(false);
             }
@@ -3673,14 +3777,22 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
     $container.on("click", "#btn-wf-lock-action", function(e) {
         e.preventDefault();
         e.stopPropagation();
+        const $actionBtn = $(this);
+        const $headerBtn = $("#btn-qifu-header-lock");
+        if ($actionBtn.prop("disabled")) return;
+        const headerWasDisabled = $headerBtn.prop("disabled");
         const cur_m = $("#qifu-month-select").val() || current_month;
 
+        $actionBtn.prop("disabled", true);
+        $headerBtn.prop("disabled", true);
         frappe.show_alert({ message: ' 正在实时校验月度核算任务状态...', indicator: 'blue' });
 
         frappe.call({
             method: 'ashan_cn_procurement.services.payroll_settlement_service.get_monthly_workflow_status',
             args: { company: COMPANY, period_month: cur_m },
             callback: function(r) {
+                $actionBtn.prop("disabled", false);
+                $headerBtn.prop("disabled", headerWasDisabled);
                 if (!r.message) {
                     frappe.msgprint("获取月度核定状态失败，请刷新页面重试！");
                     return;
@@ -3692,23 +3804,36 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 if (wf.is_locked) {
                     frappe.confirm(
                         `<strong>【 当前发薪账期已封账锁定】</strong><br><br>
-                        核算公司：<strong>${COMPANY}</strong><br>
-                        核算月份：<span style="color:#2563eb; font-weight:800;">${cur_m}</span><br><br>
+                        核算公司：<strong>${escHtml(COMPANY)}</strong><br>
+                        核算月份：<span class="ashan-text-blue ashan-fw-800">${escHtml(cur_m)}</span><br><br>
                         当前月份所有明细已处于纯只读保护状态。<br>
                         是否需要执行【反审核/解锁】以恢复数据修改与重新计算权限？`,
                         function() {
                             frappe.prompt(
                                 [{ fieldname: 'reason', fieldtype: 'Small Text', label: '解锁/反审核原因 (必填)', reqd: 1 }],
                                 function(values) {
+                                    $actionBtn.prop("disabled", true);
+                                    $headerBtn.prop("disabled", true);
                                     frappe.call({
                                         method: 'ashan_cn_procurement.services.payroll_settlement_service.unlock_monthly_settlement',
                                         type: 'POST',
                                         args: { company: COMPANY, period_month: cur_m, reason: values.reason },
                                         callback: function(res) {
                                             if (res.message && res.message.success) {
-                                                frappe.msgprint({ title: ' 账期已反审核解锁', indicator: 'green', message: res.message.message });
+                                                frappe.msgprint({ title: ' 账期已反审核解锁', indicator: 'green', message: escHtml(res.message.message) });
                                                 load_monthly_workflow_hub();
+                                            } else {
+                                                frappe.msgprint((res.message && escHtml(res.message.message)) || '反审核解锁失败，请重试。');
                                             }
+                                        },
+                                        error: function() {
+                                            $actionBtn.prop("disabled", false);
+                                            $headerBtn.prop("disabled", false);
+                                            frappe.show_alert({ message: '反审核解锁失败，请检查权限或网络后重试。', indicator: 'red' });
+                                        },
+                                        always: function() {
+                                            $actionBtn.prop("disabled", false);
+                                            $headerBtn.prop("disabled", false);
                                         }
                                     });
                                 },
@@ -3729,23 +3854,25 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                 }
                 if (wf.task3_ss.status === 'mismatch') {
                     if (wf.task3_ss.period_valid === false && wf.task3_ss.file_url) {
-                        missing_steps.push(`• <strong>第 3 步 · 社保申报</strong>：<span style="color:#b91c1c;font-weight:700;">凭证所属期 ${(wf.task3_ss.detected_periods || []).join('、') || '无法识别'} 与核定期 ${cur_m} 对应的实际缴费期 ${wf.task3_ss.expected_period || '—'} 不一致。禁止最终核定封账。</span>`);
+                        const detectedSsPeriods = (wf.task3_ss.detected_periods || []).map(p => escHtml(p)).join('、') || '无法识别';
+                        missing_steps.push(`• <strong>第 3 步 · 社保申报</strong>：<span class="ashan-text-red ashan-fw-700">凭证所属期 ${detectedSsPeriods} 与核定期 ${escHtml(cur_m)} 对应的实际缴费期 ${escHtml(wf.task3_ss.expected_period || '—')} 不一致。禁止最终核定封账。</span>`);
                     } else {
                         const ss_diff = Number(wf.task3_ss.difference_amount != null ? wf.task3_ss.difference_amount : Math.abs(wf.task3_ss.parsed_amount - wf.task3_ss.sys_amount)).toLocaleString('zh-CN', {minimumFractionDigits:2});
-                        missing_steps.push(`• <strong>第 3 步 · 社保申报</strong>：<span style="color:#b91c1c;font-weight:700;">所属期已通过，但凭证合计 ¥${Number(wf.task3_ss.parsed_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 与系统核算 ¥${Number(wf.task3_ss.sys_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 不一致，差额 ¥${ss_diff}。</span>`);
+                        missing_steps.push(`• <strong>第 3 步 · 社保申报</strong>：<span class="ashan-text-red ashan-fw-700">所属期已通过，但凭证合计 ¥${Number(wf.task3_ss.parsed_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 与系统核算 ¥${Number(wf.task3_ss.sys_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 不一致，差额 ¥${escHtml(ss_diff)}。</span>`);
                     }
                 } else if (wf.task3_ss.status !== 'verified') {
-                    missing_steps.push(`• <strong>第 3 步 · 社保申报</strong>：请上传属于 <strong>${wf.task3_ss.expected_period || '次月'}</strong> 的社保 PDF/ZIP，并完成日期+金额双重核验。`);
+                    missing_steps.push(`• <strong>第 3 步 · 社保申报</strong>：请上传属于 <strong>${escHtml(wf.task3_ss.expected_period || '次月')}</strong> 的社保 PDF/ZIP，并完成日期+金额双重核验。`);
                 }
                 if (wf.task4_hf.status === 'mismatch') {
                     if (wf.task4_hf.period_valid === false && wf.task4_hf.file_url) {
-                        missing_steps.push(`• <strong>第 4 步 · 公积金凭证</strong>：<span style="color:#b91c1c;font-weight:700;">凭证所属期 ${(wf.task4_hf.detected_periods || []).join('、') || '无法识别'} 与核定期 ${cur_m} 对应的实际缴费期 ${wf.task4_hf.expected_period || '—'} 不一致。禁止最终核定封账。</span>`);
+                        const detectedHfPeriods = (wf.task4_hf.detected_periods || []).map(p => escHtml(p)).join('、') || '无法识别';
+                        missing_steps.push(`• <strong>第 4 步 · 公积金凭证</strong>：<span class="ashan-text-red ashan-fw-700">凭证所属期 ${detectedHfPeriods} 与核定期 ${escHtml(cur_m)} 对应的实际缴费期 ${escHtml(wf.task4_hf.expected_period || '—')} 不一致。禁止最终核定封账。</span>`);
                     } else {
                         const hf_diff = Number(wf.task4_hf.difference_amount != null ? wf.task4_hf.difference_amount : Math.abs(wf.task4_hf.parsed_amount - wf.task4_hf.sys_amount)).toLocaleString('zh-CN', {minimumFractionDigits:2});
-                        missing_steps.push(`• <strong>第 4 步 · 公积金凭证</strong>：<span style="color:#b91c1c;font-weight:700;">所属期已通过，但凭证合计 ¥${Number(wf.task4_hf.parsed_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 与系统核算 ¥${Number(wf.task4_hf.sys_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 不一致，差额 ¥${hf_diff}。</span>`);
+                        missing_steps.push(`• <strong>第 4 步 · 公积金凭证</strong>：<span class="ashan-text-red ashan-fw-700">所属期已通过，但凭证合计 ¥${Number(wf.task4_hf.parsed_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 与系统核算 ¥${Number(wf.task4_hf.sys_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})} 不一致，差额 ¥${escHtml(hf_diff)}。</span>`);
                     }
                 } else if (wf.task4_hf.status !== 'verified') {
-                    missing_steps.push(`• <strong>第 4 步 · 公积金凭证</strong>：请上传属于 <strong>${wf.task4_hf.expected_period || '次月'}</strong> 的公积金 PDF/ZIP，并完成日期+金额双重核验。`);
+                    missing_steps.push(`• <strong>第 4 步 · 公积金凭证</strong>：请上传属于 <strong>${escHtml(wf.task4_hf.expected_period || '次月')}</strong> 的公积金 PDF/ZIP，并完成日期+金额双重核验。`);
                 }
 
                 if (missing_steps.length > 0) {
@@ -3771,20 +3898,22 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
 
                 // 3. 前置任务全部就绪，弹出最终综合核定封账确认大弹窗
                 frappe.confirm(
-                    `<strong>【 前置任务全部就绪 · 执行最终薪酬核定并封账】</strong><br><br>
-                    核算公司：<strong>${COMPANY}</strong><br>
-                    核算月份：<span style="color:#2563eb; font-weight:800;">${cur_m}</span><br>
-                    核定在册：<span style="color:#059669; font-weight:700;">${Number(wf.task1_profile.active_count || 0)} 人</span><br><br>
-                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:8px 10px; font-size:12px; line-height:1.6;">
+                    `<strong>【前置任务全部就绪 · 执行最终薪酬核定并封账】</strong><br><br>
+                    核算公司：<strong>${escHtml(COMPANY)}</strong><br>
+                    核算月份：<span class="ashan-text-blue ashan-fw-800">${escHtml(cur_m)}</span><br>
+                    核定在册：<span class="ashan-text-green ashan-fw-700">${Number(wf.task1_profile.active_count || 0)} 人</span><br><br>
+                    <div class="ashan-dialog-note">
                         • 车间实发总盘：<strong>¥ ${Number(wf.task2_import.total_net || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}</strong><br>
                         • 社保申报总额：<strong>¥ ${Number(wf.task3_ss.parsed_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}</strong><br>
                         • 公积金缴存总额：<strong>¥ ${Number(wf.task4_hf.parsed_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}</strong>
                     </div><br>
-                    <span> 封账后效应：</span><br>
+                    <span>封账后效应：</span><br>
                     1. 本月 ${Number(wf.task1_profile.active_count || 0)} 名员工的薪酬快照、外部实发表、社保/公积金台账与个税申报表将<strong>全部进入只读保护，禁止随意篡改</strong>；<br>
-                    2. 系统将<strong>自动为您开启下月发薪账期【${wf.next_period_month}】的创建与写入权限</strong>，确保财务核算连续性。<br><br>
+                    2. 系统将<strong>自动为您开启下月发薪账期【${escHtml(wf.next_period_month)}】的创建与写入权限</strong>，确保财务核算连续性。<br><br>
                     确认立即执行最终核定封账吗？`,
                     function() {
+                        $actionBtn.prop("disabled", true);
+                        $headerBtn.prop("disabled", true);
                         frappe.call({
                             method: 'ashan_cn_procurement.services.payroll_settlement_service.execute_monthly_settlement_lock',
                             type: 'POST',
@@ -3792,23 +3921,39 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                             callback: function(lock_res) {
                                 if (lock_res.message && lock_res.message.success) {
                                     frappe.msgprint({
-                                        title: ' 最终核定封账成功',
+                                        title: '最终核定封账成功',
                                         indicator: 'green',
                                         message: `
-                                            <div style="font-size:13px; line-height:1.6;">
-                                                ${lock_res.message.message}<br><br>
-                                                <button class="btn btn-primary btn-sm" onclick="$('#qifu-month-select').val('${lock_res.message.next_period_month}').trigger('change'); cur_dialog.hide();">
-                                                     立即前往下月【${lock_res.message.next_period_month}】建账与录入
+                                            <div class="ashan-fs-13">
+                                                ${escHtml(lock_res.message.message)}<br><br>
+                                                <button class="btn btn-primary btn-sm" onclick="$('#qifu-month-select').val('${escHtml(lock_res.message.next_period_month)}').trigger('change'); cur_dialog.hide();">
+                                                     立即前往下月【${escHtml(lock_res.message.next_period_month)}】建账与录入
                                                 </button>
                                             </div>
                                         `
                                     });
                                     load_monthly_workflow_hub();
+                                } else {
+                                    frappe.msgprint((lock_res.message && escHtml(lock_res.message.message)) || '执行封账失败，请检查前置任务后重试。');
                                 }
+                            },
+                            error: function() {
+                                $actionBtn.prop("disabled", false);
+                                $headerBtn.prop("disabled", headerWasDisabled);
+                                frappe.show_alert({ message: '执行月度封账失败，请检查权限或网络后重试。', indicator: 'red' });
+                            },
+                            always: function() {
+                                $actionBtn.prop("disabled", false);
+                                $headerBtn.prop("disabled", headerWasDisabled);
                             }
                         });
                     }
                 );
+            },
+            error: function() {
+                $actionBtn.prop("disabled", false);
+                $headerBtn.prop("disabled", headerWasDisabled);
+                frappe.show_alert({ message: '获取月度核定状态失败，请检查权限或网络后重试。', indicator: 'red' });
             }
         });
     });
@@ -3993,20 +4138,6 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             render_calculation_task_log();
         }
     });
-    $(document).off("click", ".btn-retry-recalc").on("click", ".btn-retry-recalc", function() {
-        const taskName = $(this).attr('data-task');
-        if (!taskName) return;
-        frappe.call({
-            method:'ashan_cn_procurement.services.payroll_recalculation_service.retry_payroll_recalculation_task',
-            type:'POST', args:{task_name:taskName},
-            callback:function(r) {
-                if (r.message && r.message.success) {
-                    frappe.show_alert({message:r.message.message, indicator:'green'});
-                    load_calculation_center();
-                }
-            }
-        });
-    });
 
     // 4. Tab 1 员工母表操作
     $container.on("click", "#btn-qifu-employee-type-rules", open_qifu_employee_type_policy_dialog);
@@ -4189,8 +4320,8 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             return;
         }
         frappe.confirm(
-            `<strong>【 恢复员工在职状态】</strong><br><br>
-            员工：<strong>${emp_name} (${emp_no})</strong><br><br>
+            `<strong>【恢复员工在职状态】</strong><br><br>
+            员工：<strong>${escHtml(emp_name)} (${escHtml(emp_no)})</strong><br><br>
             确认撤销离职记录，恢复为正常在职员工吗？`,
             function() {
                 frappe.call({
@@ -4199,12 +4330,17 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     args: { employee_no: emp_no, company: COMPANY, period_month: current_month },
                     callback: function(r) {
                         if (r.message && r.message.success) {
-                            frappe.show_alert({ message: r.message.message, indicator: 'green' });
+                            frappe.show_alert({ message: escHtml(r.message.message), indicator: 'green' });
                             load_monthly_workflow_hub();
                             load_qifu_employees();
                             load_social_insurance_tab();
                             load_housing_fund_tab();
+                        } else {
+                            frappe.msgprint((r.message && escHtml(r.message.message)) || '撤销离职失败，请重试。');
                         }
+                    },
+                    error: function() {
+                        frappe.show_alert({ message: '撤销离职操作失败，请检查权限或网络后重试。', indicator: 'red' });
                     }
                 });
             }
@@ -4262,10 +4398,14 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
 
     // 兼容旧版入口：社保批处理仍保留；公积金不再建议用批量清零模拟月份规则。
     $container.on("click", "#btn-qifu-ss-batch-min", function() {
+        const $btn = $(this);
+        if ($btn.prop("disabled")) return;
+        $btn.prop("disabled", true);
         frappe.call({
             method: 'ashan_cn_procurement.services.employee_salary_service.get_insurance_setting',
             args: { company: COMPANY, year: current_month.split('-')[0] || 2026 },
             callback: function(settingResult) {
+                $btn.prop("disabled", false);
                 const setting = settingResult.message || {};
                 const minimum = fmtMoney(setting.ss_min_base || 0);
                 frappe.confirm(
@@ -4274,20 +4414,35 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     执行后，员工不再保存一份最低基数副本；今后只要在社保配置中调整最低基数，所有绑定员工都会自动联动。已经设为“自定义”的员工会切回最低基数。<br><br>
                     确认执行吗？`,
                     function() {
+                        if ($btn.prop("disabled")) return;
+                        $btn.prop("disabled", true);
                         frappe.call({
                             method: 'ashan_cn_procurement.services.employee_salary_service.set_qifu_social_security_batch',
                             type: 'POST',
                             args: { mode: 'min', period_month: current_month, company: COMPANY },
                             callback: function(r) {
                                 if (r.message && r.message.success) {
-                                    frappe.msgprint({ title: ' 已完成绑定', indicator: 'green', message: r.message.message });
+                                    frappe.msgprint({ title: ' 已完成绑定', indicator: 'green', message: escHtml(r.message.message) });
                                     load_qifu_employees();
                                     load_social_insurance_tab();
+                                } else {
+                                    frappe.msgprint((r.message && escHtml(r.message.message)) || '批量绑定社保最低缴费基数失败，请重试。');
                                 }
+                            },
+                            error: function() {
+                                $btn.prop("disabled", false);
+                                frappe.show_alert({ message: '批量绑定社保最低缴费基数失败，请检查权限或网络后重试。', indicator: 'red' });
+                            },
+                            always: function() {
+                                $btn.prop("disabled", false);
                             }
                         });
                     }
                 );
+            },
+            error: function() {
+                $btn.prop("disabled", false);
+                frappe.show_alert({ message: '读取年度社保配置失败，请检查权限或网络后重试。', indicator: 'red' });
             }
         });
     });
@@ -4309,8 +4464,8 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             $("#qifu-import-preview-tab2").show();
             $("#btn-import-confirm-tab2").prop('disabled', true);
             $("#qifu-import-badge-tab2").html(
-                `<div style="display:flex; align-items:center; justify-content:space-between;">
-                    <span> 正在智能预检【<strong>${file.name}</strong>】...</span>
+                `<div class="ashan-flex-between">
+                    <span> 正在智能预检【<strong>${escHtml(file.name)}</strong>】...</span>
                  </div>`
             );
 
@@ -4330,18 +4485,18 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                         const unmatched = Number(m.unmatched_count || 0);
                         const fuzzy = Number(m.fuzzy_matched_count || 0);
                         const canImport = !!m.is_period_matched && unmatched === 0;
-                        const diag = (m.diagnostics || []).length ? `<div style="margin-top:5px;color:#92400e;">${(m.diagnostics || []).join('；')}</div>` : '';
-                        const unmatchedTip = unmatched > 0 ? `<div style="margin-top:5px;color:#b91c1c;font-weight:700;">未匹配员工 ${unmatched} 人：${(m.unmatched_names || []).slice(0,8).join('、')}。请先在员工母表补充姓名别名或建档。</div>` : '';
-                        const periodTip = m.is_period_matched ? '' : `<div style="margin-top:5px;color:#b91c1c;font-weight:700;">${m.mismatch_message || '账期不匹配，请切换账期后重新预检。'}</div>`;
+                        const diag = (m.diagnostics || []).length ? `<div class="ashan-mt-2 ashan-text-amber">${(m.diagnostics || []).map(d => escHtml(d)).join('；')}</div>` : '';
+                        const unmatchedTip = unmatched > 0 ? `<div class="ashan-mt-2 ashan-text-red ashan-fw-700">未匹配员工 ${unmatched} 人：${(m.unmatched_names || []).slice(0,8).map(n => escHtml(n)).join('、')}。请先在员工母表补充姓名别名或建档。</div>` : '';
+                        const periodTip = m.is_period_matched ? '' : `<div class="ashan-mt-2 ashan-text-red ashan-fw-700">${escHtml(m.mismatch_message || '账期不匹配，请切换账期后重新预检。')}</div>`;
                         $("#qifu-import-badge-tab2").html(
-                            `<div><strong>${canImport ? ' 预检通过' : ' 预检完成，暂不可导入'}</strong> · 账期 <strong>${m.detected_period_month || '-'}</strong> · 模板 <strong>${m.schema_version || 'generic-compatible'}</strong> · 兼容度 <strong>${compatibility}%</strong></div>
-                             <div style="margin-top:4px;">源表人员 <strong>${m.employee_count}</strong> 人 · 母表匹配 <strong>${m.matched_count || 0}</strong> 人${fuzzy ? `（其中智能别名/一字差异 ${fuzzy} 人）` : ''} · 实发总盘 <strong>¥ ${Number(m.net_salary_total || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}</strong></div>${periodTip}${unmatchedTip}${diag}`
+                            `<div><strong>${canImport ? ' 预检通过' : ' 预检完成，暂不可导入'}</strong> · 账期 <strong>${escHtml(m.detected_period_month || '-')}</strong> · 模板 <strong>${escHtml(m.schema_version || 'generic-compatible')}</strong> · 兼容度 <strong>${compatibility}%</strong></div>
+                             <div class="ashan-mt-2">源表人员 <strong>${Number(m.employee_count || 0)}</strong> 人 · 母表匹配 <strong>${Number(m.matched_count || 0)}</strong> 人${fuzzy ? `（其中智能别名/一字差异 ${fuzzy} 人）` : ''} · 实发总盘 <strong>¥ ${Number(m.net_salary_total || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}</strong></div>${periodTip}${unmatchedTip}${diag}`
                         );
                         $("#btn-import-confirm-tab2").prop('disabled', !canImport);
                     } else {
                         const err = (res.message && res.message.message) || '预检 Excel 文件失败，请检查文件格式！';
                         $("#qifu-import-badge-tab2").html(
-                            `<span> 预检失败：${err}</span>`
+                            `<span> 预检失败：${escHtml(err)}</span>`
                         );
                     }
                 },
@@ -4351,11 +4506,20 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                         try {
                             const msgs = JSON.parse(res._server_messages);
                             error_msg = msgs.map(m => {
-                                try { return JSON.parse(m).message; } catch(e) { return m; }
+                                try {
+                                    const parsed = JSON.parse(m);
+                                    return escHtml(parsed && parsed.message != null ? parsed.message : m);
+                                } catch(e) {
+                                    return escHtml(m);
+                                }
                             }).join('<br>');
-                        } catch(e) {}
+                        } catch(e) {
+                            error_msg = escHtml(error_msg);
+                        }
                     } else if (res && res.exc) {
-                        error_msg = res.exc.split('\n').filter(Boolean).pop() || res.exc;
+                        error_msg = escHtml(res.exc.split('\n').filter(Boolean).pop() || res.exc);
+                    } else {
+                        error_msg = escHtml(error_msg);
                     }
                     $("#qifu-import-badge-tab2").html(
                         `<span> 预检失败：${error_msg}</span>`
@@ -4367,7 +4531,7 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             frappe.msgprint({
                 title: ' 读取文件失败',
                 indicator: 'red',
-                message: `无法读取本地文件【${file.name}】，请检查文件是否被占用或损坏！`
+                message: `无法读取本地文件【${escHtml(file.name)}】，请检查文件是否被占用或损坏！`
             });
         };
         reader.readAsDataURL(file);
@@ -4556,50 +4720,91 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
     $container.on("click", "#btn-export-accounting-xlsm", function() { export_excel_action("accounting_xlsm"); });
 
     // 全局委派模态框事件
-    $(document).off("click", "#btn-modal-export-dist").on("click", "#btn-modal-export-dist", function() { export_excel_action("distribution"); });
-    $(document).off("click", "#btn-modal-print-dist").on("click", "#btn-modal-print-dist", function() {
-        print_modal_report(`【${COMPANY}】${current_month} 薪资发放表`, `所属发薪账期: ${current_month}`, "table-modal-dist-sheet");
-    });
-    $(document).off("click", "#btn-modal-export-acc").on("click", "#btn-modal-export-acc", function() { export_excel_action("accounting"); });
-    $(document).off("click", "#btn-modal-print-acc").on("click", "#btn-modal-print-acc", function() {
-        print_modal_report(`【${COMPANY}】${current_month} 记账工资表`, `所属发薪账期: ${current_month}`, "table-modal-acc-sheet");
-    });
-    $(document).off("click", "#btn-modal-export-ins").on("click", "#btn-modal-export-ins", function() { export_excel_action("insurance"); });
-    $(document).off("click", "#btn-modal-print-ins").on("click", "#btn-modal-print-ins", function() {
-        print_modal_report(`【${COMPANY}】社会保险缴费明细表`, `核定发薪账期: ${current_month}`, "table-modal-ins-sheet");
-    });
-    $(document).off("click", "#btn-modal-export-hf").on("click", "#btn-modal-export-hf", function() { export_excel_action("housing_fund"); });
-    $(document).off("click", "#btn-modal-print-hf").on("click", "#btn-modal-print-hf", function() {
-        print_modal_report(`【${COMPANY}】住房公积金缴存明细表`, `核定发薪账期: ${current_month}`, "table-modal-hf-sheet");
-    });
-    $(document).off("click", "#btn-modal-export-tax").on("click", "#btn-modal-export-tax", function() { export_excel_action("tax", { tax_view_mode: "full_68" }); });
-    $(document).off("click", "#btn-modal-print-tax").on("click", "#btn-modal-print-tax", function() {
-        print_modal_report(`【${COMPANY}】个人所得税核定明细表`, `核定发薪账期: ${current_month}`, "table-modal-tax-sheet");
-    });
-    $(document).off("click", "#btn-modal-add-ss-adj").on("click", "#btn-modal-add-ss-adj", function() {
-        open_add_insurance_adjustment_dialog();
-    });
+    function bind_qifu_document_events() {
+        $(document).off("click.qifuWb", "#btn-modal-export-dist").on("click.qifuWb", "#btn-modal-export-dist", function() { export_excel_action("distribution"); });
+        $(document).off("click.qifuWb", "#btn-modal-print-dist").on("click.qifuWb", "#btn-modal-print-dist", function() {
+            print_modal_report(`【${COMPANY}】${current_month} 薪资发放表`, `所属发薪账期: ${current_month}`, "table-modal-dist-sheet");
+        });
+        $(document).off("click.qifuWb", "#btn-modal-export-acc").on("click.qifuWb", "#btn-modal-export-acc", function() { export_excel_action("accounting"); });
+        $(document).off("click.qifuWb", "#btn-modal-print-acc").on("click.qifuWb", "#btn-modal-print-acc", function() {
+            print_modal_report(`【${COMPANY}】${current_month} 记账工资表`, `所属发薪账期: ${current_month}`, "table-modal-acc-sheet");
+        });
+        $(document).off("click.qifuWb", "#btn-modal-export-ins").on("click.qifuWb", "#btn-modal-export-ins", function() { export_excel_action("insurance"); });
+        $(document).off("click.qifuWb", "#btn-modal-print-ins").on("click.qifuWb", "#btn-modal-print-ins", function() {
+            print_modal_report(`【${COMPANY}】社会保险缴费明细表`, `核定发薪账期: ${current_month}`, "table-modal-ins-sheet");
+        });
+        $(document).off("click.qifuWb", "#btn-modal-export-hf").on("click.qifuWb", "#btn-modal-export-hf", function() { export_excel_action("housing_fund"); });
+        $(document).off("click.qifuWb", "#btn-modal-print-hf").on("click.qifuWb", "#btn-modal-print-hf", function() {
+            print_modal_report(`【${COMPANY}】住房公积金缴存明细表`, `核定发薪账期: ${current_month}`, "table-modal-hf-sheet");
+        });
+        $(document).off("click.qifuWb", "#btn-modal-export-tax").on("click.qifuWb", "#btn-modal-export-tax", function() { export_excel_action("tax", { tax_view_mode: "full_68" }); });
+        $(document).off("click.qifuWb", "#btn-modal-print-tax").on("click.qifuWb", "#btn-modal-print-tax", function() {
+            print_modal_report(`【${COMPANY}】个人所得税核定明细表`, `核定发薪账期: ${current_month}`, "table-modal-tax-sheet");
+        });
+        $(document).off("click.qifuWb", "#btn-modal-add-ss-adj").on("click.qifuWb", "#btn-modal-add-ss-adj", function() {
+            open_add_insurance_adjustment_dialog();
+        });
 
-    // 删除特殊补缴
-    $(document).off("click", ".btn-del-ss-adj").on("click", ".btn-del-ss-adj", function() {
-        const adj_id = $(this).attr("data-id");
-        if (!adj_id) return;
-        frappe.confirm("确认要删除这笔社保特殊补缴/滞纳金记录吗？", function() {
-            frappe.call({
-                method: 'ashan_cn_procurement.services.payroll_settlement_service.delete_social_insurance_adjustment',
-                type: 'POST',
-                args: { company: COMPANY, period_month: current_month, adj_id: adj_id },
-                callback: function(r) {
-                    if (r.message && r.message.success) {
-                        frappe.show_alert({ message: r.message.message, indicator: 'green' });
-                        load_social_insurance_tab();
-                        load_tax_settlement_tab();
-                        load_payroll_settlement();
+        // 删除特殊补缴
+        $(document).off("click.qifuWb", ".btn-del-ss-adj").on("click.qifuWb", ".btn-del-ss-adj", function() {
+            const $delBtn = $(this);
+            if ($delBtn.data("busy")) return;
+            const adj_id = $delBtn.attr("data-id");
+            if (!adj_id) return;
+            frappe.confirm("确认要删除这笔社保特殊补缴/滞纳金记录吗？", function() {
+                $delBtn.data("busy", true);
+                frappe.call({
+                    method: 'ashan_cn_procurement.services.payroll_settlement_service.delete_social_insurance_adjustment',
+                    type: 'POST',
+                    args: { company: COMPANY, period_month: current_month, adj_id: adj_id },
+                    callback: function(r) {
+                        if (r.message && r.message.success) {
+                            frappe.show_alert({ message: escHtml(r.message.message), indicator: 'green' });
+                            load_social_insurance_tab();
+                            load_tax_settlement_tab();
+                            load_payroll_settlement();
+                        } else {
+                            frappe.msgprint((r.message && escHtml(r.message.message)) || '删除记录失败，请重试。');
+                        }
+                    },
+                    error: function() {
+                        frappe.show_alert({ message: '删除社保补缴记录失败，请检查权限或网络后重试。', indicator: 'red' });
+                    },
+                    always: function() {
+                        $delBtn.data("busy", false);
                     }
+                });
+            });
+        });
+
+        // 服务器计算任务重试（委派至 document，必须在 refresh_workbench 时恢复绑定）
+        $(document).off("click.qifuWb", ".btn-retry-recalc").on("click.qifuWb", ".btn-retry-recalc", function() {
+            const $btn = $(this);
+            if ($btn.prop('disabled')) return;
+            const taskName = $btn.attr('data-task');
+            if (!taskName) return;
+            $btn.prop('disabled', true);
+            frappe.call({
+                method:'ashan_cn_procurement.services.payroll_recalculation_service.retry_payroll_recalculation_task',
+                type:'POST', args:{task_name:taskName},
+                callback:function(r) {
+                    if (r.message && r.message.success) {
+                        frappe.show_alert({message:escHtml(r.message.message), indicator:'green'});
+                        load_calculation_center();
+                    } else {
+                        frappe.msgprint((r.message && escHtml(r.message.message)) || '重试计算任务失败，请重试。');
+                    }
+                },
+                error:function() {
+                    frappe.show_alert({message:'重试计算任务失败，请检查权限或网络后重试。', indicator:'red'});
+                },
+                always:function() {
+                    $btn.prop('disabled', false);
                 }
             });
         });
-    });
+    }
+    bind_qifu_document_events();
 
     // 初始化：先从后端查询允许的最大核算账期，再初始化月份选择器与数据加载
     // 业务规则：7月未封账 → 最大可选 2026-07（8月灰色不可选）；7月封账后 → 最大可选 2026-08
@@ -4726,13 +4931,10 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
             method: "ashan_cn_procurement.services.authorization_service.get_module_company_options",
             args: { module: "payroll" },
             callback: function(r) {
-                let companies = r.message || [];
                 // 铁律：祺富工作台严格物理隔离，仅承载祺富主体，绝对杜绝混入吉众
-                const qifu_companies = companies.filter(c => c.includes("祺富"));
-                if (qifu_companies.length) {
-                    companies = qifu_companies;
-                }
+                const companies = (r.message || []).filter(c => String(c || "").includes("祺富"));
                 if (!companies.length) {
+                    COMPANY = "";
                     frappe.msgprint("当前账号未获授祺富公司权限，无法加载薪酬数据。");
                     return;
                 }
@@ -4757,13 +4959,20 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
     init_company_context();
 
     // 后台计算完成后仅刷新当前可见业务区，避免整页刷新打断操作。
-    if (frappe.realtime && frappe.realtime.on) {
-        frappe.realtime.on('ashan_payroll_recalc_update', function(payload) {
-            if (!payload || payload.company !== COMPANY) return;
-            if (payload.period_month && payload.period_month !== current_month) return;
-            refresh_after_recalculation();
-        });
+    const handle_recalc_realtime = function(payload) {
+        if (!payload || payload.company !== COMPANY) return;
+        if (payload.period_month && payload.period_month !== current_month) return;
+        refresh_after_recalculation();
+    };
+    function bind_realtime_listener() {
+        if (frappe.realtime && frappe.realtime.on) {
+            if (frappe.realtime.off) {
+                frappe.realtime.off('ashan_payroll_recalc_update', handle_recalc_realtime);
+            }
+            frappe.realtime.on('ashan_payroll_recalc_update', handle_recalc_realtime);
+        }
     }
+    bind_realtime_listener();
     function start_recalc_poll() {
         if (recalculation_poll_timer) return;
         recalculation_poll_timer = setInterval(function() {
@@ -4869,6 +5078,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                     return row;
                 });
 
+                const $btn = d.get_primary_btn();
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.services.employee_salary_service.save_insurance_setting',
                     type: 'POST',
@@ -4887,6 +5099,12 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
                         load_housing_fund_tab();
                         load_tax_settlement_tab();
                         load_payroll_settlement();
+                    },
+                    error: function() {
+                        frappe.show_alert({ message: '保存用工性质规则失败，请检查权限或网络后重试。', indicator: 'red' });
+                    },
+                    always: function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -4896,6 +5114,18 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
 
     wrapper.refresh_workbench = function() {
         if (!COMPANY) return;
+        bind_qifu_document_events();
+        bind_realtime_listener();
+        $(window).off("resize.qifu").on("resize.qifu", function() {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(schedule_active_table_height, 80);
+        });
+        if (_skipInitialShow) {
+            _skipInitialShow = false;
+            start_recalc_poll();
+            schedule_active_table_height();
+            return;
+        }
         start_recalc_poll();
         refresh_active_tab_data();
         load_monthly_workflow_hub();
@@ -4903,6 +5133,22 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_load = function(wrapper) {
         schedule_active_table_height();
     };
     wrapper.stop_recalc_poll = stop_recalc_poll;
+    wrapper.cleanup = function() {
+        stop_recalc_poll();
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+        if (_activeTableHeightRaf) {
+            cancelAnimationFrame(_activeTableHeightRaf);
+            _activeTableHeightRaf = 0;
+        }
+        _loading_qifu_employees = false;
+        _loading_monthly_workflow = false;
+        $(window).off("resize.qifu");
+        $(document).off(".qifuWb");
+        if (frappe.realtime && frappe.realtime.off) {
+            frappe.realtime.off('ashan_payroll_recalc_update', handle_recalc_realtime);
+        }
+    };
     wrapper.__qifu_initialized = true;
 };
 
@@ -4913,7 +5159,9 @@ frappe.pages['qifu-hr-salary-workbench'].on_page_show = function(wrapper) {
 };
 
 frappe.pages['qifu-hr-salary-workbench'].on_page_hide = function(wrapper) {
-    if (wrapper && typeof wrapper.stop_recalc_poll === 'function') {
+    if (wrapper && typeof wrapper.cleanup === 'function') {
+        wrapper.cleanup();
+    } else if (wrapper && typeof wrapper.stop_recalc_poll === 'function') {
         wrapper.stop_recalc_poll();
     }
 };
