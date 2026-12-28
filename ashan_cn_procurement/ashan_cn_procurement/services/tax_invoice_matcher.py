@@ -31,7 +31,7 @@ def get_matching_purchase_invoices(invoice_nos):
 
 	return by_bill_no
 
-def update_tax_invoice_match_state(tax_inv_name_or_doc, matched_pis=None):
+def update_tax_invoice_match_state(tax_inv_name_or_doc, matched_pis=None, persist=True):
 	"""
 	根据匹配的 Purchase Invoice 列表更新 Tax Invoice 的业务状态与匹配状态
 	必须遵循【铁律强校验】：
@@ -49,23 +49,31 @@ def update_tax_invoice_match_state(tax_inv_name_or_doc, matched_pis=None):
 	if has_buyer_validation_error(doc.parse_warning):
 		doc.matched_purchase_invoice = None
 		doc.purchase_invoice_docstatus = None
-		doc.matched_at = None
+		if persist:
+			doc.matched_at = None
 		doc.match_status = "未匹配"
 		if doc.business_status != "已废弃":
 			doc.business_status = "待录入"
-		if hasattr(doc, "save") and not doc.flags.in_insert:
+		if persist and hasattr(doc, "save") and not doc.flags.in_insert:
 			doc.save(ignore_permissions=True)
 		return doc
 
 	inv_no = normalize_invoice_no(doc.invoice_no)
+	invoice_company = str(getattr(doc, "company", None) or "").strip()
 	if matched_pis is None:
-		pis = frappe.db.sql("""
-			SELECT name, bill_no, docstatus, supplier, company, grand_total, rounded_total, posting_date
-			FROM `tabPurchase Invoice`
-			WHERE docstatus < 2 AND bill_no = %s
-		""", (inv_no,), as_dict=True)
+		if invoice_company:
+			pis = frappe.db.sql("""
+				SELECT name, bill_no, docstatus, supplier, company, grand_total, rounded_total, posting_date
+				FROM `tabPurchase Invoice`
+				WHERE docstatus < 2 AND bill_no = %s AND company = %s
+			""", (inv_no, invoice_company), as_dict=True)
+		else:
+			pis = []
 	else:
-		pis = matched_pis
+		pis = [
+			pi for pi in matched_pis
+			if invoice_company and str(pi.get("company") or "").strip() == invoice_company
+		]
 
 	is_abandoned = (doc.business_status == "已废弃")
 	is_offset = (doc.business_status == "已对冲" and bool(doc.offset_invoice))
@@ -98,7 +106,8 @@ def update_tax_invoice_match_state(tax_inv_name_or_doc, matched_pis=None):
 			pi = exact_amount_pis[0]
 			doc.matched_purchase_invoice = pi.get("name")
 			doc.purchase_invoice_docstatus = "已提交" if pi.get("docstatus") == 1 else "草稿"
-			doc.matched_at = now_datetime()
+			if persist:
+				doc.matched_at = now_datetime()
 
 			if is_abandoned:
 				doc.match_status = "废弃冲突"
@@ -110,7 +119,8 @@ def update_tax_invoice_match_state(tax_inv_name_or_doc, matched_pis=None):
 			pi = exact_amount_pis[0]
 			doc.matched_purchase_invoice = pi.get("name")
 			doc.purchase_invoice_docstatus = "已提交" if pi.get("docstatus") == 1 else "草稿"
-			doc.matched_at = now_datetime()
+			if persist:
+				doc.matched_at = now_datetime()
 
 			if is_abandoned:
 				doc.match_status = "废弃冲突"
@@ -122,12 +132,13 @@ def update_tax_invoice_match_state(tax_inv_name_or_doc, matched_pis=None):
 			pi, pi_amt = mismatched_amount_pis[0]
 			doc.matched_purchase_invoice = pi.get("name")
 			doc.purchase_invoice_docstatus = "已提交" if pi.get("docstatus") == 1 else "草稿"
-			doc.matched_at = now_datetime()
+			if persist:
+				doc.matched_at = now_datetime()
 			doc.match_status = "金额不符"
 			if not is_abandoned and not is_offset:
 				doc.business_status = "待录入"
 
-	if hasattr(doc, "save") and not doc.flags.in_insert:
+	if persist and hasattr(doc, "save") and not doc.flags.in_insert:
 		doc.flags.ignore_links = True
 		doc.save(ignore_permissions=True)
 
@@ -308,7 +319,7 @@ def reconcile_tax_invoice_matches():
 	"""
 	每日调度兜底：全量核对税局发票与 Purchase Invoice 的匹配状态及红冲对冲
 	"""
-	tax_invs = frappe.get_all("Tax Invoice", fields=["name", "invoice_no", "business_status", "matched_purchase_invoice", "match_status", "offset_invoice"])
+	tax_invs = frappe.get_all("Tax Invoice", fields=["name", "invoice_no", "company", "business_status", "matched_purchase_invoice", "match_status", "offset_invoice"])
 	if not tax_invs:
 		return
 
@@ -317,7 +328,10 @@ def reconcile_tax_invoice_matches():
 
 	for ti in tax_invs:
 		inv_no = normalize_invoice_no(ti.invoice_no)
-		pis = matched_map.get(inv_no, [])
+		pis = [
+			pi for pi in matched_map.get(inv_no, [])
+			if str(pi.get("company") or "").strip() == str(ti.company or "").strip()
+		]
 		update_tax_invoice_match_state(ti.name, matched_pis=pis)
 
 	# 触发红冲自动对冲

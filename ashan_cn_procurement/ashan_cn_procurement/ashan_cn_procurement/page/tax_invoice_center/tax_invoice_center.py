@@ -243,7 +243,7 @@ def get_tax_invoices(filters=None, start=0, page_length=50):
 			from ashan_cn_procurement.services.tax_invoice_matcher import update_tax_invoice_match_state
 			healed_map = {}
 			for ti_name in stale_tis:
-				healed_doc = update_tax_invoice_match_state(ti_name)
+				healed_doc = update_tax_invoice_match_state(ti_name, persist=False)
 				if healed_doc:
 					healed_map[ti_name] = healed_doc
 			for inv in invoices:
@@ -423,6 +423,7 @@ def get_tax_invoice_detail(invoice_no):
 	data["matched_supplier_name"] = (matched_supp.supplier_name or matched_supp.name) if matched_supp else ""
 	data["other_supplier"] = "其他供应商"
 	data["can_create_supplier"] = bool(frappe.has_permission("Supplier", "create"))
+
 	try:
 		from ashan_cn_procurement.services.procurement_picker_service import build_document_traceability
 		trace = build_document_traceability("Tax Invoice", doc.name, root_doc=doc)
@@ -698,27 +699,54 @@ def get_settings():
 
 @frappe.whitelist(methods=["POST"])
 def save_settings(settings_data):
-	"""保存发票设置"""
+	"""保存发票设置（按传入字段增量更新，避免覆盖未在弹窗展示的子表）"""
 	assert_module_access("tax_invoice", "configure")
 	if isinstance(settings_data, str):
 		settings_data = frappe.parse_json(settings_data) or {}
+	if not isinstance(settings_data, dict):
+		frappe.throw(_("发票设置参数格式无效"))
+
+	# Company recognition and fuel-item mappings are global shared policy.
+	# Only the platform administrator may change them; a company-scoped module
+	# manager must not alter ingestion or settlement behavior for another entity.
+	mapping_fields = {"company_mappings", "fuel_mappings"}
+	if mapping_fields.intersection(settings_data):
+		if frappe.session.user != "Administrator" and not frappe.has_role("System Manager"):
+			frappe.throw(_("公司识别与油号物料映射为全局规则，仅系统管理员可配置。"), frappe.PermissionError)
 
 	settings = frappe.get_single("Tax Invoice Settings")
-	settings.auto_cleanup_enabled = 1 if settings_data.get("auto_cleanup_enabled") else 0
-	settings.pdf_retention_days = cint(settings_data.get("pdf_retention_days") or 730)
-	settings.cleanup_reference = settings_data.get("cleanup_reference") or "发票日期"
-	settings.pdf_parser_enabled = 1 if settings_data.get("pdf_parser_enabled") else 0
-	settings.max_files_per_batch = cint(settings_data.get("max_files_per_batch") or 200)
+	if "auto_cleanup_enabled" in settings_data:
+		settings.auto_cleanup_enabled = 1 if settings_data.get("auto_cleanup_enabled") else 0
+	if "pdf_retention_days" in settings_data:
+		settings.pdf_retention_days = cint(settings_data.get("pdf_retention_days") or 730)
+	if "cleanup_reference" in settings_data:
+		settings.cleanup_reference = settings_data.get("cleanup_reference") or "发票日期"
+	if "pdf_parser_enabled" in settings_data:
+		settings.pdf_parser_enabled = 1 if settings_data.get("pdf_parser_enabled") else 0
+	if "max_files_per_batch" in settings_data:
+		settings.max_files_per_batch = cint(settings_data.get("max_files_per_batch") or 200)
 
-	settings.set("company_mappings", [])
-	for m in settings_data.get("company_mappings", []):
-		settings.append("company_mappings", {
-			"company": m.get("company"),
-			"buyer_name": m.get("buyer_name"),
-			"buyer_tax_id": m.get("buyer_tax_id")
-		})
+	if "company_mappings" in settings_data and isinstance(settings_data.get("company_mappings"), list):
+		settings.set("company_mappings", [])
+		for m in settings_data.get("company_mappings") or []:
+			settings.append("company_mappings", {
+				"company": m.get("company"),
+				"buyer_name": m.get("buyer_name"),
+				"buyer_tax_id": m.get("buyer_tax_id"),
+			})
 
-	settings.save(ignore_permissions=True)
+	if "fuel_mappings" in settings_data and isinstance(settings_data.get("fuel_mappings"), list):
+		settings.set("fuel_mappings", [])
+		for fm in settings_data.get("fuel_mappings") or []:
+			settings.append("fuel_mappings", {
+				"fuel_type": fm.get("fuel_type"),
+				"fuel_grade": fm.get("fuel_grade"),
+				"item_code": fm.get("item_code"),
+				"uom": fm.get("uom") or "升",
+				"enabled": 1 if fm.get("enabled", 1) else 0,
+			})
+
+	settings.save()
 	return {"ok": True}
 
 @frappe.whitelist(methods=["POST"])
