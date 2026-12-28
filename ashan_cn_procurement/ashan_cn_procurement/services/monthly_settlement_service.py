@@ -495,9 +495,20 @@ def create_monthly_settlement_receipt_bundle(
                 )
             )
 
-        tax_rate = flt(row.get("tax_rate") or 13.0)
-        tax_amount = flt(row.get("tax_amount") or (amount * (tax_rate / 100.0)))
-        total_amount = flt(row.get("total_amount") or (amount + tax_amount))
+        raw_tax_rate = row.get("tax_rate")
+        tax_rate = flt(raw_tax_rate) if (raw_tax_rate is not None and raw_tax_rate != "") else 13.0
+        raw_tax_amount = row.get("tax_amount")
+        tax_amount = (
+            flt(raw_tax_amount, 2)
+            if (raw_tax_amount is not None and raw_tax_amount != "")
+            else flt(amount * (tax_rate / 100.0), 2)
+        )
+        raw_total_amount = row.get("total_amount")
+        total_amount = (
+            flt(raw_total_amount, 2)
+            if (raw_total_amount is not None and raw_total_amount != "")
+            else flt(amount + tax_amount, 2)
+        )
 
         item_wh = (row.get("warehouse") or "").strip() or warehouse
 
