@@ -863,6 +863,74 @@
       "permission_guard": "assert_doctype_permission('Item', 'create')",
       "company_scope": "not-applicable (Item is global master)",
       "reason": "Pre-approve signature update for WL-###### autocode Item creation endpoint in reimbursement_picker_service.py."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.get_permission_center_bootstrap",
+      "domain": "security",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager')",
+      "company_scope": "not-applicable (System Manager global bootstrap across all DB companies)",
+      "reason": "Load live ERPNext 16 companies, pages, workspaces, employees, users, user permissions, Restricted Access Groups, audit timeline, and R4 baseline status for the Permission Center workbench."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.save_permission_group",
+      "domain": "security",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager') plus explicit tier/member validation and atomic Role Profile / Custom DocPerm / Page.roles sync",
+      "company_scope": "derived from Employee.company on initial member addition (never overwrites existing User Permissions)",
+      "reason": "Create or update a unified Restricted Access Group with two-tier (manager/staff) four-level page matrix, confidential/stock-masking toggles, and Frappe role/permission synchronization."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.delete_permission_group",
+      "domain": "security",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager') plus unbind Role Profiles / Page.roles / Custom DocPerm before deletion",
+      "company_scope": "not-applicable (permission group management)",
+      "reason": "Safely unbind and delete or deactivate a Restricted Access Group and record a persistent audit entry."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.save_user_permission_scope",
+      "domain": "security",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager') plus strict single-user User Permission(allow='Company') and User.role_profiles update",
+      "company_scope": "required (validates non-empty Company names against tabCompany without touching unrelated users)",
+      "reason": "Update an individual user's superposed business permission groups and single/multi-company User Permission scope."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.batch_assign_permission_group",
+      "domain": "security",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager') plus per-user Role Profile superposition and default Company scope backfill when absent",
+      "company_scope": "derived from Employee.company when user has no existing Company User Permission",
+      "reason": "Batch-assign a permission group and tier (manager/staff) to selected employees/users while preserving existing company scopes."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.simulate_permission_sandbox",
+      "domain": "security",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager')",
+      "company_scope": "required (evaluates requested company against target user's User Permission scope)",
+      "reason": "Simulate server-side page tier, company scope, stock amount masking, confidential access, and HTTP 200/403 verdict for a target user, page, company, and action."
     }
   ]
 }

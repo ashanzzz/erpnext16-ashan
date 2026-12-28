@@ -152,7 +152,8 @@
       "label": "权限和公司范围",
       "path_globs": [
         "ashan_cn_procurement/ashan_cn_procurement/services/authorization_service.py",
-        "ashan_cn_procurement/ashan_cn_procurement/services/permission_query_service.py"
+        "ashan_cn_procurement/ashan_cn_procurement/services/permission_query_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/**"
       ]
     },
     {
@@ -186,6 +187,7 @@
       "path_globs": [
         "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
         "ashan_cn_procurement/ashan_cn_procurement/patches.txt",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_7/**",
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/**",
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/report/**",
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/workspace/**"
