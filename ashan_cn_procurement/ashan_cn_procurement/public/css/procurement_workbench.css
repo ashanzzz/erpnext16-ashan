@@ -1364,18 +1364,25 @@
 
 /* 13列全功能物料表规范 (含 UOM 单位列) */
 .picker-modal-item-table.picker-table-13cols th:nth-child(1) { width: 36px; min-width: 36px; max-width: 36px; text-align: center; }
-.picker-modal-item-table.picker-table-13cols th:nth-child(2) { width: 10%; min-width: 85px; } /* 物料代码 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(3) { width: 12%; min-width: 100px; } /* 物料名称 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(4) { width: 9%; min-width: 80px; } /* 规格 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(5) { width: 5%; min-width: 50px; text-align: center; } /* 单位 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(6) { width: 6.5%; min-width: 65px; text-align: right; } /* 数量 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(7) { width: 6.5%; min-width: 65px; text-align: right; } /* 价格 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(8) { width: 7.5%; min-width: 70px; text-align: right; } /* 不含税金额 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(9) { width: 6.5%; min-width: 68px; text-align: right; } /* 税率 % */
-.picker-modal-item-table.picker-table-13cols th:nth-child(10) { width: 6.5%; min-width: 65px; text-align: right; } /* 税额 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(11) { width: 7.5%; min-width: 70px; text-align: right; } /* 含税总价 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(12) { width: auto; min-width: 130px; } /* 备注 */
-.picker-modal-item-table.picker-table-13cols th:nth-child(13) { width: 80px; min-width: 80px; text-align: center; } /* 操作 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(2) { width: 8%; min-width: 78px; } /* 物料代码 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(3) { width: 10%; min-width: 94px; } /* 物料名称 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(4) { width: 10%; min-width: 96px; } /* 规格 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(5) { width: 4.5%; min-width: 44px; text-align: center; } /* 单位 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(6) { width: 6.5%; min-width: 70px; text-align: right; } /* 数量 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(7) { width: 7.5%; min-width: 84px; text-align: right; } /* 价格 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(8) { width: 8.5%; min-width: 94px; text-align: right; } /* 不含税金额 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(9) { width: 5.5%; min-width: 58px; text-align: right; } /* 税率 % */
+.picker-modal-item-table.picker-table-13cols th:nth-child(10) { width: 7.5%; min-width: 84px; text-align: right; } /* 税额 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(11) { width: 8.5%; min-width: 96px; text-align: right; } /* 含税总价 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(12) { width: auto; min-width: 120px; } /* 备注 */
+.picker-modal-item-table.picker-table-13cols th:nth-child(13) { width: 64px; min-width: 64px; text-align: center; } /* 操作 */
+
+.picker-modal-item-table.picker-table-13cols td {
+    padding: 0 5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 /* 报销发票清单表 (7列) */
 .picker-modal-item-table.picker-table-invoices th:nth-child(1) { width: 36px; min-width: 36px; max-width: 36px; text-align: center; }

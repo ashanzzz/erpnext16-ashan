@@ -1540,6 +1540,12 @@ class ProcurementOrderPickerCenter {
             return `<span class="font-mono">${frappe.utils.escape_html(val)}</span>`;
         };
 
+        const render_supplier_cell = (value, emphasize = false) => {
+            const supplier = String(value || "-");
+            const safeSupplier = frappe.utils.escape_html(supplier);
+            return `<td class="picker-col-supplier" title="${safeSupplier}">${emphasize ? `<strong>${safeSupplier}</strong>` : safeSupplier}</td>`;
+        };
+
         const build_row_html = (r, idx) => {
             const key = this.get_row_key(r);
             const is_selected = this.selected_map.has(key);
@@ -1641,7 +1647,7 @@ class ProcurementOrderPickerCenter {
                             </td>
                             <td class="picker-col-date">${r.transaction_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-date">${r.schedule_date || "-"}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.items_count || 0}</td>
@@ -1660,7 +1666,7 @@ class ProcurementOrderPickerCenter {
                             </td>
                             <td class="picker-col-date">${r.transaction_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-item-code"><strong>${frappe.utils.escape_html(r.item_code)}</strong></td>
                             <td class="picker-col-name">${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
@@ -1685,7 +1691,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Material Request" data-name="${r.mr_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.mr_name)}</span></td>
                             <td class="picker-col-date">${r.transaction_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                            ${render_supplier_cell(r.supplier)}
                             <td class="picker-col-dept">${frappe.utils.escape_html(r.department || "-")}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || r.item_count || 0}</td>
@@ -1699,7 +1705,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Material Request" data-name="${r.mr_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.mr_name)}</span></td>
                             <td class="picker-col-date">${r.transaction_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                            ${render_supplier_cell(r.supplier)}
                             <td class="picker-col-item-code"><strong>${frappe.utils.escape_html(r.item_code)}</strong></td>
                             <td class="picker-col-name">${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
@@ -1725,7 +1731,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Receipt" data-name="${r.pr_name}" title="点击查看入库单详情">${frappe.utils.escape_html(r.pr_name)}</span></td>
                             <td class="picker-col-date">${r.posting_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.items_count || 0}</td>
@@ -1741,7 +1747,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Receipt" data-name="${r.pr_name}" title="点击查看入库单详情">${frappe.utils.escape_html(r.pr_name)}</span></td>
                             <td class="picker-col-date">${r.posting_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-item-code"><strong>${frappe.utils.escape_html(r.item_code)}</strong></td>
                             <td class="picker-col-name">${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
@@ -1764,7 +1770,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Order" data-name="${r.po_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.po_name)}</span></td>
                             <td class="picker-col-date">${r.po_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || 0}</td>
@@ -1780,7 +1786,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Order" data-name="${r.po_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.po_name)}</span></td>
                             <td class="picker-col-date">${r.po_date || "-"}</td>
                             <td class="picker-col-status">${status_badge}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-name">${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
                             <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
@@ -1806,7 +1812,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看发票详情">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
                             <td class="picker-col-status">${this.format_doc_status("Purchase Invoice", r.status, r.docstatus, r)}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
                             <td class="picker-col-status">${inv_type_badge}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
@@ -1823,7 +1829,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看发票详情">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
                             <td class="picker-col-item-code"><span class="ashan-tag-badge">${frappe.utils.escape_html(r.item_code)}</span></td>
                             <td class="picker-col-name">${frappe.utils.escape_html(r.item_name || "")}</td>
@@ -1852,7 +1858,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname">${src_doc_cell}</td>
                             <td class="picker-col-date">${r.pr_date || r.po_date || "-"}</td>
-                            <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                            ${render_supplier_cell(r.supplier)}
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.unbilled_item_count || 0}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.pending_qty).toFixed(2)}</strong></td>
@@ -1866,7 +1872,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname">${src_doc_cell}</td>
                             <td class="picker-col-date">${r.pr_date || r.po_date || "-"}</td>
-                            <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                            ${render_supplier_cell(r.supplier)}
                             <td class="picker-col-name"><span class="ashan-tag-badge">${frappe.utils.escape_html(r.item_code)}</span> ${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
                             <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
@@ -1905,7 +1911,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-user"><strong>${frappe.utils.escape_html(r.applicant || "-")}</strong></td>
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.source_pi}">${frappe.utils.escape_html(r.source_pi)}</span></td>
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-date">${r.bill_date || "-"}</td>
                             <td class="picker-col-doc-details col-w-fluid">${doc_badges(r.remarks || r.purpose || "-")}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.invoice_amount)}</td>
@@ -1923,7 +1929,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                            ${render_supplier_cell(r.supplier)}
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
                             <td class="picker-col-status">${inv_type_badge}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
@@ -1942,7 +1948,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                            ${render_supplier_cell(r.supplier)}
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
                             <td class="picker-col-name"><span class="ashan-tag-badge">${frappe.utils.escape_html(r.item_code)}</span> ${frappe.utils.escape_html(r.item_name || "")}</td>
                             <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
@@ -1969,7 +1975,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Payment Entry" data-name="${r.pe_name}" title="点击查看付款单详情">${frappe.utils.escape_html(r.pe_name)}</span></td>
                             <td class="picker-col-date">${r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-warehouse col-w-bank">${frappe.utils.escape_html(r.paid_from || "-")}</td>
                             <td class="picker-col-status"><span class="ashan-status-badge ashan-status-blue">${frappe.utils.escape_html(r.mode_of_payment || "电汇")}</span></td>
                             <td class="picker-col-doc-details col-w-fluid">${sub_btn}</td>
@@ -1981,7 +1987,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Payment Entry" data-name="${r.pe_name}" title="点击查看付款单详情">${frappe.utils.escape_html(r.pe_name)}</span></td>
                             <td class="picker-col-date">${r.posting_date || "-"}</td>
                             <td class="picker-col-status">${this.format_doc_status("Payment Entry", r.status, r.docstatus, r)}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-warehouse col-w-bank">${frappe.utils.escape_html(r.paid_from || "-")}</td>
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.reference_name}">${frappe.utils.escape_html(r.reference_name)}</span> ${r.bill_no ? `<span class="ashan-tag-badge ashan-tag-blue">${frappe.utils.escape_html(r.bill_no)}</span>` : ''}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
@@ -2003,7 +2009,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Reimbursement Request" data-name="${frappe.utils.escape_html(r.rr_name)}" title="点击查看整算单详情">${frappe.utils.escape_html(r.rr_name)}</span></td>
                             <td class="picker-col-date">${r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier"><strong>${supTxt}</strong></td>
+                            <td class="picker-col-supplier" title="${frappe.utils.escape_html(r.supplier || "-")}"><strong>${supTxt}</strong></td>
                             <td class="picker-col-bill-no col-w-bill-no"><span class="ashan-cell-muted">${frappe.utils.escape_html(r.purpose || "-")}</span></td>
                             <td class="picker-col-doc-details col-w-fluid">${piBtn}</td>
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.grand_total)}</strong></td>
@@ -2021,7 +2027,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看发票详情">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.grand_total)}</strong></td>
@@ -2044,7 +2050,7 @@ class ProcurementOrderPickerCenter {
                         tr_html += `
                             <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}" title="点击查看发票详情">${frappe.utils.escape_html(r.pi_name)}</span></td>
                             <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
-                            <td class="picker-col-supplier"><strong>${frappe.utils.escape_html(r.supplier || "-")}</strong></td>
+                            ${render_supplier_cell(r.supplier, true)}
                             <td class="picker-col-bill-no col-w-bill-no">${render_bill_no_cell(r.bill_no)}</td>
                             <td class="picker-col-warehouse col-w-bank">${bank_info}</td>
                             <td class="picker-col-doc-details col-w-fluid">${doc_badges(r.custom_doc_details || r.item_name)}</td>
