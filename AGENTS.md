@@ -269,7 +269,7 @@
 | **【结构变更】全量代码热同步与迁移** | `python scripts/sync_and_migrate.py` | 仅在修改 DocType 表结构或补丁时执行全量迁移与服务重启 |
 | **样式治理门禁检查** | `python scripts/verify_ui_style_governance.py` | 确保 0 新增内联样式，内联样式总数低于基线上限 |
 | **吉众薪酬工作台验收**| `python scripts/verify_jizhong_live_playwright.py` | Playwright 实机测试吉众薪酬工作台、确认表与宽表滚动 |
-| **个税功能回归测试** | `python test_china_tax_integration.py` | 验证 7 级预扣税率与 VBA 闭式倒推 1:1 对齐 |
+| **个税功能回归测试** | `python ashan_cn_procurement/ashan_cn_procurement/tests/test_china_iit_engine.py` | 验证 7 级预扣税率与 VBA 闭式倒推 1:1 对齐 |
 | **代码提交与推送** | `git add -A; git commit -m "..."; git push origin main` | 仅在实机验证 0 报错后执行提交推送 |
 
 <!-- BEGIN ASHAN HARD GUARDRAILS -->
