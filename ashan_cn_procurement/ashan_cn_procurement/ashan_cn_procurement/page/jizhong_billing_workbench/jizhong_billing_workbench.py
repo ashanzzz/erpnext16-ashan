@@ -4,7 +4,11 @@
 import frappe
 from frappe import _
 from frappe.utils import cint
-from ashan_cn_procurement.services.authorization_service import can_manage_bill_folding
+from ashan_cn_procurement.services.authorization_service import (
+    assert_company_access,
+    assert_page_access,
+    can_manage_bill_folding,
+)
 from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
 from ashan_cn_procurement.services.billing_recurring_service import (
     build_company_account_ledgers,
@@ -29,8 +33,10 @@ def get_jizhong_billing_data(period_month=None, end_month=None):
     3. 穿透关联报销整算单与采购发票，支持部分付款比例（如 50%款）及整算单折叠；
     4. 吉众专属：未折叠现金有票五金供应商分录归入「五金」页签，并在原现金账户按月合并为「五金一批」。
     """
+    assert_page_access("jizhong-billing-workbench", "read")
     assert_doctype_permission("Purchase Invoice", "read")
     company = "天津吉众科技有限公司"
+    assert_company_access(company)
     start_p, end_p, start_date, end_date, is_range, period_label = normalize_period_range(period_month, end_month)
 
     ledger_data = build_company_account_ledgers(
@@ -96,7 +102,9 @@ def create_quick_jizhong_expense(
     party=None,
 ):
     """吉众账单录单通道：支持普通快捷支出、账户内部互转与外部收入过账。"""
+    assert_page_access("jizhong-billing-workbench", "write")
     company_name = "天津吉众科技有限公司"
+    assert_company_access(company_name)
     mode = str(entry_mode or "expense").strip()
     if mode == "internal_transfer":
         return create_billing_transfer_voucher(
@@ -140,10 +148,12 @@ def create_quick_jizhong_expense(
 @frappe.whitelist(methods=["POST"])
 def toggle_jizhong_billing_lock(period_month=None, lock=1):
     """月度账单核定锁定与反审核解锁状态机。"""
+    assert_page_access("jizhong-billing-workbench", "lock")
     assert_doctype_permission("Purchase Invoice", "write")
     if "~" in str(period_month or ""):
         frappe.throw(_("跨月区间汇总模式不支持直接封账，请切换回单月后再核定封账。"))
     company = "天津吉众科技有限公司"
+    assert_company_access(company)
     period = _normalize_period(period_month)
     closing_name = f"INV-CLOSE-{company}-{period}"
     is_lock = 1 if cint(lock) else 0

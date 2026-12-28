@@ -7,8 +7,63 @@ import frappe
 from frappe import _
 from frappe.utils import flt, cint, getdate, today, strip_html
 from ashan_cn_procurement.reimbursement.service import resolve_rr_expense_mode
-from ashan_cn_procurement.services.authorization_service import assert_company_access
+from ashan_cn_procurement.services.authorization_service import (
+    assert_company_access,
+    can_access_page,
+    can_view_confidential_expenses,
+    get_allowed_companies,
+)
 from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
+
+CONFIDENTIAL_EXPENSE_KEYWORDS = ("会计工资", "耐迪保密招待费")
+
+
+def _assert_billing_page_access(action: str = "read") -> None:
+    """Require access to either Qifu or Jizhong billing workbench."""
+    if can_access_page("qifu-billing-workbench", action) or can_access_page("jizhong-billing-workbench", action):
+        return
+    frappe.throw(
+        _("权限不足：当前账号不具备账单工作台的【{0}】权限。").format(action),
+        frappe.PermissionError,
+    )
+
+
+def _is_confidential_billing_entry(
+    *,
+    ge=None,
+    pe=None,
+    je=None,
+    linked_rr=None,
+    rr_items=None,
+    linked_pis=None,
+    pi_info_map=None,
+    voucher_remark: str = "",
+) -> bool:
+    """Return True when a ledger entry belongs to a confidential expense or restricted document."""
+    if linked_rr and cint(linked_rr.get("custom_is_restricted_doc") or 0) == 1:
+        return True
+    for p_name in (linked_pis or ()):
+        if cint((pi_info_map or {}).get(p_name, {}).get("custom_is_restricted_doc") or 0) == 1:
+            return True
+
+    texts = [str(voucher_remark or "")]
+    if ge:
+        texts.append(str(ge.get("remarks") or ""))
+    if pe:
+        texts.append(str(pe.get("remarks") or ""))
+    if je:
+        texts.append(str(je.get("title") or ""))
+        texts.append(str(je.get("user_remark") or ""))
+    if linked_rr:
+        texts.append(str(linked_rr.get("title") or ""))
+        texts.append(str(linked_rr.get("remarks") or ""))
+    for it in (rr_items or ()):
+        texts.append(str(it.get("item_name") or ""))
+        texts.append(str(it.get("description") or ""))
+        texts.append(str(it.get("custom_line_remark") or ""))
+
+    combined = " ".join(texts)
+    return any(kw in combined for kw in CONFIDENTIAL_EXPENSE_KEYWORDS)
 
 DEFAULT_RECURRING_CONFIGS = [
     {
@@ -142,22 +197,27 @@ def ensure_default_recurring_configs(company=None):
                 frappe.log_error(f"Error seeding recurring config {doc_name}: {e}")
 
 
-@frappe.whitelist(methods=["POST"])
-def get_recurring_configs(company=None):
-    """获取指定公司的常态固定支出配置清单"""
-    assert_doctype_permission("Purchase Invoice", "read")
+def _get_recurring_configs_raw(company=None):
+    """Internal helper to fetch recurring configs for a company or allowed companies."""
     ensure_default_recurring_configs(company)
 
+    allowed_companies = None if company else get_allowed_companies()
     if not frappe.db.table_exists("Ashan Recurring Expense Config"):
         if company:
             return [x for x in DEFAULT_RECURRING_CONFIGS if x["company"] == company]
+        if allowed_companies is not None:
+            return [x for x in DEFAULT_RECURRING_CONFIGS if x["company"] in allowed_companies]
         return DEFAULT_RECURRING_CONFIGS
 
     filters = {}
     if company:
         filters["company"] = company
+    elif allowed_companies is not None:
+        if not allowed_companies:
+            return []
+        filters["company"] = ["in", sorted(allowed_companies)]
 
-    rows = frappe.get_all(
+    return frappe.get_all(
         "Ashan Recurring Expense Config",
         filters=filters,
         fields=[
@@ -167,12 +227,29 @@ def get_recurring_configs(company=None):
         ],
         order_by="company asc, day_of_month asc, expense_name asc"
     )
+
+
+@frappe.whitelist(methods=["POST"])
+def get_recurring_configs(company=None):
+    """获取指定公司的常态固定支出配置清单"""
+    _assert_billing_page_access("read")
+    assert_doctype_permission("Purchase Invoice", "read")
+    if company:
+        assert_company_access(company)
+
+    rows = _get_recurring_configs_raw(company=company)
+    if not can_view_confidential_expenses():
+        rows = [
+            r for r in rows
+            if not any(kw in str(r.get("expense_name") or "") for kw in CONFIDENTIAL_EXPENSE_KEYWORDS)
+        ]
     return rows
 
 
 @frappe.whitelist(methods=["POST"])
 def save_recurring_config(data):
     """保存或更新常态固定支出配置"""
+    _assert_billing_page_access("write")
     assert_doctype_permission("Purchase Invoice", "write")
     if isinstance(data, str):
         data = frappe.parse_json(data)
@@ -181,6 +258,7 @@ def save_recurring_config(data):
     expense_name = str(data.get("expense_name") or "").strip()
     if not company or not expense_name:
         frappe.throw(_("公司主体与支出项目名称为必填项！"))
+    assert_company_access(company)
 
     doc_name = f"{company}-{expense_name}"
     if frappe.db.exists("Ashan Recurring Expense Config", doc_name):
@@ -209,7 +287,10 @@ def auto_generate_monthly_recurring_expenses(period_month, company=None):
     针对指定账期月份与公司，全自动录入常态固定支出报销单 (Reimbursement Request)。
     如果当月已有同名固定支出报销单，则安全跳过不重复创建。
     """
+    _assert_billing_page_access("write")
     assert_doctype_permission("Purchase Invoice", "write")
+    if company:
+        assert_company_access(company)
     period = str(period_month or "").strip()
     if len(period) == 6 and period.isdigit():
         period = f"{period[:4]}-{period[4:]}"
@@ -221,7 +302,7 @@ def auto_generate_monthly_recurring_expenses(period_month, company=None):
     start_date = f"{period}-01"
     end_date = f"{period}-{last_day:02d}"
 
-    configs = get_recurring_configs(company=company)
+    configs = _get_recurring_configs_raw(company=company)
     results = []
 
     for cfg in configs:
@@ -1777,6 +1858,8 @@ def build_company_account_ledgers(
         rr_fields.append("custom_biz_mode")
     if _meta_has_field("Reimbursement Request", "remarks"):
         rr_fields.append("remarks")
+    if _meta_has_field("Reimbursement Request", "custom_is_restricted_doc"):
+        rr_fields.append("custom_is_restricted_doc")
 
     rr_map = {}
     rr_items_map = {}
@@ -1802,10 +1885,13 @@ def build_company_account_ledgers(
 
     pi_info_map = {}
     if all_linked_pis:
+        pi_fields = ["name", "supplier", "bill_no", "grand_total", "outstanding_amount", "remarks"]
+        if _meta_has_field("Purchase Invoice", "custom_is_restricted_doc"):
+            pi_fields.append("custom_is_restricted_doc")
         for p in frappe.get_all(
             "Purchase Invoice",
             filters={"name": ["in", all_linked_pis]},
-            fields=["name", "supplier", "bill_no", "grand_total", "outstanding_amount", "remarks"],
+            fields=pi_fields,
         ):
             pi_info_map[p.name] = p
 
@@ -1859,9 +1945,11 @@ def build_company_account_ledgers(
     )
     user_map = get_user_fullname_map(all_owners)
 
+    include_confidential = bool(can_view_confidential_expenses())
+
     active_hw_rules = []
     if enable_hardware_summary:
-        all_cfgs = get_recurring_configs(company=company) or []
+        all_cfgs = _get_recurring_configs_raw(company=company) or []
         active_hw_rules = [
             c for c in all_cfgs
             if c.get("category") == "五金归集供应商" and cint(c.get("is_active"))
@@ -1954,6 +2042,20 @@ def build_company_account_ledgers(
             )
 
             linked_rr = _resolve_linked_rr(vtype, vno, pe, je, linked_pis) if expense_val else None
+            rr_items = rr_items_map.get(linked_rr.name, []) if linked_rr else []
+
+            if not include_confidential and _is_confidential_billing_entry(
+                ge=ge,
+                pe=pe,
+                je=je,
+                linked_rr=linked_rr,
+                rr_items=rr_items,
+                linked_pis=linked_pis,
+                pi_info_map=pi_info_map,
+                voucher_remark=voucher_remark,
+            ):
+                continue
+
             is_internal_transfer = bool(
                 (
                     vtype == "Payment Entry"
@@ -1980,8 +2082,6 @@ def build_company_account_ledgers(
                     "remark": voucher_remark or "-",
                 })
                 continue
-
-            rr_items = rr_items_map.get(linked_rr.name, []) if linked_rr else []
 
             bill_nos = []
             pi_suppliers = []

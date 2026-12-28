@@ -95,11 +95,18 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
         return True
 
     if link_type == "Page":
+        if link_to == "permission-center":
+            return is_system_manager
+        from ashan_cn_procurement.services.authorization_service import (
+            can_access_page,
+            can_module_access,
+        )
+
+        if link_to and not can_access_page(link_to, "read", user=user):
+            return False
         if link_to in PAGE_READ_DOCTYPES:
             return _can_read_any(PAGE_READ_DOCTYPES[link_to])
         if link_to == "monthly-closing-center":
-            from ashan_cn_procurement.services.authorization_service import can_module_access
-
             return (
                 any(
                     can_module_access(mod, "read", user=user)
@@ -108,8 +115,6 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
                 or _can_read_any(("Purchase Invoice",))
             )
         if link_to in PAGE_MODULE_POLICY:
-            from ashan_cn_procurement.services.authorization_service import can_module_access
-
             module_key, fallback_doctypes = PAGE_MODULE_POLICY[link_to]
             return can_module_access(module_key, "read", user=user) or (
                 bool(fallback_doctypes) and _can_read_any(fallback_doctypes)

@@ -2,6 +2,20 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.6] - 2026-12-28
+
+### Added
+- **独立「权限中心」自定义工作台与统一权限组模型（#144）**：
+  - 新增 Desk Page `permission-center`（极简双视图 Tab：「权限组管理」与「员工与公司范围」；「权限沙盒验证」与「变更记录」收纳于右上角抽屉；严格遵守无解释性括号后缀、无装饰性 Emoji、无 `backdrop-filter`、零 inline style 与 1366×768 视口预算）。
+  - 在 `ashan_ui_kit.css` 沉淀共享滑出抽屉、静态遮罩弹窗、分段 4 档矩阵与开关卡片基础类。
+  - 将 `Restricted Access Group` 融合为统一业务权限组实体，组内明确区分「管理岗」与「员工/操作岗」两级，同排呈现 4 档矩阵（`禁止` / `只读` / `制单+导出` / `全权`）与两个数据安全开关（`可看机密费用与受限单据`、`库存台账屏蔽单价与金额`），全部动态读取 ERPNext 16 真实 `Company`、`Employee`、`User`、`Role`、`Page`、`Workspace` 与 `Restricted Access Group` 数据，并同步至 `Role Profile`、`User.role_profiles`、`Page.roles`、`Custom DocPerm` 与持久化变更记录。
+  - 支持从在职 `Employee` 与启用 `System User` 动态选人，首次入组按 `Employee.company` 自动初始化单公司范围，同时支持按人手动切换单/多公司范围与多权限组叠加。
+
+### Security & Fixed
+- **R4 安全基线收敛与数据库自动迁移（`patches/v2_7/converge_permission_baseline.py`）**：
+  - `stock-ledger-workbench` 对仓库/采购角色及开启脱敏的权限组彻底剥离单价与金额字段，前端默认隐藏金额切换开关且强制走数量导出。
+  - 彻底移除采购角色对 `qifu-billing-workbench`、`jizhong-billing-workbench`、`reimbursement-picker`、`wire-transfer-picker` 的访问权限，并在 `boot.py`、`Accounting and Finance` Workspace、账单导出/常态配置/`reimbursement/api.py`/`wire_transfer_service.py` 补齐服务端强校验与机密费用行级过滤（保持四柱守恒平账），同时严格保留无关用户的既有 `User Permission`。
+
 ## [2.0.5] - 2026-12-28
 
 ### Added

@@ -60,6 +60,8 @@ class StockLedgerWorkbench {
             companies: [],
             warehouses: [],
             item_groups: [],
+            can_view_amount: false,
+            mask_stock_amount: true,
         };
 
         this.summary_data = { items: [], groups: [], kpis: {}, count: 0 };
@@ -297,7 +299,7 @@ class StockLedgerWorkbench {
                     <div class="sl-bar-left">
                         <div class="ashan-segmented-control sl-mode-seg">
                             <button type="button" class="ashan-segment-btn active" data-mode="qty" title="仅核算实物收发数量">实物数量</button>
-                            <button type="button" class="ashan-segment-btn" data-mode="amount" title="核算加权均价与金额">含金额</button>
+                            <button type="button" class="ashan-segment-btn ashan-hidden" data-mode="amount" title="核算加权均价与金额">含金额</button>
                         </div>
                         <span class="sl-data-summary">正在加载…</span>
                     </div>
@@ -443,6 +445,10 @@ class StockLedgerWorkbench {
         // 1. 显示口径切换 (实物数量 vs 含金额)
         this.$body.on('click.stock_ledger', '.sl-mode-seg .ashan-segment-btn', function () {
             const mode = $(this).attr('data-mode');
+            if (mode === 'amount' && !(me.meta && me.meta.can_view_amount === true)) {
+                me.sync_amount_mode_ui();
+                return;
+            }
             if (mode === me.display_mode) return;
             me.$body.find('.sl-mode-seg .ashan-segment-btn').removeClass('active');
             $(this).addClass('active');
@@ -788,6 +794,18 @@ class StockLedgerWorkbench {
     // ============================================================
     // 元数据与数据加载
     // ============================================================
+    sync_amount_mode_ui() {
+        const canView = Boolean(this.meta && this.meta.can_view_amount === true);
+        const $amtBtn = this.$body.find('.sl-mode-seg .ashan-segment-btn[data-mode="amount"]');
+        const $qtyBtn = this.$body.find('.sl-mode-seg .ashan-segment-btn[data-mode="qty"]');
+        $amtBtn.toggleClass('ashan-hidden', !canView);
+        if (!canView) {
+            this.display_mode = 'qty';
+            $amtBtn.removeClass('active');
+            $qtyBtn.addClass('active');
+        }
+    }
+
     load_meta_filters() {
         const me = this;
         return frappe.call({
@@ -796,8 +814,9 @@ class StockLedgerWorkbench {
             callback: function (r) {
                 if (!r.message) return;
                 const m = r.message;
-                me.meta = m;
+                me.meta = Object.assign({ can_view_amount: false, mask_stock_amount: true }, m);
                 me.filters.company = m.selected_company;
+                me.sync_amount_mode_ui();
 
                 const $compSelect = me.$body.find('.sl-select-company');
                 $compSelect.empty();
@@ -886,6 +905,13 @@ class StockLedgerWorkbench {
                     return;
                 }
                 const data = r.message || { items: [], groups: [], kpis: {}, count: 0 };
+                if (typeof data.can_view_amount === 'boolean') {
+                    me.meta = Object.assign({}, me.meta, {
+                        can_view_amount: data.can_view_amount,
+                        mask_stock_amount: Boolean(data.mask_stock_amount),
+                    });
+                    me.sync_amount_mode_ui();
+                }
                 me.summary_data = data;
                 me.render_kpi(data);
                 me.render_summary_table(data);
@@ -902,7 +928,8 @@ class StockLedgerWorkbench {
     }
 
     render_summary_table(data) {
-        if (this.display_mode === 'qty') {
+        if (!(this.meta && this.meta.can_view_amount === true) || this.display_mode === 'qty') {
+            this.display_mode = 'qty';
             this.render_summary_table_qty(data);
         } else {
             this.render_summary_table_amount(data);
@@ -922,8 +949,10 @@ class StockLedgerWorkbench {
         const outCount = items.filter((it) => num(it.out_qty) > 0).length;
         const zeroCount = items.filter((it) => Math.abs(num(it.closing_qty)) < 0.005).length;
         const uomCount = new Set(items.map((it) => it.stock_uom).filter(Boolean)).size;
+        const canViewAmount = Boolean(this.meta && this.meta.can_view_amount === true);
 
-        if (this.display_mode === 'qty') {
+        if (!canViewAmount || this.display_mode === 'qty') {
+            this.display_mode = 'qty';
             this.$kpi('v-sku').text(`${items.length} 种`);
             this.$kpi('v-sku-sub').text(`${groups.length} 个物料分类 · ${uomCount} 类计量单位`);
             this.$kpi('v-in').text(`${inCount} 种`);
@@ -932,6 +961,10 @@ class StockLedgerWorkbench {
             this.$kpi('v-out-sub').text(outCount ? '本期有出库发生的物料' : '本期无出库发生');
             this.$kpi('v-zero').text(`${zeroCount} 种`);
             this.$kpi('v-zero-sub').text(zeroCount ? '期末结存为 0 的物料' : '无零库存物料');
+            this.$body.find('.ashan-kpi-card:nth-child(1) .ashan-kpi-label').text('在册物料');
+            this.$body.find('.ashan-kpi-card:nth-child(2) .ashan-kpi-label').text('本期入库');
+            this.$body.find('.ashan-kpi-card:nth-child(3) .ashan-kpi-label').text('本期出库');
+            this.$body.find('.ashan-kpi-card:nth-child(4) .ashan-kpi-label').text('期末零库存');
         } else {
             const closing = num(k.total_closing_val);
             const opening = num(k.total_opening_val);
@@ -950,13 +983,6 @@ class StockLedgerWorkbench {
             this.$body.find('.ashan-kpi-card:nth-child(2) .ashan-kpi-label').text('本期入库金额');
             this.$body.find('.ashan-kpi-card:nth-child(3) .ashan-kpi-label').text('本期出库金额');
             this.$body.find('.ashan-kpi-card:nth-child(4) .ashan-kpi-label').text('期末结存金额');
-        }
-
-        if (this.display_mode === 'qty') {
-            this.$body.find('.ashan-kpi-card:nth-child(1) .ashan-kpi-label').text('在册物料');
-            this.$body.find('.ashan-kpi-card:nth-child(2) .ashan-kpi-label').text('本期入库');
-            this.$body.find('.ashan-kpi-card:nth-child(3) .ashan-kpi-label').text('本期出库');
-            this.$body.find('.ashan-kpi-card:nth-child(4) .ashan-kpi-label').text('期末零库存');
         }
 
         const preset = this.resolve_period(this.period_preset);
@@ -1108,6 +1134,11 @@ class StockLedgerWorkbench {
     // 含金额模式表格（14 列 · 单价并入金额单元格副行 · 期末与操作右侧冻结）
     // ============================================================
     render_summary_table_amount(data) {
+        if (!(this.meta && this.meta.can_view_amount === true)) {
+            this.display_mode = 'qty';
+            this.render_summary_table_qty(data);
+            return;
+        }
         const me = this;
         const $mount = this.$body.find('.sl-table-mount-point');
         const groups = data.groups || [];
@@ -1669,7 +1700,8 @@ class StockLedgerWorkbench {
             return;
         }
 
-        const isQty = this.display_mode === 'qty';
+        const canViewAmount = Boolean(this.meta && this.meta.can_view_amount === true);
+        const isQty = !canViewAmount || this.display_mode === 'qty';
         let headers = [];
         let rows = [];
 

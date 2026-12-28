@@ -1,0 +1,552 @@
+# Copyright (c) 2026, Ashan CN Procurement and contributors
+# For license information, please see license.txt
+"""Contract, runtime, and R4 baseline convergence tests for Permission Center."""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+try:
+    import frappe
+    from frappe.tests.utils import FrappeTestCase
+
+    HAS_FRAPPE = True
+except ImportError:  # pragma: no cover - allows running static contract tests locally
+    HAS_FRAPPE = False
+    FrappeTestCase = unittest.TestCase  # type: ignore[misc, assignment]
+
+ROOT = Path(__file__).resolve().parents[3]
+PKG = ROOT / "ashan_cn_procurement" / "ashan_cn_procurement"
+PAGE_DIR = PKG / "ashan_cn_procurement" / "page"
+PC_DIR = PAGE_DIR / "permission_center"
+
+
+class TestPermissionCenterStaticContracts(unittest.TestCase):
+    """Static UI/UX, R1, R2, R4, and governance contracts."""
+
+    def test_permission_center_files_exist_and_exclude_static_samples(self):
+        js_text = (PC_DIR / "permission_center.js").read_text(encoding="utf-8")
+        css_text = (PC_DIR / "permission_center.css").read_text(encoding="utf-8")
+        page_json = json.loads((PC_DIR / "permission_center.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(page_json.get("page_name"), "permission-center")
+        self.assertEqual([r.get("role") for r in page_json.get("roles", [])], ["System Manager"])
+
+        banned_samples = (
+            "祺富汽配",
+            "张淑芬",
+            "王志强",
+            "赵建国",
+            "周小军",
+            "陈雅婷",
+            "刘大伟",
+            "韩新宇",
+            "ashan.cn",
+            "QF-00",
+            "JZ-00",
+        )
+        for token in banned_samples:
+            self.assertNotIn(token, js_text)
+            self.assertNotIn(token, css_text)
+
+        self.assertNotIn("backdrop-filter", css_text)
+        self.assertIsNone(re.search(r"\bstyle\s*=", js_text))
+        # R1: no explanatory Chinese parentheses in UI labels
+        self.assertNotIn("（", js_text)
+        self.assertNotIn("）", js_text)
+        # R1: only two main view tabs
+        tabs = re.findall(r'class="pc-main-tab[^"]*"[^>]*data-tab="([^"]+)"', js_text)
+        self.assertEqual(tabs, ["groups", "people"])
+
+    def test_r4_page_json_roles_exclude_purchase_and_stock_where_required(self):
+        restricted_finance = {
+            "qifu_billing_workbench": {"Purchase Manager", "Purchase User"},
+            "jizhong_billing_workbench": {"Purchase Manager", "Purchase User"},
+            "reimbursement_picker": {"Purchase Manager", "Purchase User"},
+            "wire_transfer_picker": {
+                "Purchase Manager",
+                "Purchase User",
+                "Stock Manager",
+                "Stock User",
+            },
+        }
+        for folder, forbidden in restricted_finance.items():
+            data = json.loads((PAGE_DIR / folder / f"{folder}.json").read_text(encoding="utf-8"))
+            roles = {r.get("role") for r in data.get("roles", [])}
+            self.assertFalse(
+                roles & forbidden,
+                f"{folder}.json still grants forbidden roles: {sorted(roles & forbidden)}",
+            )
+
+    def test_accounting_workspace_is_role_restricted(self):
+        ws_path = PKG / "ashan_cn_procurement" / "workspace" / "accounting_and_finance" / "accounting_and_finance.json"
+        ws_data = json.loads(ws_path.read_text(encoding="utf-8"))
+        self.assertEqual(ws_data.get("public"), 0)
+        ws_roles = {r.get("role") for r in ws_data.get("roles", [])}
+        self.assertEqual(ws_roles, {"System Manager", "Accounts Manager", "Accounts User"})
+        self.assertFalse(ws_roles & {"Purchase Manager", "Purchase User", "Stock Manager", "Stock User"})
+
+    def test_restricted_access_group_schema_has_unified_fields(self):
+        rag_path = PKG / "ashan_cn_procurement" / "doctype" / "restricted_access_group" / "restricted_access_group.json"
+        rag_user_path = PKG / "ashan_cn_procurement" / "doctype" / "restricted_access_group_user" / "restricted_access_group_user.json"
+        rag_fields = {f["fieldname"] for f in json.loads(rag_path.read_text(encoding="utf-8")).get("fields", [])}
+        rag_user_fields = {f["fieldname"] for f in json.loads(rag_user_path.read_text(encoding="utf-8")).get("fields", [])}
+
+        self.assertTrue(
+            {"allow_confidential", "mask_stock_amount", "manager_role_profile", "staff_role_profile", "page_permissions_json"}
+            <= rag_fields
+        )
+        self.assertIn("tier", rag_user_fields)
+
+
+@unittest.skipUnless(HAS_FRAPPE, "Frappe runtime is required for server-side authorization tests")
+class TestPermissionCenterRuntime(FrappeTestCase):
+    """Server-side Permission Center, superposition, company scope, and R4 guard tests."""
+
+    def test_non_system_manager_cannot_access_permission_center_apis(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        with (
+            patch.object(authorization_service, "_current_user", return_value="purchase.user@example.invalid"),
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase User"]),
+        ):
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.get_permission_center_bootstrap()
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.save_permission_group({"group_name": "非法组", "perms": {}})
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.save_user_permission_scope("purchase.user@example.invalid", [], [])
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.simulate_permission_sandbox(
+                    "purchase.user@example.invalid", "qifu-billing-workbench", "天津吉众科技有限公司", "read"
+                )
+
+    def test_multi_group_superposition_and_security_flags(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        fake_groups = [
+            {
+                "name": "仓库组",
+                "group_name": "仓库组",
+                "is_active": 1,
+                "description": "",
+                "allow_confidential": 0,
+                "mask_stock_amount": 1,
+                "manager_role_profile": "仓库组-管理",
+                "staff_role_profile": "仓库组-员工",
+                "perms": {
+                    "stock-ledger-workbench": {"staff": 1, "manager": 2},
+                    "material-receipt-workbench": {"staff": 2, "manager": 3},
+                },
+                "member_tiers": {"multi@example.invalid": "staff"},
+            },
+            {
+                "name": "财务督导组",
+                "group_name": "财务督导组",
+                "is_active": 1,
+                "description": "",
+                "allow_confidential": 1,
+                "mask_stock_amount": 0,
+                "manager_role_profile": "财务督导组-管理",
+                "staff_role_profile": "财务督导组-员工",
+                "perms": {
+                    "stock-ledger-workbench": {"staff": 2, "manager": 3},
+                    "qifu-billing-workbench": {"staff": 1, "manager": 3},
+                },
+                "member_tiers": {"multi@example.invalid": "manager"},
+            },
+        ]
+
+        with (
+            patch.object(authorization_service, "_load_permission_groups_runtime", return_value=fake_groups),
+            patch.object(authorization_service, "_get_user_role_profile_names", return_value=set()),
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+            patch.object(authorization_service, "_get_page_baseline_roles", return_value=set()),
+        ):
+            self.assertEqual(
+                authorization_service.get_user_page_tier("stock-ledger-workbench", user="multi@example.invalid"),
+                3,
+            )
+            self.assertEqual(
+                authorization_service.get_user_page_tier("material-receipt-workbench", user="multi@example.invalid"),
+                2,
+            )
+            self.assertTrue(authorization_service.can_access_page("qifu-billing-workbench", "lock", user="multi@example.invalid"))
+            self.assertTrue(authorization_service.can_view_confidential_expenses("multi@example.invalid"))
+            self.assertFalse(authorization_service.should_mask_stock_amounts("multi@example.invalid"))
+
+    def test_stock_amount_masking_for_warehouse_roles(self):
+        from ashan_cn_procurement.ashan_cn_procurement.page.stock_ledger_workbench import stock_ledger_workbench
+        from ashan_cn_procurement.services import authorization_service
+
+        with (
+            patch.object(authorization_service, "_current_user", return_value="stock.user@example.invalid"),
+            patch.object(authorization_service, "_load_permission_groups_runtime", return_value=[]),
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Stock User"]),
+        ):
+            self.assertTrue(authorization_service.should_mask_stock_amounts("stock.user@example.invalid"))
+
+            with (
+                patch.object(stock_ledger_workbench, "assert_page_access"),
+                patch.object(stock_ledger_workbench, "assert_company_access"),
+                patch.object(stock_ledger_workbench, "has_restricted_access", return_value=False),
+                patch.object(stock_ledger_workbench, "get_allowed_companies", return_value={"天津吉众科技有限公司"}),
+                patch.object(
+                    stock_ledger_workbench.frappe.db,
+                    "sql",
+                    side_effect=[
+                        [
+                            frappe._dict(
+                                item_code="ITEM-001",
+                                warehouse="主仓",
+                                opening_qty=10.0,
+                                opening_val=1200.0,
+                            )
+                        ],
+                        [
+                            frappe._dict(
+                                item_code="ITEM-001",
+                                warehouse="主仓",
+                                in_qty=5.0,
+                                in_val=600.0,
+                                out_qty=2.0,
+                                out_val=240.0,
+                            )
+                        ],
+                        [
+                            frappe._dict(
+                                item_code="ITEM-001",
+                                item_name="测试轴承",
+                                item_group="标准件",
+                                stock_uom="Nos",
+                                spec="6205",
+                            )
+                        ],
+                        [
+                            frappe._dict(
+                                name="标准件",
+                                parent_item_group="All Item Groups",
+                                is_group=0,
+                                lft=2,
+                                rgt=3,
+                            )
+                        ],
+                    ],
+                ),
+                patch.object(stock_ledger_workbench.frappe, "get_all", return_value=[]),
+            ):
+                summary = stock_ledger_workbench.get_stock_summary(
+                    company="天津吉众科技有限公司",
+                    from_date="2026-12-01",
+                    to_date="2026-12-28",
+                )
+                self.assertFalse(summary["can_view_amount"])
+                self.assertTrue(summary["mask_stock_amount"])
+                for key in ("total_opening_val", "total_in_val", "total_out_val", "total_closing_val"):
+                    self.assertNotIn(key, summary["kpis"])
+                self.assertEqual(len(summary["items"]), 1)
+                for key in ("opening_rate", "opening_val", "in_rate", "in_val", "out_rate", "out_val", "closing_rate", "closing_val"):
+                    self.assertNotIn(key, summary["items"][0])
+                for key in ("opening_val", "in_val", "out_val", "closing_val"):
+                    self.assertNotIn(key, summary["groups"][0]["subtotals"])
+
+                with patch.object(
+                    stock_ledger_workbench.frappe.db,
+                    "sql",
+                    side_effect=[
+                        [
+                            frappe._dict(
+                                name="SLE-001",
+                                item_code="ITEM-001",
+                                item_name="测试轴承",
+                                spec="6205",
+                                stock_uom="Nos",
+                                warehouse="主仓",
+                                posting_date="2026-12-10",
+                                posting_time="10:00:00",
+                                voucher_type="Stock Entry",
+                                voucher_no="MAT-STE-0001",
+                                actual_qty=-5.0,
+                                qty_after_transaction=15.0,
+                                valuation_rate=120.0,
+                                incoming_rate=120.0,
+                                stock_value_difference=-600.0,
+                                stock_value=1800.0,
+                                batch_no="",
+                                serial_no="",
+                                is_restricted=0,
+                            )
+                        ],
+                        [(1,)],
+                    ],
+                ):
+                    ledger = stock_ledger_workbench.get_stock_ledger_entries(
+                        company="天津吉众科技有限公司",
+                        from_date="2026-12-01",
+                        to_date="2026-12-28",
+                    )
+                self.assertFalse(ledger["can_view_amount"])
+                self.assertTrue(ledger["mask_stock_amount"])
+                self.assertEqual(len(ledger["entries"]), 1)
+                for leaked in ("rate", "stock_value_difference", "stock_value"):
+                    self.assertNotIn(leaked, ledger["entries"][0])
+
+                mock_item = frappe._dict(
+                    name="ITEM-001",
+                    item_name="测试轴承",
+                    item_group="标准件",
+                    stock_uom="Nos",
+                    description="6205",
+                )
+                with (
+                    patch.object(stock_ledger_workbench.frappe, "get_doc", return_value=mock_item),
+                    patch.object(
+                        stock_ledger_workbench.frappe.db,
+                        "sql",
+                        side_effect=[
+                            [frappe._dict(op_qty=10.0, op_val=1200.0)],
+                            [
+                                frappe._dict(
+                                    name="SLE-002",
+                                    posting_date="2026-12-10",
+                                    posting_time="10:00:00",
+                                    voucher_type="Stock Entry",
+                                    voucher_no="MAT-STE-0001",
+                                    warehouse="主仓",
+                                    actual_qty=-2.0,
+                                    qty_after_transaction=8.0,
+                                    incoming_rate=120.0,
+                                    valuation_rate=120.0,
+                                    stock_value=960.0,
+                                    stock_value_difference=-240.0,
+                                    is_restricted=0,
+                                )
+                            ],
+                        ],
+                    ),
+                ):
+                    history = stock_ledger_workbench.get_item_quick_history(
+                        company="天津吉众科技有限公司",
+                        item_code="ITEM-001",
+                        from_date="2026-12-01",
+                        to_date="2026-12-28",
+                    )
+                self.assertFalse(history["can_view_amount"])
+                self.assertNotIn("rate", history["opening"])
+                self.assertNotIn("val", history["opening"])
+                self.assertNotIn("val", history["current_in"])
+                self.assertNotIn("val", history["current_out"])
+                self.assertNotIn("rate", history["closing"])
+                self.assertNotIn("val", history["closing"])
+                self.assertEqual(len(history["movements"]), 1)
+                for leaked in ("rate", "stock_value_difference", "stock_value"):
+                    self.assertNotIn(leaked, history["movements"][0])
+
+                mock_doc = frappe._dict(
+                    name="MAT-STE-0001",
+                    doctype="Stock Entry",
+                    stock_entry_type="Material Issue",
+                    purpose="Material Issue",
+                    docstatus=1,
+                    company="天津吉众科技有限公司",
+                    posting_date="2026-12-10",
+                    posting_time="10:00:00",
+                    remarks="领料",
+                    items=[
+                        frappe._dict(
+                            item_code="ITEM-001",
+                            item_name="测试轴承",
+                            description="6205",
+                            qty=5,
+                            uom="Nos",
+                            s_warehouse="主仓",
+                            rate=120.0,
+                            amount=600.0,
+                        )
+                    ],
+                )
+                with (
+                    patch.object(stock_ledger_workbench.frappe.db, "exists", return_value=True),
+                    patch.object(stock_ledger_workbench.frappe, "get_doc", return_value=mock_doc),
+                ):
+                    detail = stock_ledger_workbench.get_voucher_quick_detail("Stock Entry", "MAT-STE-0001")
+                self.assertFalse(detail["can_view_amount"])
+                self.assertNotIn("total_amount", detail)
+                self.assertNotIn("rate", detail["items"][0])
+                self.assertNotIn("amount", detail["items"][0])
+
+    def test_purchase_role_blocked_from_restricted_finance_workbenches_and_apis(self):
+        from ashan_cn_procurement import boot
+        from ashan_cn_procurement.ashan_cn_procurement.page.jizhong_billing_workbench import (
+            jizhong_billing_workbench,
+        )
+        from ashan_cn_procurement.ashan_cn_procurement.page.qifu_billing_workbench import (
+            qifu_billing_workbench,
+        )
+        from ashan_cn_procurement.reimbursement import api as reimbursement_api
+        from ashan_cn_procurement.services import (
+            authorization_service,
+            billing_export_service,
+            billing_recurring_service,
+            reimbursement_picker_service,
+            wire_transfer_service,
+        )
+
+        with (
+            patch.object(authorization_service, "_current_user", return_value="purchase.user@example.invalid"),
+            patch.object(authorization_service, "_load_permission_groups_runtime", return_value=[]),
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase User"]),
+            patch.object(
+                authorization_service,
+                "_get_page_baseline_roles",
+                return_value={"System Manager", "Accounts Manager", "Accounts User"},
+            ),
+        ):
+            with patch.object(boot, "_can_read_any", return_value=True):
+                for pname in (
+                    "qifu-billing-workbench",
+                    "jizhong-billing-workbench",
+                    "reimbursement-picker",
+                    "wire-transfer-picker",
+                    "permission-center",
+                ):
+                    self.assertFalse(
+                        boot._can_view_sidebar_item(
+                            {"type": "Link", "link_type": "Page", "link_to": pname},
+                            user="purchase.user@example.invalid",
+                            is_system_manager=False,
+                            home_route="/desk/Workspaces/Procurement Management",
+                        ),
+                        f"Purchase User must not see sidebar item {pname}",
+                    )
+
+            calls = [
+                lambda: qifu_billing_workbench.get_qifu_billing_data("2026-12"),
+                lambda: jizhong_billing_workbench.get_jizhong_billing_data("2026-12"),
+                lambda: billing_export_service.export_qifu_billing_excel("2026-12"),
+                lambda: billing_export_service.export_jizhong_billing_excel("2026-12"),
+                lambda: billing_recurring_service.get_recurring_configs("天津吉众科技有限公司"),
+                lambda: reimbursement_picker_service.get_reimbursement_picker_overview_kpis(),
+                lambda: reimbursement_api.get_quick_pay_accounts("天津吉众科技有限公司"),
+                lambda: wire_transfer_service.get_wire_transfer_overview_kpis(),
+            ]
+            for fn in calls:
+                with self.assertRaises(frappe.PermissionError):
+                    fn()
+
+    def test_initial_company_scope_from_employee_without_overwriting_others(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        inserted_docs: list[dict] = []
+
+        def fake_new_doc(doctype):
+            doc = MagicMock()
+            doc.doctype = doctype
+            doc.insert.side_effect = lambda: inserted_docs.append(
+                {
+                    "user": doc.user,
+                    "allow": doc.allow,
+                    "for_value": doc.for_value,
+                    "apply_to_all_doctypes": doc.apply_to_all_doctypes,
+                }
+            )
+            return doc
+
+        with (
+            patch.object(authorization_service.frappe.db, "exists", return_value=True),
+            patch.object(authorization_service, "_table_exists_safe", return_value=True),
+            patch.object(authorization_service, "_company_values_from_user_permissions", return_value=set()),
+            patch.object(
+                authorization_service.frappe.db,
+                "get_value",
+                return_value="天津祺富机械加工有限公司",
+            ),
+            patch.object(authorization_service.frappe, "new_doc", side_effect=fake_new_doc),
+        ):
+            granted = authorization_service._ensure_initial_company_scope("new.emp@example.invalid")
+
+        self.assertEqual(granted, "天津祺富机械加工有限公司")
+        self.assertEqual(
+            inserted_docs,
+            [
+                {
+                    "user": "new.emp@example.invalid",
+                    "allow": "Company",
+                    "for_value": "天津祺富机械加工有限公司",
+                    "apply_to_all_doctypes": 1,
+                }
+            ],
+        )
+
+        # Existing User Permission must never be overwritten.
+        inserted_docs.clear()
+        with (
+            patch.object(authorization_service.frappe.db, "exists", return_value=True),
+            patch.object(
+                authorization_service,
+                "_company_values_from_user_permissions",
+                return_value={"天津吉众科技有限公司"},
+            ),
+            patch.object(authorization_service.frappe, "new_doc", side_effect=fake_new_doc),
+        ):
+            granted_existing = authorization_service._ensure_initial_company_scope("existing@example.invalid")
+
+        self.assertIsNone(granted_existing)
+        self.assertEqual(inserted_docs, [])
+
+    def test_sandbox_simulation_and_confidential_filter(self):
+        from ashan_cn_procurement.services import authorization_service, billing_recurring_service
+
+        with (
+            patch.object(authorization_service, "_current_user", return_value="Administrator"),
+            patch.object(authorization_service.frappe.db, "exists", return_value=True),
+            patch.object(authorization_service, "_has_system_access", side_effect=lambda u: u == "Administrator"),
+            patch.object(authorization_service, "get_user_page_tier", return_value=1),
+            patch.object(authorization_service, "get_allowed_companies", return_value={"天津吉众科技有限公司"}),
+            patch.object(authorization_service, "should_mask_stock_amounts", return_value=True),
+            patch.object(authorization_service, "can_view_confidential_expenses", return_value=False),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+        ):
+            verdict_cross = authorization_service.simulate_permission_sandbox(
+                user_id="staff@example.invalid",
+                page_name="stock-ledger-workbench",
+                company="天津祺富机械加工有限公司",
+                action="read",
+            )
+            self.assertFalse(verdict_cross["allowed"])
+            self.assertEqual(verdict_cross["http_status"], 403)
+
+            verdict_ok = authorization_service.simulate_permission_sandbox(
+                user_id="staff@example.invalid",
+                page_name="stock-ledger-workbench",
+                company="天津吉众科技有限公司",
+                action="read",
+            )
+            self.assertTrue(verdict_ok["allowed"])
+            self.assertEqual(verdict_ok["http_status"], 200)
+            self.assertTrue(verdict_ok["mask_stock_amount"])
+
+        self.assertTrue(
+            billing_recurring_service._is_confidential_billing_entry(
+                linked_rr={"title": "2026-12 会计工资", "custom_is_restricted_doc": 0}
+            )
+        )
+        self.assertTrue(
+            billing_recurring_service._is_confidential_billing_entry(
+                linked_rr={"title": "普通费用", "custom_is_restricted_doc": 1}
+            )
+        )
+        self.assertFalse(
+            billing_recurring_service._is_confidential_billing_entry(
+                linked_rr={"title": "办公用品采购", "custom_is_restricted_doc": 0},
+                voucher_remark="打印纸",
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

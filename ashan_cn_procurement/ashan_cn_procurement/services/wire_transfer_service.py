@@ -15,6 +15,7 @@ from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
     assert_company_access,
     assert_module_access,
+    assert_page_access,
 )
 from ashan_cn_procurement.services.procurement_picker_service import (
     get_user_procurement_companies,
@@ -178,6 +179,7 @@ def compute_wire_lifecycle_info(
 @frappe.whitelist()
 def get_wire_transfer_overview_kpis(company: str | None = None) -> dict:
     """Aggregate KPIs for 自办电汇 (All, Draft, Completed)."""
+    assert_page_access("wire-transfer-picker", "read")
     assert_doctype_permission("Purchase Invoice", "read")
     companies = _resolve_companies(company)
 
@@ -256,6 +258,7 @@ def get_wire_transfer_picker_rows(
     filters: dict | str | None = None,
 ) -> dict:
     """Query item detail rows for 自办电汇."""
+    assert_page_access("wire-transfer-picker", "read")
     companies = _resolve_companies(company)
     if isinstance(filters, str):
         filters = frappe.parse_json(filters) or {}
@@ -477,6 +480,7 @@ def get_wire_transfer_doc_summary_rows(
     filters: dict | str | None = None,
 ) -> dict:
     """Query doc-level summary rows for 自办电汇."""
+    assert_page_access("wire-transfer-picker", "read")
     companies = _resolve_companies(company)
     if isinstance(filters, str):
         filters = frappe.parse_json(filters) or {}
@@ -758,6 +762,7 @@ def create_self_service_wire_transfer_bundle(
     - If auto_issue_stock: creates and submits Stock Entry (Material Issue)
     - If create_reimbursement_request: creates and submits Reimbursement Request
     """
+    assert_page_access("wire-transfer-picker", "write")
     assert_company_access(company)
 
     if invoice_type == "无发票":
@@ -1124,6 +1129,7 @@ def receive_wire_transfer_stock(
     auto_issue: int | bool = 1,
 ) -> dict:
     """One-click receive stock (PR + optional SE) for in-transit (paid_pending_receipt) wire transfer invoices."""
+    assert_page_access("wire-transfer-picker", "write")
     if isinstance(pi_names, str):
         pi_names = frappe.parse_json(pi_names) or []
     pi_names = list(dict.fromkeys(pi_names or []))
@@ -1252,6 +1258,7 @@ def complete_wire_transfer_invoice(
     invoice_type: str = "专用发票",
 ) -> dict:
     """One-click complete official tax invoice for temporary estimate (received_pending_invoice) records."""
+    assert_page_access("wire-transfer-picker", "write")
     if not pi_name:
         frappe.throw(_("请提供需要补录发票的采购发票编号。"))
 
@@ -1320,6 +1327,7 @@ def complete_wire_transfer_invoice(
 @frappe.whitelist(methods=["POST"])
 def issue_all_wire_transfer_stock(pi_names: list | str) -> dict:
     """Batch create Stock Entry (Material Issue) for selected wire transfer Purchase Invoices."""
+    assert_page_access("wire-transfer-picker", "write")
     if isinstance(pi_names, str):
         pi_names = frappe.parse_json(pi_names) or []
     pi_names = list(dict.fromkeys(pi_names or []))
@@ -1452,6 +1460,7 @@ def issue_all_wire_transfer_stock(pi_names: list | str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def create_wire_transfer_stock_entry(pi_name: str, warehouse: str | None = None) -> dict:
     """Create a single Stock Entry (Material Issue) for a wire transfer Purchase Invoice."""
+    assert_page_access("wire-transfer-picker", "write")
     if not pi_name or not pi_name.strip():
         frappe.throw(_("请指定自办发票号。"))
     pi = frappe.get_doc("Purchase Invoice", pi_name.strip())
@@ -1518,6 +1527,7 @@ def create_wire_transfer_stock_entry(pi_name: str, warehouse: str | None = None)
 @frappe.whitelist(methods=["POST"])
 def create_wire_transfer_reimbursement_request(pi_name: str, requested_amount: float | None = None) -> dict:
     """Create a Reimbursement Request for a wire transfer Purchase Invoice respecting remaining quota."""
+    assert_page_access("wire-transfer-picker", "write")
     if not pi_name or not pi_name.strip():
         frappe.throw(_("请指定自办发票号。"))
     pi = frappe.get_doc("Purchase Invoice", pi_name.strip())
@@ -1594,6 +1604,7 @@ def create_wire_transfer_payment_entry(
     paid_from_account: str | None = None,
 ) -> dict:
     """Create and submit a Payment Entry (Pay) for a wire transfer Purchase Invoice."""
+    assert_page_access("wire-transfer-picker", "write")
     if not pi_name or not pi_name.strip():
         frappe.throw(_("请指定采购发票号。"))
     pi = frappe.get_doc("Purchase Invoice", pi_name.strip())
@@ -1718,6 +1729,7 @@ def create_wire_transfer_payment_entry(
 @frappe.whitelist(methods=["POST"])
 def submit_draft_wire_transfer(pi_name: str) -> dict:
     """Submit a draft wire transfer purchase invoice and linked purchase receipt."""
+    assert_page_access("wire-transfer-picker", "write")
     assert_doctype_permission("Purchase Invoice", "submit")
     pi = frappe.get_doc("Purchase Invoice", pi_name)
     assert_company_access(pi.company)

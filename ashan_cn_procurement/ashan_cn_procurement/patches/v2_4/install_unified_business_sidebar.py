@@ -883,6 +883,30 @@ ITEMS = [
         "keep_closed": 0,
         "show_arrow": 0,
         "open_in_new_tab": 1
+    },
+    {
+        "label": "系统管理",
+        "type": "Section Break",
+        "link_type": "DocType",
+        "icon": "lock",
+        "child": 0,
+        "indent": 1,
+        "collapsible": 1,
+        "keep_closed": 1,
+        "show_arrow": 0,
+        "open_in_new_tab": 1
+    },
+    {
+        "label": "权限中心",
+        "type": "Link",
+        "link_type": "Page",
+        "link_to": "permission-center",
+        "child": 1,
+        "indent": 0,
+        "collapsible": 0,
+        "keep_closed": 0,
+        "show_arrow": 0,
+        "open_in_new_tab": 1
     }
 ]
 

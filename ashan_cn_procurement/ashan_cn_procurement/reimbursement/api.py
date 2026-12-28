@@ -11,7 +11,10 @@ from ashan_cn_procurement.reimbursement.service import (
     recompute_reimbursement_payment_status,
     search_unpaid_purchase_invoices as search_unpaid_purchase_invoice_rows,
 )
-from ashan_cn_procurement.services.authorization_service import assert_company_access
+from ashan_cn_procurement.services.authorization_service import (
+    assert_company_access,
+    assert_reimbursement_payment_access,
+)
 from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
 
 
@@ -24,6 +27,9 @@ def preview_unpaid_purchase_invoice_items(
     requested_amounts: str | dict | None = None,
 ) -> dict:
     """Read-only preview used before a new reimbursement request is saved."""
+    assert_reimbursement_payment_access("read")
+    assert_company_access(company)
+    assert_doctype_permission("Reimbursement Request", "read")
     candidates = get_purchase_invoice_item_candidates(
         company,
         purchase_invoice_names,
@@ -47,6 +53,10 @@ def import_unpaid_purchase_invoices(
     requested_amounts: str | dict | None = None,
 ) -> dict:
     """Server-authoritative import for the Reimbursement Request form."""
+    assert_reimbursement_payment_access("write")
+    rr_company = frappe.db.get_value("Reimbursement Request", reimbursement_request_name, "company")
+    if rr_company:
+        assert_company_access(rr_company)
     return import_purchase_invoice_items(
         reimbursement_request_name,
         purchase_invoice_names,
@@ -58,8 +68,11 @@ def import_unpaid_purchase_invoices(
 @frappe.whitelist()
 def get_unpaid_purchase_invoice_filter_options(company: str) -> dict:
     """Return the invoice-type options applicable to the current company."""
+    assert_reimbursement_payment_access("read")
     if not company:
         frappe.throw(frappe._("请先填写公司。"))
+    assert_company_access(company)
+    assert_doctype_permission("Reimbursement Request", "read")
 
     rows = frappe.get_list(
         "Purchase Invoice",
@@ -84,8 +97,11 @@ def get_unpaid_purchase_invoice_picker_rows(
     excluded_purchase_invoice_item_names: str | Iterable[str] | None = None,
 ) -> dict:
     """Load the rows displayed below the filters in the single picker dialog."""
+    assert_reimbursement_payment_access("read")
     if not company:
         frappe.throw(frappe._("请先填写公司。"))
+    assert_company_access(company)
+    assert_doctype_permission("Reimbursement Request", "read")
     return {
         "rows": get_unpaid_purchase_invoice_picker_row_data(
             company=company,
@@ -107,6 +123,11 @@ def search_unpaid_purchase_invoices(
     filters: dict | str | None = None,
 ) -> list[tuple]:
     """Permission-aware custom search used by the invoice selection dialog."""
+    assert_reimbursement_payment_access("read")
+    assert_doctype_permission("Reimbursement Request", "read")
+    parsed_filters = frappe.parse_json(filters) if isinstance(filters, str) else (filters or {})
+    if isinstance(parsed_filters, dict) and parsed_filters.get("company"):
+        assert_company_access(parsed_filters.get("company"))
     if doctype != "Purchase Invoice":
         return []
     return search_unpaid_purchase_invoice_rows(
@@ -120,8 +141,10 @@ def search_unpaid_purchase_invoices(
 @frappe.whitelist()
 def get_quick_pay_accounts(company: str) -> dict:
     """Return available paying accounts for Reimbursement Request quick pay."""
+    assert_reimbursement_payment_access("read")
     if not company:
         frappe.throw(frappe._("请先指定所属公司。"))
+    assert_company_access(company)
 
     accounts = frappe.get_all(
         "Account",
@@ -164,6 +187,7 @@ def get_quick_pay_accounts(company: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def quick_pay_submit(doc_name: str, paid_from_account: str) -> dict:
     """Create and submit Payment Entry for all Purchase Invoices referenced in Reimbursement Request."""
+    assert_reimbursement_payment_access("write")
     if not doc_name:
         frappe.throw(frappe._("缺少参数：doc_name"))
     if not paid_from_account:

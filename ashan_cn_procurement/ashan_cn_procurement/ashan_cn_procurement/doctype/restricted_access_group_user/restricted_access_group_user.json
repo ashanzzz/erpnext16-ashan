@@ -169,6 +169,26 @@
       "parentfield": "fields",
       "parenttype": "DocType",
       "doctype": "DocField"
+    },
+    {
+      "name": "ragufldtier",
+      "owner": "Administrator",
+      "creation": "2026-12-28 12:00:00",
+      "modified": "2026-12-28 12:00:00",
+      "modified_by": "Administrator",
+      "docstatus": 0,
+      "idx": 3,
+      "label": "组内岗位层级",
+      "fieldtype": "Select",
+      "fieldname": "tier",
+      "options": "staff\nmanager",
+      "default": "staff",
+      "reqd": 1,
+      "in_list_view": 1,
+      "parent": "Restricted Access Group User",
+      "parentfield": "fields",
+      "parenttype": "DocType",
+      "doctype": "DocField"
     }
   ],
   "permissions": [],
