@@ -22,8 +22,12 @@ class TestPageLifecycleAndPolish(unittest.TestCase):
         sl_js = (
             PKG / "ashan_cn_procurement" / "page" / "stock_ledger_workbench" / "stock_ledger_workbench.js"
         ).read_text(encoding="utf-8")
-        self.assertIn("scheduleViewportHeight(container[0], 24, 340)", sl_js)
-        self.assertIn("syncStickyOffsets(tbl)", sl_js)
+        self.assertIn("const available = Math.floor(window.innerHeight - rect.top - 24)", sl_js)
+        self.assertIn("Math.max(320, available)", sl_js)
+        self.assertIn("me.adjust_table_height()", sl_js)
+        self.assertIn("this.sync_freeze_offsets();", sl_js)
+        self.assertIn("cell.colSpan || 1", sl_js)
+        self.assertIn("sc.classList.toggle('is-overflow-x', overflowing)", sl_js)
 
         mcc_js = (
             PKG / "ashan_cn_procurement" / "page" / "monthly_closing_center" / "monthly_closing_center.js"

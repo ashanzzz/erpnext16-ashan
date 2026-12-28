@@ -179,8 +179,10 @@ def _roster_employee_category(employee_type, employment_status):
 		return "其他-返聘工"
 	if value in {"临时工", "零工"}:
 		return "临时工"
-	if value in {"正式工", "其他-正式工"}:
+	if value == "正式工":
 		return "正式工"
+	if value == "其他-正式工":
+		return "其他-正式工"
 	return "其他类型员工"
 
 
@@ -258,34 +260,64 @@ def _roster_excel_widths(headers, table=None):
 	return widths
 
 
-def _roster_stat_groups(rows):
-	"""Return the two statistic blocks printed above the roster.
+_OTHER_STAT_DETAIL_ORDER = {
+	"其他-返聘工": 1,
+	"其他-正式工": 2,
+	"其他-外籍工": 3,
+	"外籍工": 4,
+	"临时工": 5,
+	"零工": 6,
+	"实习生": 7,
+	"劳务派遣": 8,
+	"其他": 9,
+	"其他类型员工": 10,
+}
 
-	人员类型 — 三个分组恒等于名册行数：
+
+def _roster_stat_groups(rows):
+	"""Return the statistic blocks printed above the roster.
+
+	人员类型 — 三个分组恒等于名册行数（含「其他」的类型优先归入「其他」）：
 	* 正式工：用工性质就是「正式工」
-	* 返聘工：任何含「返聘」的类型（返聘工 / 退休返聘 / 其他-返聘工）
-	* 其他：其余类型（其他-正式工 / 其他-外籍工 / 临时工 / 零工 / 劳务派遣 / 实习生）
+	* 返聘工：不含「其他」且含「返聘」的类型（返聘工 / 退休返聘 / 退休返聘人员）
+	* 其他：优先匹配含「其他」的类型（如其他-返聘工 / 其他-正式工 / 其他-外籍工），以及其余类型（临时工 / 零工 / 劳务派遣 / 实习生）
+
+	其他类型 — 动态统计所有归入「其他」的细分用工性质（如 其他-返聘工 / 其他-正式工 / 其他-外籍工 / 临时工），
+	各细分人数之和恒等于「其他」汇总人数。
 
 	社保公积金 — 按当月实际基数判定：``insured`` 为社保基数 > 0 的人数，
 	``housing_fund`` 为公积金基数 > 0 的人数，两者之差即未参保 / 未缴人数。
 	"""
 	buckets = {"正式工": 0, "返聘工": 0, "其他": 0}
+	other_details = {}
 	insured = 0
 	housing_fund = 0
 	for row in rows:
 		raw = str(row.get("employee_type") or "正式工").strip() or "正式工"
 		if raw == "正式工":
 			buckets["正式工"] += 1
+		elif "其他" in raw:
+			buckets["其他"] += 1
+			other_details[raw] = other_details.get(raw, 0) + 1
 		elif "返聘" in raw:
 			buckets["返聘工"] += 1
 		else:
 			buckets["其他"] += 1
+			other_details[raw] = other_details.get(raw, 0) + 1
 		if flt(row.get("ss_base")) > 0:
 			insured += 1
 		if flt(row.get("hf_base")) > 0:
 			housing_fund += 1
+	other_groups = [
+		{"label": label, "count": count}
+		for label, count in sorted(
+			other_details.items(),
+			key=lambda item: (_OTHER_STAT_DETAIL_ORDER.get(item[0], 99), item[0]),
+		)
+	]
 	return {
 		"groups": [{"label": label, "count": count} for label, count in buckets.items()],
+		"other_groups": other_groups,
 		"total": len(rows),
 		"insured": insured,
 		"housing_fund": housing_fund,
@@ -299,6 +331,14 @@ def _roster_stats_text(stats):
 	parts.append(f"参加社保 {stats.get('insured', 0)} 人")
 	parts.append(f"缴纳公积金 {stats.get('housing_fund', 0)} 人")
 	return " ｜ ".join(parts)
+
+
+def _roster_other_stats_text(stats):
+	"""Render the dedicated「其他类型」sub-type breakdown line for workbook titles."""
+	items = stats.get("other_groups") or []
+	if not items:
+		return ""
+	return "其他类型：" + " ｜ ".join(f"{item['label']} {item['count']} 人" for item in items)
 
 
 def _filter_roster_rows(rows, employee_category=None, employee_type=None, employee_type_group=None):
@@ -5975,8 +6015,16 @@ def export_qifu_payroll_excel(company=None, period_month=None, sheet_type="all",
 		ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
 		ws.cell(1, 1, f"{company} {period_month} 员工薪酬档案　　{_roster_stats_text(stats)}").font = font_title
 		ws.cell(1, 1).alignment = align_center
+		other_stats_line = _roster_other_stats_text(stats)
+		header_row = 3 if other_stats_line else 2
+		if other_stats_line:
+			ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=last_col)
+			other_cell = ws.cell(2, 1, other_stats_line)
+			other_cell.font = font_sub
+			other_cell.alignment = align_center
+			ws.row_dimensions[2].height = 20
 		for col, label in enumerate(headers, 1):
-			cell = ws.cell(2, col, label)
+			cell = ws.cell(header_row, col, label)
 			cell.font = font_header
 			cell.alignment = align_center
 			cell.border = border_cell
@@ -5985,16 +6033,16 @@ def export_qifu_payroll_excel(company=None, period_month=None, sheet_type="all",
 			ws.column_dimensions[get_column_letter(col)].width = width
 		for seq, values in enumerate(table, 1):
 			for col, value in enumerate(values, 1):
-				cell = ws.cell(seq + 2, col, value if value is not None else "")
+				cell = ws.cell(seq + header_row, col, value if value is not None else "")
 				cell.font = font_data
 				cell.border = border_cell
 				cell.alignment = align_right if isinstance(value, (int, float)) else align_left
 				if headers[col - 1] in {"基本工资", "基本补贴", "绩效奖金", "职位津贴", "餐补单价", "工资调整", "社保基数", "公积金基数"}:
 					cell.number_format = '¥#,##0.00'
-		ws.freeze_panes = "D3"
-		ws.auto_filter.ref = f"A2:{get_column_letter(last_col)}{len(rows) + 2}"
-		ws.print_area = f"A1:{get_column_letter(last_col)}{len(rows) + 2}"
-		ws.print_title_rows = "1:2"
+		ws.freeze_panes = f"D{header_row + 1}"
+		ws.auto_filter.ref = f"A{header_row}:{get_column_letter(last_col)}{len(rows) + header_row}"
+		ws.print_area = f"A1:{get_column_letter(last_col)}{len(rows) + header_row}"
+		ws.print_title_rows = f"1:{header_row}"
 		ws.page_setup.orientation = "landscape"
 		ws.page_setup.paperSize = ws.PAPERSIZE_A4
 		ws.page_setup.fitToWidth = 1
