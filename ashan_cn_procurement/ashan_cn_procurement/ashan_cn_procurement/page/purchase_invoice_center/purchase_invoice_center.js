@@ -356,12 +356,6 @@ class PurchaseInvoiceCenter {
             if (piName) self.launch_settlement_for_pis([piName]);
         });
 
-        $tbody.on("click", ".pic-btn-detail", function (e) {
-            e.stopPropagation();
-            const piName = $(this).attr("data-pi") || "";
-            if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
-        });
-
         $tbody.on("click", "tr.pic-data-row", function (e) {
             if ($(e.target).closest("a, button, input").length) return;
             const piName = $(this).attr("data-pi") || "";
@@ -498,7 +492,7 @@ class PurchaseInvoiceCenter {
         } else if (row.can_settle) {
             actionBtns.push(`<button type="button" class="btn btn-xs btn-primary pic-btn-settle-pi" data-pi="${esc(row.pi_name)}">生整算</button>`);
         }
-        actionBtns.push(`<button type="button" class="btn btn-xs btn-default pic-btn-detail" data-pi="${esc(row.pi_name)}">详情</button>`);
+        const supplierName = String(row.supplier_name || "-");
 
         return `
             <tr class="pic-data-row" data-pi="${esc(row.pi_name)}">
@@ -510,7 +504,7 @@ class PurchaseInvoiceCenter {
                 <td class="col-w-date ashan-cell-center">${esc(row.bill_date || "-")}</td>
                 <td class="col-w-date ashan-cell-center">${esc(row.posting_date || "-")}</td>
                 <td class="col-w-company-short ashan-cell-center">${compHtml}</td>
-                <td class="col-w-supplier"><div class="ashan-compact-cell-primary">${esc(row.supplier_name || "-")}</div></td>
+                <td class="col-w-supplier"><div class="ashan-compact-cell-primary" title="${esc(supplierName)}" aria-label="${esc(supplierName)}">${esc(supplierName)}</div></td>
                 <td class="col-w-tax-inv-type ashan-cell-center">${invTypeHtml}</td>
                 <td class="col-w-fluid"><div class="ashan-compact-cell-primary">${esc(row.item_summary || "-")}</div></td>
                 <td class="col-w-money ashan-money-cell">${this.fmtMoney(row.amount)}</td>
