@@ -83,6 +83,18 @@ class PrintTemplateStudio {
         this.activeTemplate = null;
         this.schema = null;
         this.dirty = false;
+        this._savingTemplate = false;
+        this._editRevision = 0;
+        this._bootstrapRequestId = 0;
+        this._previewRequestId = 0;
+        this._sampleLoadRequestId = 0;
+        this._xlsxImportRequestId = 0;
+        this._jsonImportRequestId = 0;
+        this._directPrintRequestId = 0;
+        this._pendingBootstrap = null;
+        this._bootstrapConfirmPending = false;
+        this._versionPreviewSession = null;
+        this._versionPreviewRequestId = 0;
         this.undoStack = [];
         this.redoStack = [];
         this.formatPainter = null;
@@ -137,6 +149,50 @@ class PrintTemplateStudio {
         this.loadBootstrap(params.template, params.doctype);
     }
 
+    _confirmDiscardChanges(actionLabel) {
+        if (!this.dirty) return Promise.resolve(true);
+        const actionContext = this._captureEditorContext();
+        return new Promise((resolve) => {
+            frappe.confirm(
+                __("当前模板有未保存修改。继续{0}将丢弃这些修改，是否继续？", [actionLabel]),
+                () => {
+                    if (!this._isEditorContextCurrent(actionContext)) {
+                        frappe.show_alert({ message: __("确认期间画布已发生变化，已取消操作以保护新修改。"), indicator: "orange" });
+                        resolve(false);
+                        return;
+                    }
+                    resolve(true);
+                },
+                () => resolve(false)
+            );
+        });
+    }
+
+    _confirmEditorContext(message, actionContext = this._captureEditorContext()) {
+        return new Promise((resolve) => {
+            frappe.confirm(
+                message,
+                () => {
+                    if (!this._isEditorContextCurrent(actionContext)) {
+                        frappe.show_alert({ message: __("确认期间当前模板或画布已变化，已取消操作以保护当前内容。"), indicator: "orange" });
+                        resolve(false);
+                        return;
+                    }
+                    resolve(true);
+                },
+                () => resolve(false)
+            );
+        });
+    }
+
+    async _refreshAfterActionIfContextCurrent(actionContext, templateName, targetDoctype, actionLabel) {
+        if (!this._isEditorContextCurrent(actionContext)) {
+            frappe.show_alert({ message: __("操作已完成，但画布内容已变化。为保护当前修改，未自动刷新画布。"), indicator: "orange" });
+            return false;
+        }
+        return this.loadBootstrap(templateName, targetDoctype, { confirmed: true });
+    }
+
     renderShell() {
         this.$body.html(`
             <div class="ashan-print-studio-page" id="ashan-print-studio-root">
@@ -144,39 +200,50 @@ class PrintTemplateStudio {
                     <div class="pts-topbar-left">
                         <div class="pts-title-box">
                             <h2>打印模板中心</h2>
-                            <div class="pts-mode-switch" role="tablist">
-                                <button type="button" class="pts-mode-btn is-active" id="pts-mode-designer">设计画布</button>
-                                <button type="button" class="pts-mode-btn" id="pts-mode-console">模板控制台</button>
+                            <div class="pts-mode-switch" role="group" aria-label="打印模板区域">
+                                <button type="button" class="pts-mode-btn is-active" id="pts-mode-designer" aria-pressed="true">设计画布</button>
+                                <button type="button" class="pts-mode-btn" id="pts-mode-console" aria-pressed="false">模板控制台</button>
                             </div>
                         </div>
-                        <div class="pts-meta-controls">
-                            <select class="pts-select" id="pts-doctype-select"></select>
-                            <select class="pts-select pts-select-title" id="pts-template-select"></select>
-                            <input type="text" class="pts-input" id="pts-title-input" placeholder="模板名称">
-                            <select class="pts-select" id="pts-company-select">
-                                <option value="">全部公司</option>
-                            </select>
+                        <div class="pts-meta-controls" id="pts-meta-context">
+                                <select class="pts-select" id="pts-doctype-select" aria-label="单据类型"></select>
+                                <select class="pts-select pts-select-title" id="pts-template-select" aria-label="打印模板"></select>
+                                <input type="text" class="pts-input" id="pts-title-input" placeholder="模板名称" aria-label="模板名称">
+                            <span class="pts-new-template-indicator pts-hidden" id="pts-new-template-indicator">新建草稿</span>
+                                <select class="pts-select" id="pts-company-select" aria-label="适用公司">
+                                    <option value="">全部公司</option>
+                                </select>
                             <span class="pts-status-pill" id="pts-status-pill">已保存</span>
                         </div>
                     </div>
                     <div class="pts-topbar-actions">
-                        <button type="button" class="pts-btn" id="pts-btn-undo">撤销</button>
-                        <button type="button" class="pts-btn" id="pts-btn-redo">重做</button>
-                        <button type="button" class="pts-btn" id="pts-btn-import-xlsx">导入 .xlsx</button>
-                        <input type="file" id="pts-xlsx-file-input" class="pts-hidden" accept=".xlsx">
-                        <button type="button" class="pts-btn" id="pts-btn-new-blank">新建</button>
-                        <button type="button" class="pts-btn" id="pts-btn-duplicate">复制</button>
-                        <button type="button" class="pts-btn" id="pts-btn-set-default">设为默认</button>
-                        <button type="button" class="pts-btn" id="pts-btn-versions">历史版本 (<span id="pts-ver-badge">v1</span>)</button>
-                        <button type="button" class="pts-btn" id="pts-btn-reset-factory">恢复出厂</button>
-                        <button type="button" class="pts-btn is-danger" id="pts-btn-delete">删除</button>
-                        <button type="button" class="pts-btn" id="pts-btn-toggle-preview">真单据预览</button>
-                        <button type="button" class="pts-btn" id="pts-btn-test-print">直接打印测试</button>
-                        <button type="button" class="pts-btn is-primary" id="pts-btn-save">保存模板</button>
+                        <div class="pts-primary-actions" role="group" aria-label="预览和保存">
+                            <button type="button" class="pts-btn" id="pts-btn-toggle-preview">真单据预览</button>
+                            <button type="button" class="pts-btn" id="pts-btn-test-print">测试打印</button>
+                            <button type="button" class="pts-btn is-primary" id="pts-btn-save">保存模板</button>
+                        </div>
+                        <details class="pts-action-disclosure" id="pts-management-actions">
+                            <summary aria-label="展开模板管理和撤销操作">更多操作</summary>
+                            <div class="pts-action-menu" role="group" aria-label="模板管理和编辑辅助操作">
+                                <button type="button" class="pts-btn" id="pts-btn-undo">撤销</button>
+                                <button type="button" class="pts-btn" id="pts-btn-redo">重做</button>
+                                <button type="button" class="pts-btn" id="pts-btn-import-xlsx">导入 Excel</button>
+                                <input type="file" id="pts-xlsx-file-input" class="pts-hidden" accept=".xlsx" aria-label="选择 Excel 模板文件">
+                                <button type="button" class="pts-btn" id="pts-btn-new-blank">新建模板</button>
+                                <button type="button" class="pts-btn" id="pts-btn-duplicate">复制模板</button>
+                                <span class="pts-action-menu-separator" aria-hidden="true"></span>
+                                <button type="button" class="pts-btn" id="pts-btn-set-default">设为默认</button>
+                                <button type="button" class="pts-btn" id="pts-btn-versions">历史版本 (<span id="pts-ver-badge">v1</span>)</button>
+                                <button type="button" class="pts-btn is-danger" id="pts-btn-reset-factory">恢复出厂</button>
+                                <button type="button" class="pts-btn is-danger" id="pts-btn-delete">删除模板</button>
+                            </div>
+                        </details>
                     </div>
                 </div>
 
-                <div class="pts-ribbon" id="pts-format-ribbon">
+                <details class="pts-tools-disclosure" id="pts-format-ribbon">
+                    <summary aria-label="展开版式和表格格式工具">格式与表格工具</summary>
+                    <div class="pts-ribbon">
                     <div class="pts-ribbon-group">
                         <span class="pts-group-lbl">结构</span>
                         <button type="button" class="pts-tool-btn" id="pts-btn-merge">合并</button>
@@ -281,13 +348,14 @@ class PrintTemplateStudio {
                         <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="b">下</button>
                         <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="l">左</button>
                     </div>
-                </div>
-
-                <div class="pts-workspace">
-                    <div class="pts-modules-pane">
-                        <h4 class="pts-sec-title">单据字段组件</h4>
-                        <div id="pts-field-palette"></div>
                     </div>
+                </details>
+
+                <div class="pts-workspace" id="pts-workspace">
+                    <details class="pts-modules-pane" id="pts-field-palette-disclosure">
+                        <summary>单据字段组件 <span class="pts-field-summary-count" id="pts-field-summary-count"></span></summary>
+                        <div id="pts-field-palette"></div>
+                    </details>
 
                     <div class="pts-canvas-pane">
                         <div class="pts-canvas-meta-bar">
@@ -305,8 +373,9 @@ class PrintTemplateStudio {
                                     <option value="1">100%</option>
                                 </select>
                                 <button type="button" class="pts-tool-btn" id="pts-btn-fit-paper-width">适配纸宽</button>
-                                <span class="pts-group-lbl">样本</span>
-                                <select class="pts-select" id="pts-sample-doc-select"></select>
+                                <span class="pts-group-lbl">预览数据</span>
+                                <select class="pts-select" id="pts-sample-doc-select" aria-label="选择用于预览的示例或单据"></select>
+                                <span class="pts-preview-safety-note">默认示例数据；选择单据仅用于读取预览</span>
                             </div>
                         </div>
                         <div class="pts-desk-scroll" id="pts-desk-scroll">
@@ -317,7 +386,8 @@ class PrintTemplateStudio {
                         <div class="pts-live-preview-wrap pts-hidden" id="pts-preview-stage"></div>
                     </div>
 
-                    <div class="pts-inspector-pane">
+                    <details class="pts-inspector-pane" id="pts-inspector-disclosure" open>
+                        <summary>纸张、选中单元格与页眉页脚</summary>
                         <div class="pts-card-sec">
                             <h4 class="pts-sec-title">纸张与边距</h4>
                             <div class="pts-kv-row">
@@ -359,8 +429,8 @@ class PrintTemplateStudio {
                             </div>
                         </div>
 
-                        <div class="pts-card-sec">
-                            <h4 class="pts-sec-title">选中格与行列尺寸</h4>
+                        <details class="pts-card-sec pts-inspector-section" open>
+                            <summary class="pts-sec-title">选中格与行列尺寸</summary>
                             <div class="pts-kv-row">
                                 <span class="pts-kv-lbl">当前位置</span>
                                 <span id="pts-sel-coord">-</span>
@@ -377,10 +447,10 @@ class PrintTemplateStudio {
                             </div>
                             <div class="pts-field-group-lbl">内容</div>
                             <textarea class="pts-textarea" id="pts-cell-text-input"></textarea>
-                        </div>
+                        </details>
 
-                        <div class="pts-card-sec">
-                            <h4 class="pts-sec-title">页眉与页脚</h4>
+                        <details class="pts-card-sec pts-inspector-section">
+                            <summary class="pts-sec-title">页眉与页脚</summary>
                             <div class="pts-kv-row">
                                 <span class="pts-kv-lbl">页眉左</span>
                                 <input type="text" class="pts-input" id="pts-hdr-left">
@@ -405,15 +475,16 @@ class PrintTemplateStudio {
                                 <span class="pts-kv-lbl">页脚右</span>
                                 <input type="text" class="pts-input" id="pts-ftr-right">
                             </div>
-                        </div>
+                        </details>
 
-                        <div class="pts-card-sec">
-                            <h4 class="pts-sec-title">本次修改备注</h4>
+                        <details class="pts-card-sec pts-inspector-section">
+                            <summary class="pts-sec-title">本次修改备注</summary>
                             <input type="text" class="pts-input" id="pts-change-note-input" placeholder="选填，自动对比变更明细">
-                        </div>
-                    </div>
+                        </details>
+                    </details>
                 </div>
                 <div class="pts-console-view pts-hidden" id="pts-console-view"></div>
+                <div class="pts-live-status sr-only" id="pts-live-status" role="status" aria-live="polite" aria-atomic="true"></div>
                 <div class="pts-ctx-menu pts-hidden" id="pts-ctx-menu"></div>
             </div>
         `);
@@ -421,6 +492,18 @@ class PrintTemplateStudio {
 
     _el(selector) {
         return this.$body.find(selector);
+    }
+
+    _getSelectedCompanyScope() {
+        const selection = this._el("#pts-company-select").val();
+        return String(selection !== undefined && selection !== null
+            ? selection
+            : (this.activeTemplate?.company || "")).trim();
+    }
+
+    _announceStatus(message) {
+        const liveRegion = this._el("#pts-live-status");
+        if (liveRegion.length) liveRegion.text(String(message || ""));
     }
 
     _pushUndo() {
@@ -433,8 +516,28 @@ class PrintTemplateStudio {
         this._markDirty(true);
     }
 
+    _captureEditorContext() {
+        return {
+            templateName: this.activeTemplate?.name || "",
+            targetDoctype: this.activeTemplate?.target_doctype || "",
+            bootstrapRequestId: this._bootstrapRequestId,
+            editRevision: this._editRevision,
+        };
+    }
+
+    _isEditorContextCurrent(context) {
+        if (!context) return false;
+        return this._editRevision === context.editRevision
+            && this._bootstrapRequestId === context.bootstrapRequestId
+            && (this.activeTemplate?.name || "") === context.templateName
+            && (this.activeTemplate?.target_doctype || "") === context.targetDoctype;
+    }
+
     _markDirty(flag) {
         this.dirty = Boolean(flag);
+        if (this.dirty) {
+            this._editRevision += 1;
+        }
         const $pill = this._el("#pts-status-pill");
         if (!this.capabilities.can_edit && !this.capabilities.can_create) {
             $pill.text("只读").removeClass("is-dirty").addClass("is-readonly");
@@ -443,10 +546,33 @@ class PrintTemplateStudio {
         } else {
             $pill.text(this.activeTemplate?.is_default ? "默认" : "已保存").removeClass("is-dirty is-readonly");
         }
+        this._announceStatus(this.dirty ? __("模板有未保存修改") : (this.activeTemplate?.is_default ? __("默认模板已保存") : __("模板已保存")));
         this._syncActionStates();
     }
 
-    async loadBootstrap(templateName = "", targetDoctype = "") {
+    async loadBootstrap(templateName = "", targetDoctype = "", options = {}) {
+        if (this._pendingBootstrap || this._bootstrapConfirmPending) return false;
+        const $selectors = this._el("#pts-template-select, #pts-doctype-select");
+        const selector = options.selector ? this._el(options.selector) : null;
+        const previousValue = options.previousValue !== undefined
+            ? options.previousValue
+            : (options.selector === "#pts-template-select"
+                ? (this.activeTemplate?.name || "")
+                : (this.activeTemplate?.target_doctype || "Reimbursement Request"));
+        $selectors.prop("disabled", true);
+        if (!options.confirmed) {
+            this._bootstrapConfirmPending = true;
+            const confirmed = await this._confirmDiscardChanges("切换模板或单据类型");
+            this._bootstrapConfirmPending = false;
+            if (!confirmed) {
+                if (selector) selector.val(previousValue);
+                $selectors.prop("disabled", false);
+                return false;
+            }
+        }
+        const requestId = ++this._bootstrapRequestId;
+        const editRevision = this._editRevision;
+        this._pendingBootstrap = { requestId, templateName, targetDoctype };
         try {
             const res = await frappe.call({
                 method: PTS_API.bootstrap,
@@ -455,6 +581,13 @@ class PrintTemplateStudio {
                     target_doctype: targetDoctype || "",
                 },
             });
+            if (requestId !== this._bootstrapRequestId) return false;
+            if (this._editRevision !== editRevision) {
+                if (selector) selector.val(previousValue);
+                frappe.show_alert({ message: __("加载期间画布发生了新修改，已保留当前内容；请重新选择目标后再加载。"), indicator: "orange" });
+                return false;
+            }
+            if (typeof options.beforeLoad === "function") options.beforeLoad();
             const payload = (res && res.message) || {};
             this.templates = payload.templates || [];
             this.fieldCatalog = payload.field_catalog || {};
@@ -470,6 +603,9 @@ class PrintTemplateStudio {
             this.redoStack = [];
             this.formatPainter = null;
             this.previewMode = false;
+            this._previewRequestId += 1;
+            this._el("#pts-preview-stage").empty().addClass("pts-hidden");
+            this._el("#pts-desk-scroll").removeClass("pts-hidden");
             this.activeBandTarget = null;
             this.selection = { r1: 0, c1: 0, r2: 0, c2: 0, anchorR: 0, anchorC: 0 };
 
@@ -492,9 +628,19 @@ class PrintTemplateStudio {
                     );
                 }
             });
+            return true;
         } catch (err) {
-            console.error("Failed to load print studio bootstrap:", err);
-            frappe.msgprint((err && err.message) || __("加载打印模板中心失败"));
+            if (requestId === this._bootstrapRequestId) {
+                if (selector) selector.val(previousValue);
+                console.error("Failed to load print studio bootstrap:", err);
+                frappe.msgprint((err && err.message) || __("加载打印模板中心失败"));
+            }
+            return false;
+        } finally {
+            if (requestId === this._bootstrapRequestId) {
+                this._pendingBootstrap = null;
+                $selectors.prop("disabled", false);
+            }
         }
     }
 
@@ -524,17 +670,14 @@ class PrintTemplateStudio {
 
     _populateSampleDocs() {
         const esc = frappe.utils.escape_html;
-        const opts = ['<option value="">示例数据</option>'].concat(
+        const opts = ['<option value="">示例数据（不读取真实单据）</option>'].concat(
             this.sampleDocs.map((d) => `<option value="${esc(d.name)}" ${d.name === this.activePreviewDoc ? "selected" : ""}>${esc(d.label)}</option>`)
         );
-        this._el("#pts-sample-doc-select").html(opts.join(""));
         if (this.activePreviewDoc && !this.sampleDocs.some((d) => d.name === this.activePreviewDoc)) {
-            this.activePreviewDoc = this.sampleDocs[0]?.name || "";
-            this._el("#pts-sample-doc-select").val(this.activePreviewDoc);
-        } else if (!this.activePreviewDoc && this.sampleDocs.length) {
-            this.activePreviewDoc = this.sampleDocs[0].name;
-            this._el("#pts-sample-doc-select").val(this.activePreviewDoc);
+            const requestedDoc = esc(this.activePreviewDoc);
+            opts.push(`<option value="${requestedDoc}" selected>指定单据：${requestedDoc}</option>`);
         }
+        this._el("#pts-sample-doc-select").html(opts.join("")).val(this.activePreviewDoc || "");
     }
 
     _renderFieldPalette() {
@@ -550,6 +693,8 @@ class PrintTemplateStudio {
         const bandHtml = (this.bandFields || []).map((f) => `
             <button type="button" class="pts-field-chip is-band" data-token="${esc(f.token)}" title="${esc(f.sample)}">${esc(f.label)}</button>
         `).join("");
+        const fieldCount = (spec.header_fields || []).length + (spec.detail_fields || []).length + (this.bandFields || []).length;
+        this._el("#pts-field-summary-count").text(`${fieldCount} 项`);
         this._el("#pts-field-palette").html(`
             <div class="pts-field-group-lbl">主表</div>
             <div class="pts-field-chips">${hdrHtml}</div>
@@ -598,19 +743,24 @@ class PrintTemplateStudio {
             this.activeTemplate?.name || ""
         );
         const isConsole = this.studioTab === "console";
+        const isNewTemplate = !hasSaved && canCreate;
 
-        this._el("#pts-mode-designer").toggleClass("is-active", !isConsole);
-        this._el("#pts-mode-console").toggleClass("is-active", isConsole);
+        this._el("#pts-mode-designer").toggleClass("is-active", !isConsole).prop("aria-pressed", String(!isConsole));
+        this._el("#pts-mode-console").toggleClass("is-active", isConsole).prop("aria-pressed", String(isConsole));
         this._el("#pts-format-ribbon").toggleClass("pts-hidden", isConsole);
         this._el(".pts-workspace").toggleClass("pts-hidden", isConsole);
         this._el("#pts-console-view").toggleClass("pts-hidden", !isConsole);
-        this._el(".pts-meta-controls").first().toggleClass("pts-hidden", isConsole);
-        this._el(".pts-topbar-actions").toggleClass("pts-hidden", isConsole);
+        this._el("#pts-meta-context").toggleClass("pts-hidden", false);
+        this._el("#pts-title-input, #pts-company-select").prop("disabled", isConsole);
+        this._el(".pts-primary-actions, #pts-management-actions").toggleClass("pts-hidden", isConsole);
         this._el("#pts-btn-save").toggleClass("pts-hidden", isConsole);
+        this._el("#pts-new-template-indicator").toggleClass("pts-hidden", !isNewTemplate || isConsole);
+        this._el("#pts-btn-set-default").toggleClass("pts-hidden", isNewTemplate);
+        this._el("#pts-btn-versions").toggleClass("pts-hidden", !hasSaved);
 
-        this._el("#pts-btn-save").prop("disabled", !(hasSaved ? canEdit : canCreate));
-        this._el("#pts-btn-undo").prop("disabled", isConsole || !canEdit || this.undoStack.length === 0);
-        this._el("#pts-btn-redo").prop("disabled", isConsole || !canEdit || this.redoStack.length === 0);
+        this._el("#pts-btn-save").prop("disabled", this._savingTemplate || !(hasSaved ? canEdit : canCreate));
+        this._el("#pts-btn-undo").prop("disabled", isConsole || !(canEdit || canCreate) || this.undoStack.length === 0);
+        this._el("#pts-btn-redo").prop("disabled", isConsole || !(canEdit || canCreate) || this.redoStack.length === 0);
         this._el("#pts-btn-format-painter").toggleClass("is-on", Boolean(this.formatPainter));
         this._el("#pts-btn-import-xlsx").prop("disabled", isConsole || !(canEdit || canCreate));
         this._el("#pts-btn-new-blank").prop("disabled", !canCreate);
@@ -636,6 +786,78 @@ class PrintTemplateStudio {
     _findCellAt(r, c) {
         if (!this.schema) return null;
         return this.schema.cells.find((cell) => this._cellCovers(cell, r, c)) || null;
+    }
+
+    _isEditableCanvasTarget(target) {
+        if (!target) return false;
+        const tag = String(target.tagName || "").toUpperCase();
+        if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag) || target.isContentEditable) return true;
+        return Boolean(target.closest && target.closest("[contenteditable='true'], [contenteditable=''], input, textarea, select, button"));
+    }
+
+    _handleCanvasCellKeydown(event) {
+        if (this._isEditableCanvasTarget(event.target) || !this.schema) return;
+        const row = Number(event.currentTarget?.getAttribute?.("data-r"));
+        const col = Number(event.currentTarget?.getAttribute?.("data-c"));
+        const cell = this._findCellAt(row, col);
+        if (!cell) return;
+        const canEdit = Boolean(this.capabilities.can_edit || this.capabilities.can_create);
+
+        const maxRow = Math.max(0, this.schema.rows.length - 1);
+        const maxCol = Math.max(0, this.schema.cols.length - 1);
+        let nextRow = row;
+        let nextCol = col;
+        if (event.key === "ArrowUp") nextRow = Math.max(0, row - 1);
+        else if (event.key === "ArrowDown") nextRow = Math.min(maxRow, row + cell.rs);
+        else if (event.key === "ArrowLeft") nextCol = Math.max(0, col - 1);
+        else if (event.key === "ArrowRight") nextCol = Math.min(maxCol, col + cell.cs);
+        else if (event.key === "Enter" || event.key === "F2") {
+            if (!canEdit) return;
+            event.preventDefault();
+            this._openInlineCellEditor($(event.currentTarget));
+            return;
+        } else if (event.key === "Delete" || event.key === "Backspace") {
+            if (!canEdit) return;
+            event.preventDefault();
+            this._clearSelectedCells();
+            return;
+        } else {
+            return;
+        }
+
+        event.preventDefault();
+        const nextCell = this._findCellAt(nextRow, nextCol);
+        if (!nextCell) return;
+        this.activeBandTarget = null;
+        this.selection = {
+            r1: nextCell.r, c1: nextCell.c,
+            r2: nextCell.r + nextCell.rs - 1, c2: nextCell.c + nextCell.cs - 1,
+            anchorR: nextCell.r, anchorC: nextCell.c,
+        };
+        this._refreshSelectionHighlight();
+        const focusTarget = document.querySelector(`#pts-editor-stage td.pts-c-${nextCell.r}-${nextCell.c}`);
+        if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+    }
+
+    _handleCanvasContextMenu(event) {
+        if (this._inlineInputActive || (!this.capabilities.can_edit && !this.capabilities.can_create)) return false;
+        event.preventDefault();
+        const target = event.currentTarget;
+        const row = Number(target?.getAttribute?.("data-r"));
+        const col = Number(target?.getAttribute?.("data-c"));
+        const cell = this._findCellAt(row, col);
+        if (!cell) return false;
+        const selection = this.selection;
+        if (row < selection.r1 || row > selection.r2 || col < selection.c1 || col > selection.c2) {
+            this.selection = {
+                r1: cell.r, c1: cell.c,
+                r2: cell.r + cell.rs - 1, c2: cell.c + cell.cs - 1,
+                anchorR: cell.r, anchorC: cell.c,
+            };
+            this._refreshSelectionHighlight();
+        }
+        this._openContextMenu(event.clientX, event.clientY);
+        return true;
     }
 
     _expandRectAcrossMerges(r1, c1, r2, c2) {
@@ -886,7 +1108,10 @@ class PrintTemplateStudio {
         } else if (pm.overH) {
             occTxt = `多页 (${pm.pagesEst}页 · ${pm.pctH}%)`;
         }
-        this._el("#pts-paper-occupancy-pill").text(occTxt).toggleClass("is-over", pm.isOver);
+        this._el("#pts-paper-occupancy-pill").text(occTxt).toggleClass("is-over", pm.isOver)
+            .prop("role", "status")
+            .prop("aria-live", "polite")
+            .prop("aria-label", pm.isOver ? `打印范围异常：${occTxt}` : `打印范围：${occTxt}`);
 
         const colgroup = `<colgroup><col class="pts-ed-corner">${cols.map((_, idx) => `<col class="pts-ed-c${idx}">`).join("")}</colgroup>`;
         const colRuler = `<tr><th class="pts-corner-th" id="pts-select-all-th">全选</th>${cols.map((col, cIdx) => {
@@ -946,7 +1171,7 @@ class PrintTemplateStudio {
                 }
                 const cellTitleAttr = isTokenText ? ` title="${esc(rawCellText.trim())}"` : "";
                 const fitCls = isTokenText ? " ashan-fit-cell" : "";
-                return `<td class="${cls}${fitCls}" data-r="${cell.r}" data-c="${cell.c}" data-rs="${cell.rs}" data-cs="${cell.cs}"${rsAttr}${csAttr}${cellTitleAttr}>${inner}</td>`;
+                return `<td class="${cls}${fitCls}" data-r="${cell.r}" data-c="${cell.c}" data-rs="${cell.rs}" data-cs="${cell.cs}" role="gridcell" tabindex="${isAnchor ? "0" : "-1"}" aria-label="第 ${cell.r + 1} 行第 ${cell.c + 1} 列${cell.text ? `：${esc(displayCellText)}` : ""}"${rsAttr}${csAttr}${cellTitleAttr}>${inner}</td>`;
             }).join("");
             return `<tr class="pts-ed-r${rIdx}">${rowRuler}${tds}</tr>`;
         }).join("");
@@ -972,7 +1197,7 @@ class PrintTemplateStudio {
                     ${renderSlot("header", "right", "页眉右")}
                 </div>
                 <div class="pts-ruler-grid-wrap">
-                    <table class="pts-editor-table">
+                    <table class="pts-editor-table" role="grid" aria-label="打印版式设计画布">
                         ${colgroup}
                         <thead>${colRuler}</thead>
                         <tbody>${trRows}</tbody>
@@ -1019,7 +1244,10 @@ class PrintTemplateStudio {
             const cs = Number($n.attr("data-cs") || 1);
             const isSel = !((r + rs - 1) < s.r1 || r > s.r2 || (c + cs - 1) < s.c1 || c > s.c2);
             const isAnchor = r === s.anchorR && c === s.anchorC;
-            $n.toggleClass("is-sel", isSel).toggleClass("is-anchor", isAnchor);
+            $n.toggleClass("is-sel", isSel)
+                .toggleClass("is-anchor", isAnchor)
+                .prop("tabindex", isAnchor ? "0" : "-1")
+                .prop("aria-selected", String(isSel));
         });
         this._el(".pts-col-ruler-th").each((_, node) => {
             const c = Number($(node).attr("data-c"));
@@ -1508,6 +1736,7 @@ class PrintTemplateStudio {
         this.studioTab = tab === "console" ? "console" : "designer";
         this._closeContextMenu();
         this._syncActionStates();
+        this._announceStatus(this.studioTab === "console" ? __("模板控制台") : __("设计画布"));
         if (this.studioTab === "console") {
             this._renderConsoleView();
         } else if (this.schema) {
@@ -1927,6 +2156,7 @@ class PrintTemplateStudio {
     async _toggleRealDocPreview(forcePreview = null) {
         const targetMode = forcePreview !== null ? Boolean(forcePreview) : !this.previewMode;
         if (!targetMode) {
+            this._previewRequestId += 1;
             this.previewMode = false;
             this._el("#pts-desk-scroll").removeClass("pts-hidden");
             this._el("#pts-preview-stage").addClass("pts-hidden").empty();
@@ -1939,19 +2169,46 @@ class PrintTemplateStudio {
 
     async _loadRealPreviewIntoStage() {
         const dt = this.activeTemplate?.target_doctype || "Reimbursement Request";
+        const docName = this.activePreviewDoc || "";
+        const schema = this.schema;
+        if (!schema) return;
+        const requestId = ++this._previewRequestId;
+        const editRevision = this._editRevision;
+        const bootstrapRequestId = this._bootstrapRequestId;
+        const templateName = this.activeTemplate?.name || "";
         const $btn = this._el("#pts-btn-toggle-preview").prop("disabled", true);
+        // Never leave the previous document visible while a different preview is loading.
+        this._el("#pts-preview-stage").empty().addClass("pts-hidden");
+        this._el("#pts-desk-scroll").removeClass("pts-hidden");
+        this._updateDynamicEditorCss();
         try {
             const res = await frappe.call({
                 method: PTS_API.preview,
                 type: "POST",
                 args: {
-                    schema_json: JSON.stringify(this.schema),
+                    schema_json: JSON.stringify(schema),
                     target_doctype: dt,
-                    doc_name: this.activePreviewDoc || "",
+                    doc_name: docName,
+                    template_name: this.activeTemplate?.name || "",
+                    company: this._getSelectedCompanyScope(),
                 },
             });
+            if (requestId !== this._previewRequestId) return;
+            if (this._editRevision !== editRevision
+                || this._bootstrapRequestId !== bootstrapRequestId
+                || (this.activeTemplate?.name || "") !== templateName
+                || (this.activeTemplate?.target_doctype || "") !== dt) {
+                this.previewMode = false;
+                this._syncActionStates();
+                this._updateDynamicEditorCss();
+                frappe.show_alert({ message: __("预览生成期间画布或模板已变化，已忽略旧预览。"), indicator: "orange" });
+                return;
+            }
             const payload = res && res.message;
             if (!payload || !payload.html) {
+                this.previewMode = false;
+                this._syncActionStates();
+                this._updateDynamicEditorCss();
                 frappe.msgprint(__("预览渲染返回为空。"));
                 return;
             }
@@ -1965,43 +2222,75 @@ class PrintTemplateStudio {
             }
             this._syncActionStates();
         } catch (err) {
-            frappe.msgprint((err && err.message) || __("生成真实单据预览失败"));
+            if (requestId === this._previewRequestId) {
+                this.previewMode = false;
+                this._syncActionStates();
+                this._updateDynamicEditorCss();
+                frappe.msgprint((err && err.message) || __("生成真实单据预览失败"));
+            }
         } finally {
-            $btn.prop("disabled", false);
+            if (requestId === this._previewRequestId) $btn.prop("disabled", false);
         }
     }
 
     async _testDirectPrint() {
         const dt = this.activeTemplate?.target_doctype || "Reimbursement Request";
+        const docName = this.activePreviewDoc || "";
+        const schema = this.schema;
+        if (!schema) return;
+        const requestId = ++this._directPrintRequestId;
+        const actionContext = this._captureEditorContext();
+        const schemaSnapshot = ptsDeepClone(schema);
+        const schemaJson = JSON.stringify(schemaSnapshot);
         const $btn = this._el("#pts-btn-test-print").prop("disabled", true);
         try {
             const res = await frappe.call({
                 method: PTS_API.preview,
                 type: "POST",
                 args: {
-                    schema_json: JSON.stringify(this.schema),
+                    schema_json: schemaJson,
                     target_doctype: dt,
-                    doc_name: this.activePreviewDoc || "",
+                    doc_name: docName,
+                    template_name: this.activeTemplate?.name || "",
+                    company: this._getSelectedCompanyScope(),
                 },
             });
+            if (requestId !== this._directPrintRequestId) return;
+            if (!this._isEditorContextCurrent(actionContext)
+                || this.activePreviewDoc !== docName
+                || JSON.stringify(this.schema || null) !== schemaJson) {
+                frappe.show_alert({ message: __("测试打印生成期间画布、模板或示例单据已变化，已忽略旧打印任务。"), indicator: "orange" });
+                return;
+            }
             const payload = res && res.message;
             if (payload && payload.html) {
-                AshanUI.printExcelPayload(payload, `${this.activePreviewDoc || dt} - 模板测试打印`);
+                AshanUI.printExcelPayload(payload, `${docName || dt} - 模板测试打印`);
+            } else {
+                frappe.msgprint(__("测试打印返回为空。"));
             }
         } catch (err) {
-            frappe.msgprint((err && err.message) || __("测试打印失败"));
+            if (requestId === this._directPrintRequestId) {
+                frappe.msgprint((err && err.message) || __("测试打印失败"));
+            }
         } finally {
-            $btn.prop("disabled", false);
+            if (requestId === this._directPrintRequestId) $btn.prop("disabled", false);
         }
     }
 
     async _saveTemplate() {
+        if (this._savingTemplate) return false;
         const title = String(this._el("#pts-title-input").val() || "").trim();
         if (!title) {
             frappe.msgprint(__("请填写模板名称。"));
-            return;
+            return false;
         }
         const changeNote = String(this._el("#pts-change-note-input").val() || "").trim();
+        const saveRevision = this._editRevision;
+        const saveBootstrapRequestId = this._bootstrapRequestId;
+        const saveTemplateName = this.activeTemplate?.name || "";
+        const saveDocType = this.activeTemplate?.target_doctype || "Reimbursement Request";
+        this._savingTemplate = true;
+        this._syncActionStates();
         const $btn = this._el("#pts-btn-save").prop("disabled", true).text("正在保存...");
         try {
             const res = await frappe.call({
@@ -2021,21 +2310,78 @@ class PrintTemplateStudio {
                 },
             });
             const msg = (res && res.message) || {};
-            if (msg.template) {
-                this.activeTemplate = msg.template;
-                this.schema = ptsDeepClone(msg.template.schema);
-                this.undoStack = [];
-                this._pendingSourceAction = "保存修改";
-                this._el("#pts-change-note-input").val("");
-                this._markDirty(false);
-                frappe.show_alert({ message: msg.message || __("模板已保存生效"), indicator: "green" });
-                await this.loadBootstrap(msg.template.name, msg.template.target_doctype);
+            if (!msg.template) {
+                frappe.msgprint(msg.message || __("保存模板失败：服务器未返回模板。"));
+                return false;
             }
+            const currentTemplateName = this.activeTemplate?.name || "";
+            const currentDocType = this.activeTemplate?.target_doctype || "";
+            if (this._bootstrapRequestId !== saveBootstrapRequestId
+                || currentTemplateName !== saveTemplateName
+                || currentDocType !== saveDocType) {
+                frappe.show_alert({ message: __("已保存提交时的模板内容；当前已切换到其他模板，未覆盖当前画布。"), indicator: "green" });
+                return false;
+            }
+            this.activeTemplate = msg.template;
+            if (this._editRevision !== saveRevision) {
+                this._markDirty(true);
+                frappe.show_alert({ message: __("提交时的模板内容已保存；保存期间的新修改仍保留在画布中，请再次保存。"), indicator: "orange" });
+                return false;
+            }
+            this.schema = ptsDeepClone(msg.template.schema);
+            this.undoStack = [];
+            this._pendingSourceAction = "保存修改";
+            this._el("#pts-change-note-input").val("");
+            this._markDirty(false);
+            frappe.show_alert({ message: msg.message || __("模板已保存生效"), indicator: "green" });
+            return await this.loadBootstrap(msg.template.name, msg.template.target_doctype);
         } catch (err) {
             frappe.msgprint((err && err.message) || __("保存模板失败"));
+            return false;
         } finally {
+            this._savingTemplate = false;
             $btn.text("保存模板");
             this._syncActionStates();
+        }
+    }
+
+    _isVersionPreviewRequestCurrent(templateName, requestId) {
+        return Boolean(
+            requestId === this._versionPreviewRequestId
+            && (this.activeTemplate?.name || "") === templateName
+            && this._versionPreviewSession?.active
+        );
+    }
+
+    _isVersionPreviewSessionCurrent(session, requestId = null) {
+        return Boolean(
+            session
+            && session.active
+            && this._versionPreviewSession === session
+            && (requestId === null || session.requestId === requestId)
+        );
+    }
+
+    _restoreVersionPreviewCss(session) {
+        if (!session || session.cssRestored) return;
+        session.cssRestored = true;
+        const styleId = "ashan-excel-print-dynamic-css";
+        const styleEl = document.getElementById(styleId);
+        const currentPreviewCss = this.previewMode && this.lastPreviewPayload
+            ? String(this.lastPreviewPayload.css || "")
+            : "";
+        if (currentPreviewCss) {
+            AshanUI.mountExcelPrintCss(currentPreviewCss);
+            return;
+        }
+        if (session.previousStyleExists) {
+            if (styleEl) {
+                styleEl.textContent = session.previousCss;
+            } else {
+                AshanUI.mountExcelPrintCss(session.previousCss);
+            }
+        } else if (styleEl) {
+            styleEl.remove();
         }
     }
 
@@ -2043,6 +2389,14 @@ class PrintTemplateStudio {
         const tplName = this.activeTemplate?.name;
         if (!tplName) return;
 
+        const previousSession = this._versionPreviewSession;
+        this._versionPreviewRequestId += 1;
+        if (previousSession) {
+            previousSession.active = false;
+            previousSession.requestId += 1;
+            this._restoreVersionPreviewCss(previousSession);
+            this._versionPreviewSession = null;
+        }
         $(".pts-ver-dialog-wrapper").remove();
         const esc = frappe.utils.escape_html;
         const canEdit = Boolean(this.capabilities.can_edit);
@@ -2060,11 +2414,23 @@ class PrintTemplateStudio {
             </div>
         `);
         const $root = dlg.$body.find("#pts-ver-modal-root");
+        const previousStyle = document.getElementById("ashan-excel-print-dynamic-css");
+        const previewSession = {
+            active: true,
+            requestId: 0,
+            cssRestored: false,
+            previousStyleExists: Boolean(previousStyle),
+            previousCss: previousStyle?.textContent || "",
+        };
+        this._versionPreviewSession = previewSession;
         dlg.onhide = () => {
-            $root.off().removeAttr("id");
-            if (this.previewMode && this.lastPreviewPayload?.css) {
-                AshanUI.mountExcelPrintCss(this.lastPreviewPayload.css);
+            previewSession.active = false;
+            previewSession.requestId += 1;
+            if (this._versionPreviewSession === previewSession) {
+                this._restoreVersionPreviewCss(previewSession);
+                this._versionPreviewSession = null;
             }
+            $root.off().removeAttr("id");
             window.setTimeout(() => {
                 if (dlg.$wrapper && !dlg.$wrapper.hasClass("show")) {
                     dlg.$wrapper.remove();
@@ -2142,9 +2508,13 @@ class PrintTemplateStudio {
         };
 
         const executeRollback = async (verName, verNo, $triggerBtn) => {
-            if ($triggerBtn) {
-                $triggerBtn.prop("disabled", true);
-            }
+            const actionContext = this._captureEditorContext();
+            const expectedModified = this.activeTemplate?.modified || "";
+            const confirmation = this.dirty
+                ? __("\u5f53\u524d\u753b\u5e03\u6709\u672a\u4fdd\u5b58\u4fee\u6539\u3002\u56de\u6eda\u5c06\u4e22\u5f03\u8fd9\u4e9b\u4fee\u6539\u5e76\u6062\u590d\u6240\u9009\u5386\u53f2\u7248\u672c\uff0c\u662f\u5426\u7ee7\u7eed\uff1f")
+                : __("\u786e\u5b9a\u56de\u6eda\u5230\u5386\u53f2\u7248\u672c v{0} \u5417\uff1f\u6b64\u64cd\u4f5c\u4f1a\u751f\u6210\u65b0\u7684\u751f\u6548\u7248\u672c\u3002", [verNo]);
+            if (!(await this._confirmEditorContext(confirmation, actionContext))) return;
+            if ($triggerBtn) $triggerBtn.prop("disabled", true);
             $root.find("button").prop("disabled", true);
             try {
                 const res = await frappe.call({
@@ -2154,29 +2524,32 @@ class PrintTemplateStudio {
                         template_name: tplName,
                         version_name: verName,
                         change_note: String(this._el("#pts-change-note-input").val() || "").trim(),
-                        expected_modified: this.activeTemplate?.modified || "",
+                        expected_modified: expectedModified,
                     },
                 });
                 const msg = (res && res.message) || {};
                 if (msg.template) {
+                    if (!this._isEditorContextCurrent(actionContext)) {
+                        frappe.show_alert({ message: __("\u5386\u53f2\u7248\u672c\u5df2\u5728\u670d\u52a1\u5668\u56de\u6eda\uff0c\u4f46\u64cd\u4f5c\u671f\u95f4\u5f53\u524d\u753b\u5e03\u5df2\u53d8\u5316\uff1b\u5df2\u4fdd\u7559\u5f53\u524d\u7f16\u8f91\u3002"), indicator: "orange" });
+                        return;
+                    }
                     this.activeTemplate = msg.template;
                     this.schema = ptsDeepClone(msg.template.schema);
                     this.undoStack = [];
-                    this._pendingSourceAction = "保存修改";
+                    this._pendingSourceAction = "\u4fdd\u5b58\u4fee\u6539";
                     this._el("#pts-change-note-input").val("");
                     this._markDirty(false);
                     $root.off().removeAttr("id");
                     dlg.hide();
-                    frappe.show_alert({ message: msg.message || __("已回滚到 v{0}", [verNo]), indicator: "green" });
+                    frappe.show_alert({ message: msg.message || __("\u5df2\u56de\u6eda\u5230 v{0}", [verNo]), indicator: "green" });
                     await this.loadBootstrap(msg.template.name, msg.template.target_doctype);
                 }
             } catch (err) {
-                frappe.msgprint((err && err.message) || __("回滚版本失败"));
+                frappe.msgprint((err && err.message) || __("\u56de\u6eda\u5386\u53f2\u7248\u672c\u5931\u8d25"));
+            } finally {
                 $root.find("button").prop("disabled", false);
             }
-        };
-
-        $root.on("click", ".pts-ver-rollback-btn", (e) => {
+        };        $root.on("click", ".pts-ver-rollback-btn", (e) => {
             const $b = $(e.currentTarget);
             executeRollback($b.attr("data-ver-name"), $b.attr("data-ver-no"), $b);
         });
@@ -2186,6 +2559,8 @@ class PrintTemplateStudio {
             const verName = $b.attr("data-ver-name");
             const verNo = $b.attr("data-ver-no");
             const isCur = $b.attr("data-cur") === "1";
+            const requestId = ++previewSession.requestId;
+            const globalRequestId = ++this._versionPreviewRequestId;
             $b.prop("disabled", true);
             try {
                 const res = await frappe.call({
@@ -2197,6 +2572,8 @@ class PrintTemplateStudio {
                         doc_name: this.activePreviewDoc || "",
                     },
                 });
+                if (!this._isVersionPreviewSessionCurrent(previewSession, requestId)
+                    || !this._isVersionPreviewRequestCurrent(tplName, globalRequestId)) return;
                 const payload = (res && res.message) || {};
                 const vi = payload.version_info || {};
                 AshanUI.mountExcelPrintCss(payload.css || "");
@@ -2215,9 +2592,14 @@ class PrintTemplateStudio {
                 $root.find(".pts-ver-list-view").addClass("pts-hidden");
                 $root.find(".pts-ver-preview-view").removeClass("pts-hidden");
             } catch (err) {
-                frappe.msgprint((err && err.message) || __("加载历史版本预览失败"));
+                if (this._isVersionPreviewSessionCurrent(previewSession, requestId)
+                    && this._isVersionPreviewRequestCurrent(tplName, globalRequestId)) {
+                    frappe.msgprint((err && err.message) || __("加载历史版本预览失败"));
+                }
             } finally {
-                $b.prop("disabled", false);
+                if (this._isVersionPreviewSessionCurrent(previewSession, requestId)) {
+                    $b.prop("disabled", false);
+                }
             }
         });
 
@@ -2236,10 +2618,13 @@ class PrintTemplateStudio {
                 method: PTS_API.versions,
                 args: { template_name: tplName },
             });
+            if (!this._isVersionPreviewSessionCurrent(previewSession)) return;
             versionsData = (res && res.message) || {};
             renderListView(versionsData);
         } catch (err) {
-            $root.html(`<div class="pts-ver-empty">${esc((err && err.message) || "加载版本记录失败")}</div>`);
+            if (this._isVersionPreviewSessionCurrent(previewSession)) {
+                $root.html(`<div class="pts-ver-empty">${esc((err && err.message) || "加载版本记录失败")}</div>`);
+            }
         }
     }
 
@@ -2250,15 +2635,18 @@ class PrintTemplateStudio {
         root.on("change", "#pts-template-select", (e) => {
             const nextName = $(e.currentTarget).val();
             if (nextName && (!this.activeTemplate || nextName !== this.activeTemplate.name)) {
-                this.loadBootstrap(nextName, "");
+                this.loadBootstrap(nextName, "", { selector: "#pts-template-select", previousValue: this.activeTemplate?.name || "" });
             }
         });
 
         root.on("change", "#pts-doctype-select", (e) => {
             const nextDt = $(e.currentTarget).val();
             if (nextDt) {
-                this.activePreviewDoc = "";
-                this.loadBootstrap("", nextDt);
+                this.loadBootstrap("", nextDt, {
+                    selector: "#pts-doctype-select",
+                    previousValue: this.activeTemplate?.target_doctype || "Reimbursement Request",
+                    beforeLoad: () => { this.activePreviewDoc = ""; },
+                });
             }
         });
 
@@ -2421,7 +2809,8 @@ class PrintTemplateStudio {
         root.on("click", "#pts-btn-toggle-preview", () => this._toggleRealDocPreview());
         root.on("click", "#pts-btn-test-print", () => this._testDirectPrint());
 
-        root.on("click", "#pts-btn-new-blank", () => {
+        root.on("click", "#pts-btn-new-blank", async () => {
+            if (!(await this._confirmDiscardChanges("新建模板"))) return;
             const dt = this._el("#pts-doctype-select").val() || "Purchase Order";
             frappe.prompt(
                 [
@@ -2429,19 +2818,34 @@ class PrintTemplateStudio {
                     { fieldname: "target_doctype", label: "适用单据类型", fieldtype: "Select", options: Object.keys(this.fieldCatalog).join("\n"), default: dt, reqd: 1 },
                 ],
                 async (vals) => {
-                    const bRes = await frappe.call({ method: PTS_API.bootstrap, args: { target_doctype: vals.target_doctype } });
-                    const draftSchema = bRes?.message?.active_template?.schema || this.schema;
-                    const res = await frappe.call({
-                        method: PTS_API.duplicate,
-                        type: "POST",
-                        args: {
-                            target_doctype: vals.target_doctype,
-                            new_title: vals.template_title,
-                            schema_json: JSON.stringify(draftSchema),
-                        },
-                    });
-                    if (res?.message?.template?.name) {
-                        this.loadBootstrap(res.message.template.name, vals.target_doctype);
+                    const actionContext = this._captureEditorContext();
+                    const sourceSchema = this.schema ? ptsDeepClone(this.schema) : null;
+                    try {
+                        const bRes = await frappe.call({ method: PTS_API.bootstrap, args: { target_doctype: vals.target_doctype } });
+                        const draftSchema = bRes?.message?.active_template?.schema
+                            || (this._isEditorContextCurrent(actionContext) ? sourceSchema : null);
+                        if (!draftSchema) {
+                            frappe.msgprint(__("目标单据类型没有可用的基础模板，且当前画布已发生变化；未创建新模板。"));
+                            return;
+                        }
+                        const res = await frappe.call({
+                            method: PTS_API.duplicate,
+                            type: "POST",
+                            args: {
+                                target_doctype: vals.target_doctype,
+                                new_title: vals.template_title,
+                                schema_json: JSON.stringify(draftSchema),
+                            },
+                        });
+                        if (res?.message?.template?.name) {
+                            if (!this._isEditorContextCurrent(actionContext)) {
+                                frappe.show_alert({ message: __("新模板已创建，但当前画布已变化，未自动切换。"), indicator: "orange" });
+                                return;
+                            }
+                            await this.loadBootstrap(res.message.template.name, vals.target_doctype, { confirmed: true });
+                        }
+                    } catch (err) {
+                        frappe.msgprint((err && err.message) || __("新建打印模板失败"));
                     }
                 },
                 __("新建打印模板"),
@@ -2453,19 +2857,31 @@ class PrintTemplateStudio {
             frappe.prompt(
                 [{ fieldname: "new_title", label: "另存模板名称", fieldtype: "Data", reqd: 1, default: `${this._el("#pts-title-input").val() || "模板"} 副本` }],
                 async (vals) => {
-                    const res = await frappe.call({
-                        method: PTS_API.duplicate,
-                        type: "POST",
-                        args: {
-                            target_doctype: this.activeTemplate?.target_doctype || "Reimbursement Request",
-                            new_title: vals.new_title,
-                            company: this._el("#pts-company-select").val() || "",
-                            schema_json: JSON.stringify(this.schema),
-                        },
-                    });
-                    if (res?.message?.template?.name) {
-                        frappe.show_alert({ message: __("已另存为新模板"), indicator: "green" });
-                        this.loadBootstrap(res.message.template.name, res.message.template.target_doctype);
+                    const actionContext = this._captureEditorContext();
+                    const targetDoctype = this.activeTemplate?.target_doctype || "Reimbursement Request";
+                    const company = this._getSelectedCompanyScope();
+                    const sourceSchema = this.schema ? ptsDeepClone(this.schema) : null;
+                    try {
+                        const res = await frappe.call({
+                            method: PTS_API.duplicate,
+                            type: "POST",
+                            args: {
+                                target_doctype: targetDoctype,
+                                new_title: vals.new_title,
+                                company,
+                                schema_json: JSON.stringify(sourceSchema),
+                            },
+                        });
+                        if (res?.message?.template?.name) {
+                            frappe.show_alert({ message: __("已另存为新模板"), indicator: "green" });
+                            if (!this._isEditorContextCurrent(actionContext)) {
+                                frappe.show_alert({ message: __("副本已创建，但当前画布已变化，未自动切换。"), indicator: "orange" });
+                                return;
+                            }
+                            await this.loadBootstrap(res.message.template.name, res.message.template.target_doctype);
+                        }
+                    } catch (err) {
+                        frappe.msgprint((err && err.message) || __("另存模板失败"));
                     }
                 },
                 __("另存为新模板"),
@@ -2476,72 +2892,101 @@ class PrintTemplateStudio {
         root.on("click", "#pts-btn-set-default", async () => {
             if (!this.activeTemplate?.name) return;
             try {
-                if (this.dirty) await this._saveTemplate();
+                if (this.dirty && !(await this._saveTemplate())) return;
+                const templateName = this.activeTemplate?.name || "";
+                const targetDoctype = this.activeTemplate?.target_doctype || "";
+                const actionContext = this._captureEditorContext();
                 const res = await frappe.call({
                     method: PTS_API.setDefault,
                     type: "POST",
-                    args: { template_name: this.activeTemplate.name },
+                    args: { template_name: templateName },
                 });
+                if (!this._isEditorContextCurrent(actionContext)) {
+                    frappe.show_alert({ message: __("已设为默认，但操作期间当前画布或模板已变化，未自动刷新。"), indicator: "orange" });
+                    return;
+                }
                 frappe.show_alert({ message: res?.message?.message || __("已设为默认"), indicator: "green" });
-                await this.loadBootstrap(this.activeTemplate.name, this.activeTemplate.target_doctype);
+                await this.loadBootstrap(templateName, targetDoctype, { confirmed: true });
             } catch (err) {
                 frappe.msgprint((err && err.message) || __("设默认失败"));
             }
         });
 
-        root.on("click", "#pts-btn-reset-factory", () => {
-            if (!this.activeTemplate?.name) return;
-            frappe.confirm(
-                __("确定要将【{0}】恢复为系统出厂默认格式吗？原修改记录仍保留在历史版本中。", [this.activeTemplate.template_title]),
-                async () => {
-                    try {
-                        const res = await frappe.call({
-                            method: PTS_API.resetFactory,
-                            type: "POST",
-                            args: {
-                                template_name: this.activeTemplate.name,
-                                expected_modified: this.activeTemplate?.modified || "",
-                            },
-                        });
-                        if (res?.message?.schema) {
-                            this.activeTemplate = res.message.template || this.activeTemplate;
-                            this.schema = res.message.schema;
-                            this.undoStack = [];
-                            this._syncPageSettingsInputs();
-                            this._renderEditorCanvas();
-                            this._markDirty(false);
-                            frappe.show_alert({ message: res.message.message, indicator: "green" });
-                        }
-                    } catch (err) {
-                        frappe.msgprint((err && err.message) || __("恢复出厂失败"));
-                    }
+        root.on("click", "#pts-btn-reset-factory", async () => {
+            if (!this.activeTemplate?.name || !(await this._confirmDiscardChanges("恢复出厂格式"))) return;
+            const actionContext = this._captureEditorContext();
+            const templateName = actionContext.templateName;
+            const expectedModified = this.activeTemplate?.modified || "";
+            const confirmation = __("确定要将【{0}】恢复为系统出厂默认格式吗？原修改记录仍保留在历史版本中。", [this.activeTemplate.template_title]);
+            if (!(await this._confirmEditorContext(confirmation, actionContext))) return;
+            try {
+                const res = await frappe.call({
+                    method: PTS_API.resetFactory,
+                    type: "POST",
+                    args: {
+                        template_name: templateName,
+                        expected_modified: expectedModified,
+                    },
+                });
+                if (!res?.message?.schema) return;
+                if (!this._isEditorContextCurrent(actionContext)) {
+                    frappe.show_alert({ message: __("出厂格式已在服务器生效，但操作期间当前画布或模板已变化，未覆盖当前编辑。"), indicator: "orange" });
+                    return;
                 }
-            );
+                this.activeTemplate = res.message.template || this.activeTemplate;
+                this.schema = res.message.schema;
+                this.undoStack = [];
+                this._syncPageSettingsInputs();
+                this._renderEditorCanvas();
+                this._markDirty(false);
+                frappe.show_alert({ message: res.message.message, indicator: "green" });
+            } catch (err) {
+                frappe.msgprint((err && err.message) || __("恢复出厂失败"));
+            }
         });
 
-        root.on("click", "#pts-btn-delete", () => {
-            if (!this.activeTemplate?.name) return;
-            frappe.confirm(
-                __("确定删除模板【{0}】吗？", [this.activeTemplate.template_title]),
-                async () => {
-                    await frappe.call({
-                        method: PTS_API.del,
-                        type: "POST",
-                        args: { template_name: this.activeTemplate.name },
-                    });
-                    frappe.show_alert({ message: __("已删除模板"), indicator: "green" });
-                    this.loadBootstrap("", this.activeTemplate.target_doctype);
+        root.on("click", "#pts-btn-delete", async () => {
+            if (!this.activeTemplate?.name || !(await this._confirmDiscardChanges("删除模板"))) return;
+            const actionContext = this._captureEditorContext();
+            const templateName = actionContext.templateName;
+            const targetDoctype = actionContext.targetDoctype;
+            const confirmation = __("确定删除模板【{0}】吗？", [this.activeTemplate.template_title]);
+            if (!(await this._confirmEditorContext(confirmation, actionContext))) return;
+            try {
+                await frappe.call({
+                    method: PTS_API.del,
+                    type: "POST",
+                    args: { template_name: templateName },
+                });
+                frappe.show_alert({ message: __("已删除模板"), indicator: "green" });
+                if (this._isEditorContextCurrent(actionContext)) {
+                    await this.loadBootstrap("", targetDoctype, { confirmed: true });
+                } else {
+                    frappe.show_alert({ message: __("模板已删除，但操作期间当前画布已变化；未刷新以保护当前内容。"), indicator: "orange" });
                 }
-            );
+            } catch (err) {
+                frappe.msgprint((err && err.message) || __("删除模板失败"));
+            }
         });
 
         root.on("click", "#pts-btn-import-xlsx", () => {
             this._el("#pts-xlsx-file-input").val("").trigger("click");
         });
 
-        root.on("change", "#pts-xlsx-file-input", (e) => {
+        root.on("change", "#pts-xlsx-file-input", async (e) => {
             const file = e.target.files && e.target.files[0];
-            if (!file) return;
+            if (!file || !(await this._confirmDiscardChanges("导入并覆盖画布"))) {
+                $(e.currentTarget).val("");
+                return;
+            }
+            const importRequestId = ++this._xlsxImportRequestId;
+            const editRevision = this._editRevision;
+            const bootstrapRequestId = this._bootstrapRequestId;
+            const templateName = this.activeTemplate?.name || "";
+            const targetDoctype = this.activeTemplate?.target_doctype || "Reimbursement Request";
+            const company = this._getSelectedCompanyScope();
+            const paginationMode = this.schema?.pagination_mode || "expand";
+            const $btn = this._el("#pts-btn-import-xlsx").prop("disabled", true).text("正在导入...");
             const reader = new FileReader();
             reader.onload = async (ev) => {
                 try {
@@ -2550,10 +2995,19 @@ class PrintTemplateStudio {
                         type: "POST",
                         args: {
                             file_b64: String(ev.target.result || ""),
-                            target_doctype: this.activeTemplate?.target_doctype || "Reimbursement Request",
-                            pagination_mode: this.schema?.pagination_mode || "expand",
+                            target_doctype: targetDoctype,
+                            pagination_mode: paginationMode,
                         },
                     });
+                    if (importRequestId !== this._xlsxImportRequestId) return;
+                    if (this._editRevision !== editRevision
+                        || this._bootstrapRequestId !== bootstrapRequestId
+                        || (this.activeTemplate?.name || "") !== templateName
+                        || (this.activeTemplate?.target_doctype || "") !== targetDoctype
+                        || this._getSelectedCompanyScope() !== company) {
+                        frappe.show_alert({ message: __("导入已完成，但操作期间画布或模板已变化，未覆盖当前编辑。"), indicator: "orange" });
+                        return;
+                    }
                     if (res?.message?.schema) {
                         this._pushUndo();
                         this._pendingSourceAction = "导入覆盖";
@@ -2564,7 +3018,21 @@ class PrintTemplateStudio {
                         frappe.show_alert({ message: res.message.message, indicator: "green" });
                     }
                 } catch (err) {
-                    frappe.msgprint((err && err.message) || __("导入 .xlsx 失败"));
+                    if (importRequestId === this._xlsxImportRequestId) {
+                        frappe.msgprint((err && err.message) || __("导入 .xlsx 失败"));
+                    }
+                } finally {
+                    if (importRequestId === this._xlsxImportRequestId) {
+                        $btn.prop("disabled", false).text("导入 .xlsx");
+                        $(e.currentTarget).val("");
+                    }
+                }
+            };
+            reader.onerror = () => {
+                if (importRequestId === this._xlsxImportRequestId) {
+                    $btn.prop("disabled", false).text("导入 .xlsx");
+                    $(e.currentTarget).val("");
+                    frappe.msgprint(__("读取 .xlsx 文件失败"));
                 }
             };
             reader.readAsDataURL(file);
@@ -2854,23 +3322,10 @@ class PrintTemplateStudio {
             this.dragStart = { r, c, r2: r + rs - 1, c2: c + cs - 1 };
             this.selection = { r1: r, c1: c, r2: r + rs - 1, c2: c + cs - 1, anchorR: r, anchorC: c };
             this._refreshSelectionHighlight();
+            $td.trigger("focus");
         });
 
-        root.on("contextmenu", "#pts-editor-stage td.pts-cell", (e) => {
-            e.preventDefault();
-            if (this._inlineInputActive) return;
-            const $td = $(e.currentTarget);
-            const r = Number($td.attr("data-r"));
-            const c = Number($td.attr("data-c"));
-            const rs = Number($td.attr("data-rs") || 1);
-            const cs = Number($td.attr("data-cs") || 1);
-            const s = this.selection;
-            if (r < s.r1 || r > s.r2 || c < s.c1 || c > s.c2) {
-                this.selection = { r1: r, c1: c, r2: r + rs - 1, c2: c + cs - 1, anchorR: r, anchorC: c };
-                this._refreshSelectionHighlight();
-            }
-            this._openContextMenu(e.clientX, e.clientY);
-        });
+        root.on("contextmenu", "#pts-editor-stage td.pts-cell", (e) => this._handleCanvasContextMenu(e));
 
         root.on("click", ".pts-ctx-item", (e) => {
             const act = $(e.currentTarget).attr("data-act");
@@ -2913,43 +3368,49 @@ class PrintTemplateStudio {
         root.on("click", ".pts-con-design-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const dt = $(e.currentTarget).attr("data-dt");
-            await this.loadBootstrap(name, dt);
+            const loaded = await this.loadBootstrap(name, dt);
+            if (!loaded) return;
             this._switchStudioMode("designer");
         });
         root.on("click", ".pts-con-preview-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const dt = $(e.currentTarget).attr("data-dt");
-            await this.loadBootstrap(name, dt);
+            const loaded = await this.loadBootstrap(name, dt);
+            if (!loaded) return;
             this._switchStudioMode("designer");
             await this._toggleRealDocPreview(true);
         });
         root.on("click", ".pts-con-default-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const dt = $(e.currentTarget).attr("data-dt");
+            if (!(await this._confirmDiscardChanges("\u8bbe\u7f6e\u9ed8\u8ba4\u6a21\u677f\u5e76\u5207\u6362"))) return;
+            const actionContext = this._captureEditorContext();
             try {
                 const res = await frappe.call({ method: PTS_API.setDefault, type: "POST", args: { template_name: name } });
-                frappe.show_alert({ message: res?.message?.message || __("已设为默认"), indicator: "green" });
-                await this.loadBootstrap(name, dt);
+                frappe.show_alert({ message: res?.message?.message || __("\u5df2\u8bbe\u4e3a\u9ed8\u8ba4"), indicator: "green" });
+                await this._refreshAfterActionIfContextCurrent(actionContext, name, dt);
             } catch (err) {
-                frappe.msgprint((err && err.message) || __("设默认失败"));
+                frappe.msgprint((err && err.message) || __("\u8bbe\u9ed8\u5931\u8d25"));
             }
-        });
-        root.on("click", ".pts-con-toggle-btn", async (e) => {
+        });        root.on("click", ".pts-con-toggle-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const isActive = Number($(e.currentTarget).attr("data-active") || 0);
+            if (!(await this._confirmDiscardChanges("\u5207\u6362\u6a21\u677f\u72b6\u6001\u5e76\u5237\u65b0\u5217\u8868"))) return;
+            const actionContext = this._captureEditorContext();
+            const currentName = this.activeTemplate?.name || "";
+            const currentDoctype = this.activeTemplate?.target_doctype || "";
             try {
                 const res = await frappe.call({
                     method: PTS_API.toggleActive,
                     type: "POST",
                     args: { template_name: name, is_active: isActive },
                 });
-                frappe.show_alert({ message: res?.message?.message || __("状态已更新"), indicator: "green" });
-                await this.loadBootstrap(this.activeTemplate?.name || "", this.activeTemplate?.target_doctype || "");
+                frappe.show_alert({ message: res?.message?.message || __("\u72b6\u6001\u5df2\u66f4\u65b0"), indicator: "green" });
+                await this._refreshAfterActionIfContextCurrent(actionContext, currentName, currentDoctype);
             } catch (err) {
-                frappe.msgprint((err && err.message) || __("更新模板状态失败"));
+                frappe.msgprint((err && err.message) || __("\u66f4\u65b0\u6a21\u677f\u72b6\u6001\u5931\u8d25"));
             }
-        });
-        root.on("click", ".pts-con-export-btn", async (e) => {
+        });        root.on("click", ".pts-con-export-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             try {
                 const res = await frappe.call({ method: PTS_API.exportJson, args: { template_name: name } });
@@ -2972,7 +3433,8 @@ class PrintTemplateStudio {
         root.on("click", ".pts-con-dup-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const title = $(e.currentTarget).attr("data-title") || name;
-            await this.loadBootstrap(name, "");
+            const loaded = await this.loadBootstrap(name, "");
+            if (!loaded) return;
             this._switchStudioMode("designer");
             frappe.prompt(
                 [{ fieldname: "new_title", label: "复制模板名称", fieldtype: "Data", reqd: 1, default: `${title} 副本` }],
@@ -2996,37 +3458,81 @@ class PrintTemplateStudio {
                 __("创建")
             );
         });
-        root.on("click", ".pts-con-del-btn", (e) => {
+        root.on("click", ".pts-con-del-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const title = $(e.currentTarget).attr("data-title") || name;
-            frappe.confirm(
-                __("确定要删除打印模板【{0}】吗？", [title]),
-                async () => {
-                    await frappe.call({ method: PTS_API.del, type: "POST", args: { template_name: name } });
-                    frappe.show_alert({ message: __("已删除"), indicator: "green" });
-                    await this.loadBootstrap("", this.activeTemplate?.target_doctype || "");
+            if (!(await this._confirmDiscardChanges("删除模板并刷新列表"))) return;
+            const actionContext = this._captureEditorContext();
+            const targetDoctype = actionContext.targetDoctype;
+            const confirmation = __("确定要删除打印模板【{0}】吗？", [title]);
+            if (!(await this._confirmEditorContext(confirmation, actionContext))) return;
+            try {
+                await frappe.call({ method: PTS_API.del, type: "POST", args: { template_name: name } });
+                frappe.show_alert({ message: __("已删除"), indicator: "green" });
+                if (this._isEditorContextCurrent(actionContext)) {
+                    await this.loadBootstrap("", targetDoctype, { confirmed: true });
+                } else {
+                    frappe.show_alert({ message: __("模板已删除，但操作期间当前画布已变化；未刷新以保护当前内容。"), indicator: "orange" });
                 }
-            );
+            } catch (err) {
+                frappe.msgprint((err && err.message) || __("删除模板失败"));
+            }
         });
         root.on("click", "#pts-con-new-btn", () => this._el("#pts-btn-new-blank").trigger("click"));
         root.on("click", "#pts-con-import-json-btn", () => this._el("#pts-json-import-input").val("").trigger("click"));
-        root.on("change", "#pts-json-import-input", (e) => {
+        root.on("change", "#pts-json-import-input", async (e) => {
             const file = e.target.files && e.target.files[0];
-            if (!file) return;
+            const $input = $(e.currentTarget);
+            const $btn = this._el("#pts-con-import-json-btn");
+            if (!file || !(await this._confirmDiscardChanges("导入并切换到 JSON 模板"))) {
+                $input.val("");
+                return;
+            }
+            const requestId = ++this._jsonImportRequestId;
+            const actionContext = this._captureEditorContext();
+            $btn.prop("disabled", true).text("正在导入...");
             const reader = new FileReader();
             reader.onload = async (ev) => {
                 try {
+                    if (requestId !== this._jsonImportRequestId || !this._isEditorContextCurrent(actionContext)) {
+                        return;
+                    }
                     const res = await frappe.call({
                         method: PTS_API.importJson,
                         type: "POST",
                         args: { backup_json: String(ev.target.result || "") },
                     });
+                    if (requestId !== this._jsonImportRequestId) return;
                     if (res?.message?.template?.name) {
                         frappe.show_alert({ message: __("JSON 备份已导入"), indicator: "green" });
-                        await this.loadBootstrap(res.message.template.name, res.message.template.target_doctype);
+                        if (this._isEditorContextCurrent(actionContext)) {
+                            await this.loadBootstrap(
+                                res.message.template.name,
+                                res.message.template.target_doctype,
+                                { confirmed: true }
+                            );
+                        } else {
+                            frappe.show_alert({ message: __("JSON 备份已导入，但当前画布已变化，未自动切换。"), indicator: "orange" });
+                        }
+                    } else {
+                        frappe.msgprint(res?.message?.message || __("导入 JSON 备份失败：服务器未返回模板。"));
                     }
                 } catch (err) {
-                    frappe.msgprint((err && err.message) || __("导入 JSON 备份失败"));
+                    if (requestId === this._jsonImportRequestId) {
+                        frappe.msgprint((err && err.message) || __("导入 JSON 备份失败"));
+                    }
+                } finally {
+                    if (requestId === this._jsonImportRequestId) {
+                        $btn.prop("disabled", false).text("导入JSON备份");
+                        $input.val("");
+                    }
+                }
+            };
+            reader.onerror = () => {
+                if (requestId === this._jsonImportRequestId) {
+                    $btn.prop("disabled", false).text("导入JSON备份");
+                    $input.val("");
+                    frappe.msgprint(__("读取 JSON 备份失败"));
                 }
             };
             reader.readAsText(file, "utf-8");
@@ -3052,6 +3558,8 @@ class PrintTemplateStudio {
         root.on("dblclick", "#pts-editor-stage td.pts-cell", (e) => {
             this._openInlineCellEditor($(e.currentTarget));
         });
+
+        root.on("keydown", "#pts-editor-stage td.pts-cell", (e) => this._handleCanvasCellKeydown(e));
 
         // Column & Row ruler click selection
         root.on("click", "#pts-select-all-th", () => {
@@ -3191,10 +3699,7 @@ class PrintTemplateStudio {
         $(document).off("keydown.ptsUndo").on("keydown.ptsUndo", (e) => {
             const $root = $("#ashan-print-studio-root");
             if (!$root.length || !$root.is(":visible") || this.studioTab === "console") return;
-            const tag = (e.target && e.target.tagName || "").toUpperCase();
-            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || this._inlineInputActive) {
-                return;
-            }
+            if (this._isEditableCanvasTarget(e.target) || this._inlineInputActive) return;
             const k = String(e.key || "").toLowerCase();
             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === "z" && this.undoStack.length) {
                 e.preventDefault();

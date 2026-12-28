@@ -26,6 +26,13 @@ _TOKEN_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SAFE_IMG_DATA_RE = re.compile(r"^data:image/(png|jpeg|jpg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$")
 
+MAX_SCHEMA_ROWS = 250
+MAX_SCHEMA_COLS = 64
+MAX_SCHEMA_CELLS = MAX_SCHEMA_ROWS * MAX_SCHEMA_COLS
+MAX_SCHEMA_TEXT_CHARS = 12000
+MAX_SCHEMA_IMAGE_B64_CHARS = 3 * 1024 * 1024
+
+
 FONT_FAMILY_MAP = {
     "simsun": '"SimSun", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif',
     "simhei": '"SimHei", "Heiti SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
@@ -586,6 +593,14 @@ def xlsx_to_schema_json(
 ) -> dict[str, Any]:
     """Convert an .xlsx print template losslessly into canonical Print Studio JSON schema v1."""
     tpl = ExcelPrintTemplate.load(template_name_or_path)
+    if len(tpl.col_pcts) > MAX_SCHEMA_COLS:
+        raise ValueError(f"Excel 模板列数超过上限（最多 {MAX_SCHEMA_COLS} 列）。")
+    row_count = max(0, int(tpl.max_row) - int(tpl.min_row) + 1)
+    if row_count > MAX_SCHEMA_ROWS:
+        raise ValueError(f"Excel 模板行数超过上限（最多 {MAX_SCHEMA_ROWS} 行）。")
+    if row_count * max(1, len(tpl.col_pcts)) > MAX_SCHEMA_CELLS:
+        raise ValueError("Excel 模板单元格数量超过安全上限。")
+
     total_px = max(1.0, float(getattr(tpl, "total_excel_px", 1213.0) or 1213.0))
     cols = []
     col_idx_to_0based: dict[int, int] = {}
@@ -687,11 +702,23 @@ def _norm_page_band_bar(raw: Any, defaults: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_schema(raw_schema: dict[str, Any] | str) -> dict[str, Any]:
-    """Validate and backfill a Print Studio v1 JSON schema so cells cover R x C cleanly."""
+    """Validate and backfill a bounded Print Studio v1 schema so cells cover R x C cleanly."""
     if isinstance(raw_schema, str):
+        if len(raw_schema) > 8 * 1024 * 1024:
+            raise ValueError("打印模板结构超过 8 MB 安全上限。")
         data = json.loads(raw_schema)
     else:
         data = copy.deepcopy(dict(raw_schema or {}))
+
+    raw_cols = data.get("cols") or []
+    raw_rows = data.get("rows") or []
+    raw_cells = data.get("cells") or []
+    if len(raw_cols) > MAX_SCHEMA_COLS:
+        raise ValueError(f"打印模板列数超过上限（最多 {MAX_SCHEMA_COLS} 列）。")
+    if len(raw_rows) > MAX_SCHEMA_ROWS:
+        raise ValueError(f"打印模板行数超过上限（最多 {MAX_SCHEMA_ROWS} 行）。")
+    if len(raw_cells) > MAX_SCHEMA_CELLS:
+        raise ValueError("打印模板单元格定义超过安全上限。")
 
     cols = [{"px": max(16, int(round(float(c.get("px") or 60))))} for c in (data.get("cols") or [])]
     rows = [
@@ -739,13 +766,19 @@ def normalize_schema(raw_schema: dict[str, Any] | str) -> dict[str, Any]:
         b_in = dict(cell.get("borders") or {})
         w_type = cell.get("widget_type") if cell.get("widget_type") in VALID_WIDGET_TYPES else "text"
         fmt_type = cell.get("format") if cell.get("format") in VALID_CELL_FORMATS else "auto"
-        img_data = _safe_image_data_url(cell.get("image_data")) if w_type == "image" else ""
+        text_value = str(cell.get("text") or "")
+        image_value = str(cell.get("image_data") or "")
+        if len(text_value) > MAX_SCHEMA_TEXT_CHARS:
+            raise ValueError(f"第 {r + 1} 行第 {c + 1} 列文本超过 {MAX_SCHEMA_TEXT_CHARS} 字符上限。")
+        if len(image_value) > MAX_SCHEMA_IMAGE_B64_CHARS:
+            raise ValueError(f"第 {r + 1} 行第 {c + 1} 列图片数据超过安全上限。")
+        img_data = _safe_image_data_url(image_value) if w_type == "image" else ""
         clean_cells.append({
             "r": r,
             "c": c,
             "rs": rs,
             "cs": cs,
-            "text": str(cell.get("text") or ""),
+            "text": text_value,
             "font_family": cell.get("font_family") if cell.get("font_family") in FONT_FAMILY_MAP else "simsun",
             "font_pt": max(7.0, min(36.0, float(cell.get("font_pt") or 10.0))),
             "bold": bool(cell.get("bold", False)),
@@ -1651,4 +1684,3 @@ def get_factory_qifu_summary_schema() -> dict[str, Any]:
         "header": {"left": "", "center": "", "right": "", "font_pt": 9.0, "bold": False},
         "footer": {"left": "单号：{{单号}}　全表实发：{{总计.合计金额}}", "center": "第 {{页码}} 页 / 共 {{总页数}} 页", "right": "打印时间：{{打印时间}}", "font_pt": 9.0, "bold": False},
     })
-
