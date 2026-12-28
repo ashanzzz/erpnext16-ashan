@@ -13,6 +13,7 @@ system write flags.
 """
 
 import frappe
+from frappe.utils import cint
 
 SIDEBAR = "Ashan CN Procurement"
 MODULE = "Ashan CN Procurement"
@@ -28,8 +29,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "采购业务流程总览",
@@ -41,8 +41,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "采购与报销",
@@ -53,8 +52,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "物料申请",
@@ -65,8 +63,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "采购执行",
@@ -77,8 +74,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "收货入库",
@@ -89,8 +85,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "采购合同",
@@ -101,8 +96,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "月结补录",
@@ -113,8 +107,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "自办电汇",
@@ -125,8 +118,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "整算申请",
@@ -137,8 +129,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "仓库与库存",
@@ -149,8 +140,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "材料出库工作台",
@@ -161,8 +151,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "库存收发流水台账",
@@ -173,8 +162,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "物料主数据",
@@ -185,8 +173,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "仓库管理",
@@ -197,8 +184,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "物料收发",
@@ -209,8 +195,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "库存台账明细",
@@ -221,8 +206,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "库存余额",
@@ -233,8 +217,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "销售与收款",
@@ -245,8 +228,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "销售订单",
@@ -257,8 +239,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "销售出库",
@@ -269,8 +250,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "销售发票",
@@ -281,8 +261,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "收付款凭证",
@@ -293,8 +272,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "客户档案",
@@ -305,8 +283,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "财税与结算",
@@ -317,8 +294,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "月度核定中心",
@@ -329,8 +305,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "税局发票资料库",
@@ -341,8 +316,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "祺富账单",
@@ -353,8 +327,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众账单",
@@ -365,8 +338,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "订餐与工作餐月结",
@@ -377,8 +349,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "采购发票",
@@ -389,8 +360,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "整算单据",
@@ -401,20 +371,19 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "付款凭证",
         "type": "Link",
         "link_type": "DocType",
         "link_to": "Payment Entry",
+        "filters": "[[\"Payment Entry\",\"payment_type\",\"=\",\"Pay\"]]",
         "child": 1,
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "打印模板中心",
@@ -425,8 +394,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "祺富人事薪酬",
@@ -437,8 +405,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "祺富薪酬工作台",
@@ -449,8 +416,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "祺富员工薪酬档案",
@@ -461,8 +427,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "祺富人员类型计算规则",
@@ -473,8 +438,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "月度出勤记录",
@@ -485,32 +449,31 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "月度薪酬核定",
         "type": "Link",
         "link_type": "DocType",
         "link_to": "Ashan Monthly Payroll Settlement",
+        "filters": "[[\"Ashan Monthly Payroll Settlement\",\"company\",\"like\",\"%祺富%\"]]",
         "child": 1,
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "社保公积金设置",
         "type": "Link",
         "link_type": "DocType",
         "link_to": "Ashan Insurance Setting",
+        "filters": "[[\"Ashan Insurance Setting\",\"company\",\"like\",\"%祺富%\"]]",
         "child": 1,
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众人事薪酬",
@@ -521,8 +484,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众薪酬工作台",
@@ -533,8 +495,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众月度考勤工时",
@@ -545,20 +506,19 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众月度薪酬核定",
         "type": "Link",
         "link_type": "DocType",
         "link_to": "Ashan Monthly Payroll Settlement",
+        "filters": "[[\"Ashan Monthly Payroll Settlement\",\"company\",\"like\",\"%吉众%\"]]",
         "child": 1,
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众员工薪资档案",
@@ -569,20 +529,19 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众社保公积金设置",
         "type": "Link",
         "link_type": "DocType",
         "link_to": "Ashan Insurance Setting",
+        "filters": "[[\"Ashan Insurance Setting\",\"company\",\"like\",\"%吉众%\"]]",
         "child": 1,
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "吉众人员类型计算规则",
@@ -593,8 +552,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "法定日历与节假日",
@@ -605,8 +563,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "物业与租赁",
@@ -617,8 +574,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "水电费月结工作台",
@@ -629,8 +585,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "房租与物业费工作台",
@@ -641,8 +596,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "租赁物业档案",
@@ -653,8 +607,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "水电表配置",
@@ -665,8 +618,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "月结历史总账",
@@ -677,8 +629,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "车辆与用油",
@@ -689,8 +640,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "油卡综合台账",
@@ -701,8 +651,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "高速费月度台账",
@@ -713,8 +662,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "车辆档案",
@@ -725,8 +673,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "油卡档案",
@@ -737,8 +684,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "油卡充值流水",
@@ -749,8 +695,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "加油与能耗记录",
@@ -761,8 +706,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "油票批量录入",
@@ -773,8 +717,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "企业合规",
@@ -785,8 +728,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "环保管理工作台",
@@ -797,8 +739,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "特种设备管理工作台",
@@ -809,8 +750,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "特种设备档案",
@@ -821,8 +761,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "法定检验记录",
@@ -833,8 +772,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "年度检查记录",
@@ -845,8 +783,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "环保事项台账",
@@ -857,8 +794,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "员工证书资质",
@@ -869,8 +805,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "普通设备管理",
@@ -881,8 +816,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "系统管理",
@@ -893,8 +827,7 @@ ITEMS = [
         "indent": 1,
         "collapsible": 1,
         "keep_closed": 1,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     },
     {
         "label": "权限中心",
@@ -905,8 +838,7 @@ ITEMS = [
         "indent": 0,
         "collapsible": 0,
         "keep_closed": 0,
-        "show_arrow": 0,
-        "open_in_new_tab": 1
+        "show_arrow": 0
     }
 ]
 
@@ -915,11 +847,22 @@ def _normalised(rows):
     """Return comparable tuples for the rows a sidebar currently holds."""
     out = []
     for row in rows:
-        out.append(tuple(row.get(field) for field in (
-            "label", "type", "link_type", "link_to", "icon", "child", "indent",
-            "collapsible", "keep_closed", "show_arrow", "url", "navigate_to_tab",
-            "open_in_new_tab",
-        )))
+        out.append((
+            row.get("label") or "",
+            row.get("type") or "",
+            row.get("link_type") or "",
+            row.get("link_to") or "",
+            row.get("icon") or "",
+            cint(row.get("child")),
+            cint(row.get("indent")),
+            cint(row.get("collapsible")),
+            cint(row.get("keep_closed")),
+            cint(row.get("show_arrow")),
+            row.get("url") or "",
+            row.get("navigate_to_tab") or "",
+            row.get("filters") or "",
+            cint(row.get("open_in_new_tab")),
+        ))
     return out
 
 
