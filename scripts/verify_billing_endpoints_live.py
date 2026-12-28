@@ -10,9 +10,12 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(PROJECT_ROOT / ".env")
 
-SITE_URL = os.getenv("ERPNEXT_SITE_URL", "http://192.168.8.11:6888")
+SITE_URL = os.getenv("ERPNEXT_SITE_URL")
 TOKEN = os.getenv("ERPNEXT_TOKEN")
 HEADERS = {"Authorization": TOKEN}
+
+if not all((SITE_URL, TOKEN)):
+    raise SystemExit("Set ERPNEXT_SITE_URL and ERPNEXT_TOKEN in .env before running this live check.")
 
 print(f"Connecting to {SITE_URL} with token...")
 
