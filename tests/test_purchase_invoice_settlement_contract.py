@@ -262,6 +262,45 @@ class TestPurchaseInvoiceSettlementContract(unittest.TestCase):
         ]:
             self.assertIn(css_marker, reim_css_src, f"Missing CSS contract marker: {css_marker}")
 
+    def test_merged_print_renderer_uses_named_paper_dimensions_without_shadowing_translation(self):
+        """The merged invoice PDF renderer must not make the Frappe translation helper local."""
+        service = APP_ROOT / "services" / "reimbursement_picker_service.py"
+        tree = ast.parse(service.read_text(encoding="utf-8-sig"), filename=str(service))
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_build_merged_voucher_and_invoice_pdf")
+        assigned = {
+            node.id
+            for node in ast.walk(function)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+        }
+        self.assertNotIn("_", assigned, "Do not shadow the module translation helper in the PDF merge path")
+        self.assertIn("_resolve_paper_dims", {node.id for node in ast.walk(function) if isinstance(node, ast.Name)})
+
+
+
+    def test_combined_voucher_pdf_uses_requested_paper_orientation(self):
+        """The rasterized voucher sheet must honor portrait and landscape paper dimensions."""
+        service = APP_ROOT / "services" / "reimbursement_picker_service.py"
+        tree = ast.parse(service.read_text(encoding="utf-8-sig"), filename=str(service))
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_build_merged_voucher_and_invoice_pdf")
+        calls = [node for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_resolve_paper_dims"]
+        self.assertEqual(len(calls), 1)
+        self.assertGreaterEqual(len(calls[0].args), 2)
+        self.assertIsInstance(calls[0].args[1], ast.Name)
+        self.assertEqual(calls[0].args[1].id, "orientation")
+        assigned = {node.id for node in ast.walk(function) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        self.assertIn("_paper_orientation", assigned)
+        self.assertNotIn("_", assigned)
+
+    def test_combined_print_checks_read_and_print_permission_before_assembling_invoice_details(self):
+        service = APP_ROOT / "services" / "reimbursement_picker_service.py"
+        tree = ast.parse(service.read_text(encoding="utf-8-sig"), filename=str(service))
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "record_reimbursement_print")
+        source = ast.get_source_segment(service.read_text(encoding="utf-8-sig"), function) or ""
+        self.assertIn('frappe.has_permission("Reimbursement Request", "read", rr)', source)
+        self.assertIn('frappe.has_permission("Reimbursement Request", "print", rr)', source)
+        self.assertLess(source.index('frappe.has_permission("Reimbursement Request", "print", rr)'), source.index('_assemble_reimbursement_detail_dict(rr)'))
+
+
 
 if __name__ == "__main__":
     unittest.main()

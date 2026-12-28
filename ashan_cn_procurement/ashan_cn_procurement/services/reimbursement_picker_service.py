@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from datetime import date
+from pathlib import Path
 import frappe
 from frappe import _
 from frappe.core.doctype.access_log.access_log import make_access_log
@@ -22,7 +25,12 @@ from ashan_cn_procurement.services.permission_query_service import (
     filter_rows_by_doctype_permission,
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
-from ashan_cn_procurement.services.reimbursement_fuel_grade import is_fuel_line, normalize_fuel_line
+from ashan_cn_procurement.services.reimbursement_fuel_grade import (
+    consolidate_fuel_invoice_items,
+    consolidate_tax_invoice_items,
+    normalize_fuel_line,
+    strip_tax_category_prefix,
+)
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
 from ashan_cn_procurement.overrides.purchase_invoice_tax import (
     LEGACY_OTHER_SUPPLIER,
@@ -56,6 +64,38 @@ def _meta_has(doctype: str, fieldname: str) -> bool:
         return meta.has_field(fieldname)
     except Exception:
         return False
+
+
+def _derive_authoritative_rate(raw_rate, qty, net_amount) -> float:
+    """Preserve high-precision unit rate up to 9 decimals and recover from truncated rate=0/0.01."""
+    q = flt(qty)
+    amt = flt(net_amount, 2)
+    cand = flt(raw_rate, 9)
+    if q <= 0.0:
+        return cand if cand > 0.0 else flt(amt, 9)
+    if cand > 0.0 and (amt <= 0.0 or abs((q * cand) - amt) < 0.02):
+        return cand
+    if amt > 0.0:
+        return flt(amt / q, 9)
+    return max(cand, 0.0)
+
+
+def _apply_subcent_rate_precision(doc) -> None:
+    """Preserve sub-cent rate/price precision across Frappe/ERPNext round_floats_in."""
+    if not hasattr(doc, "_precision"):
+        doc._precision = frappe._dict()
+    for df in doc.meta.get_table_fields():
+        tbl_prec = doc._precision.setdefault(df.fieldname, frappe._dict())
+        for fname in (
+            "rate",
+            "net_rate",
+            "base_rate",
+            "base_net_rate",
+            "price_list_rate",
+            "rate_with_margin",
+            "custom_gross_rate",
+        ):
+            tbl_prec[fname] = 9
 
 
 def _sync_wl_item_series_if_needed() -> int:
@@ -734,6 +774,7 @@ def get_reimbursement_picker_rows(
         exp_mode_label = _format_expense_mode_label(it.custom_biz_mode, it.title)
         payee_name = (it.reimbursement_payee or "").strip() if exp_mode_label == "报销" else ""
 
+        net_amt_row = max(flt(it.amount, 2) - flt(getattr(it, "tax_amount", 0), 2), 0.0)
         rows.append({
             "idx": idx,
             "item_row_name": it.item_row_name,
@@ -747,8 +788,8 @@ def get_reimbursement_picker_rows(
             "owner": it.owner,
             "item_name": it.item_name or "-",
             "spec": it.spec or "-",
-            "qty": flt(it.qty, 2),
-            "rate": flt(it.rate, 2),
+            "qty": flt(it.qty, 4),
+            "rate": _derive_authoritative_rate(it.rate, it.qty, net_amt_row),
             "tax_rate": flt(getattr(it, "tax_rate", 0), 2),
             "tax_amount": flt(getattr(it, "tax_amount", 0), 2),
             "amount": flt(it.amount, 2),
@@ -1449,20 +1490,15 @@ def _create_manual_multi_invoice_reimbursement_inner(
             rr_invoice_no = bill_no_raw
 
         items = inv.get("items") or []
-        linked_tax_invoices = [tax_invoice_no] if tax_invoice_no else []
-        for row in items:
-            row_ti = (row.get("source_tax_invoice") or "").strip()
-            if row_ti and row_ti not in linked_tax_invoices:
-                linked_tax_invoices.append(row_ti)
-        for ti_no in linked_tax_invoices:
-            if not frappe.db.exists("Tax Invoice", ti_no):
-                frappe.throw(_("关联税局发票不存在：{0}").format(ti_no))
-            ti_doc = frappe.get_doc("Tax Invoice", ti_no)
-            ti_doc.check_permission("read")
-            if ti_doc.company != company:
+        if tax_invoice_no and not explicit_source_pi:
+            if not frappe.db.exists("Tax Invoice", tax_invoice_no):
+                frappe.throw(_("关联税局发票不存在：{0}").format(tax_invoice_no))
+            tax_invoice_doc = frappe.get_doc("Tax Invoice", tax_invoice_no)
+            tax_invoice_doc.check_permission("read")
+            if tax_invoice_doc.company != company:
                 frappe.throw(_("关联税局发票所属公司与整算单公司不一致。"))
             if not is_draft or items:
-                _assert_tax_invoice_fuel_rows_immutable(ti_doc, items)
+                _assert_tax_invoice_fuel_rows_immutable(tax_invoice_doc, items)
         if not items and not is_draft:
             frappe.throw(_("发票 #{0} 没有任何物料明细。").format(inv_idx))
 
@@ -1473,7 +1509,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
             item_code_raw = (row.get("item_code") or "").strip()
             item_name_raw = (row.get("item_name") or item_code_raw).strip()
             qty = flt(row.get("qty") or 0.0)
-            rate = flt(row.get("rate") or 0.0)
+            rate = flt(row.get("rate") or 0.0, 9)
             remarks_raw = (row.get("remarks") or "").strip()
 
             # 智能忽略空行：若没有填写物料且单价为 0 且无备注，直接跳过忽略
@@ -1485,27 +1521,29 @@ def _create_manual_multi_invoice_reimbursement_inner(
 
             uom_raw = (row.get("uom") or "个").strip()
             spec_raw = (row.get("spec") or "").strip()
+            is_free_item = bool(cint(row.get("is_free_item") or 0))
 
-            # 成品油行（汽油/柴油）：品名去掉税收分类前缀并按油号归一，
-            # 单位固定为「升」，数量取发票真实升数，单价按金额 ÷ 升数兜底。
-            fuel_line = normalize_fuel_line(
-                item_name=item_name_raw,
-                spec_model=spec_raw,
-                unit=uom_raw,
-                quantity=qty,
-                unit_price=rate,
-                amount=row.get("amount"),
-                tax_amount=row.get("tax_amount"),
-                line_total=row.get("line_total"),
-            )
-            if fuel_line:
-                item_name_raw = fuel_line["item_name"]
-                spec_raw = fuel_line["spec_model"] or spec_raw
-                uom_raw = fuel_line["uom"]
-                if qty <= 0.0 and fuel_line["quantity"] > 0:
-                    qty = fuel_line["quantity"]
-                if rate <= 0.0 and fuel_line["unit_price"] > 0:
-                    rate = fuel_line["unit_price"]
+            if not is_free_item:
+                # 成品油行（汽油/柴油）：品名去掉税收分类前缀并按油号归一，
+                # 单位固定为「升」，数量取发票真实升数，单价按金额 ÷ 升数兜底。
+                fuel_line = normalize_fuel_line(
+                    item_name=item_name_raw,
+                    spec_model=spec_raw,
+                    unit=uom_raw,
+                    quantity=qty,
+                    unit_price=rate,
+                    amount=row.get("amount"),
+                    tax_amount=row.get("tax_amount"),
+                    line_total=row.get("line_total"),
+                )
+                if fuel_line:
+                    item_name_raw = fuel_line["item_name"]
+                    spec_raw = fuel_line["spec_model"] or spec_raw
+                    uom_raw = fuel_line["uom"]
+                    if qty <= 0.0 and fuel_line["quantity"] > 0:
+                        qty = fuel_line["quantity"]
+                    if rate <= 0.0 and fuel_line["unit_price"] > 0:
+                        rate = fuel_line["unit_price"]
 
             resolved_item = _resolve_existing_item(
                 item_code=item_code_raw,
@@ -1516,18 +1554,33 @@ def _create_manual_multi_invoice_reimbursement_inner(
             item_code_val = resolved_item["name"]
             item_name_val = (resolved_item.get("item_name") or item_name_raw or item_code_val).strip()
 
-            tax_rate = flt(row.get("tax_rate") or 0.0)
-            if inv_type == "无发票":
+            remarks_val = (row.get("remarks") or "").strip()
+            if is_free_item:
+                if not is_draft and qty <= 0.0:
+                    frappe.throw(_("发票 #{0} 第 {1} 行赠品【{2}】数量必须大于 0！").format(inv_idx, row_idx, item_name_val))
+                rate = 0.0
                 tax_rate = 0.0
+                amount = 0.0
+                tax_amount = 0.0
+                line_total = 0.0
+                if not remarks_val:
+                    remarks_val = "随单赠品（全额折让）"
+            else:
+                tax_rate = flt(row.get("tax_rate") or 0.0)
+                if inv_type == "无发票":
+                    tax_rate = 0.0
 
-            if not is_draft and (qty <= 0.0 or rate <= 0.0):
-                frappe.throw(_("发票 #{0} 第 {1} 行【{2}】数量与单价必须大于 0！").format(inv_idx, row_idx, item_name_val))
+                amount = flt(row.get("amount"), 2) if row.get("amount") not in (None, "") else flt(qty * rate, 2)
+                if qty > 0.0 and rate <= 0.0 and amount > 0.0:
+                    rate = flt(amount / qty, 9)
 
-            amount = flt(row.get("amount"), 2) if row.get("amount") not in (None, "") else flt(qty * rate, 2)
-            tax_amount = flt(row.get("tax_amount"), 2) if row.get("tax_amount") not in (None, "") else flt(amount * tax_rate / 100.0, 2)
-            if inv_type != "无发票" and tax_rate <= 0.0 and tax_amount > 0.0 and amount > 0.0:
-                tax_rate = flt(tax_amount / amount * 100.0, 2)
-            line_total = flt(amount + tax_amount, 2)
+                if not is_draft and (qty <= 0.0 or (rate <= 0.0 and amount <= 0.0) or amount <= 0.0):
+                    frappe.throw(_("发票 #{0} 第 {1} 行【{2}】数量、单价与金额必须大于 0！").format(inv_idx, row_idx, item_name_val))
+
+                tax_amount = flt(row.get("tax_amount"), 2) if row.get("tax_amount") not in (None, "") else flt(amount * tax_rate / 100.0, 2)
+                if inv_type != "无发票" and tax_rate <= 0.0 and tax_amount > 0.0 and amount > 0.0:
+                    tax_rate = flt(tax_amount / amount * 100.0, 2)
+                line_total = flt(amount + tax_amount, 2)
 
             is_stock = bool(resolved_item.get("is_stock_item"))
             if is_stock:
@@ -1544,12 +1597,9 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 "tax_rate": tax_rate,
                 "tax_amount": tax_amount,
                 "line_total": line_total,
-                "discount_amount": flt(row.get("discount_amount") or 0, 2),
-                "remarks": (row.get("remarks") or "").strip(),
+                "remarks": remarks_val,
+                "is_free_item": is_free_item,
                 "source_pi_item": (row.get("source_pi_item") or "").strip(),
-                "source_tax_invoice": (row.get("source_tax_invoice") or tax_invoice_no or "").strip(),
-                "source_tax_item": (row.get("source_tax_item") or "").strip(),
-                "fuel_locked": bool((row.get("source_tax_item") or "").strip()),
                 "is_stock_item": is_stock,
                 "warehouse": default_warehouse if is_stock else None,
             })
@@ -1781,10 +1831,6 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     "qty": it["qty"],
                     "rate": it["rate"],
                     "amount": it["line_total"],
-                    "source_tax_invoice": it.get("source_tax_invoice") or "",
-                    "source_tax_item": it.get("source_tax_item") or "",
-                    "fuel_locked": 1 if it.get("fuel_locked") else 0,
-                    "discount_amount": it.get("discount_amount") or 0,
                     "invoice_no": existing_pi.bill_no or bill_no_raw,
                     "supplier": existing_pi.supplier,
                     "source_pi": existing_pi.name,
@@ -1794,6 +1840,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                     "invoice_date": str(existing_pi.bill_date or bill_date_str),
                     "tax_rate": it["tax_rate"],
                     "tax_amount": it["tax_amount"],
+                    "is_free_item": 1 if it.get("is_free_item") else 0,
                 })
             continue
 
@@ -1810,7 +1857,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
 
         # --- 生成发票对应的 PR (若包含库存品，直接建单，不依赖 PO) ---
         pr_name = None
-        pr_item_map = {}
+        pr_item_by_idx = {}
         if auto_receive_stock and has_stock_items:
             pr = frappe.new_doc("Purchase Receipt")
             pr.company = company
@@ -1823,36 +1870,48 @@ def _create_manual_multi_invoice_reimbursement_inner(
             if inv_type == "无发票" and _meta_has("Purchase Receipt", "custom_no_invoice_supplier"):
                 pr.custom_no_invoice_supplier = 1
 
-            for it in validated_items:
+            pr_validated_indices = []
+            for idx_it, it in enumerate(validated_items):
                 if not it["is_stock_item"]:
                     continue
-                pr_row = pr.append("items", {
+                is_free = bool(it.get("is_free_item"))
+                pr_row_dict = {
                     "item_code": it["item_code"],
                     "item_name": it["item_name"],
                     "uom": it["uom"],
                     "stock_uom": it["uom"],
                     "qty": it["qty"],
-                    "rate": it["rate"],
-                    "amount": it["amount"],
-                    "discount_amount": it.get("discount_amount") or 0,
+                    "rate": 0.0 if is_free else it["rate"],
+                    "amount": 0.0 if is_free else it["amount"],
                     "warehouse": it["warehouse"],
                     "description": it["remarks"] or it["item_name"],
-                })
+                }
+                if is_free:
+                    pr_row_dict["price_list_rate"] = 0.0
+                    pr_row_dict["discount_percentage"] = 0.0
+                    pr_row_dict["discount_amount"] = 0.0
+                    if _meta_has("Purchase Receipt Item", "is_free_item"):
+                        pr_row_dict["is_free_item"] = 1
+                    if _meta_has("Purchase Receipt Item", "allow_zero_valuation_rate"):
+                        pr_row_dict["allow_zero_valuation_rate"] = 1
+                pr_row = pr.append("items", pr_row_dict)
                 if _meta_has("Purchase Receipt Item", "custom_spec_model"):
                     pr_row.custom_spec_model = it["spec"]
                 if _meta_has("Purchase Receipt Item", "custom_line_remark"):
                     pr_row.custom_line_remark = it["remarks"]
                 if _meta_has("Purchase Receipt Item", "custom_tax_rate"):
-                    pr_row.custom_tax_rate = it["tax_rate"]
+                    pr_row.custom_tax_rate = 0.0 if is_free else it["tax_rate"]
                 if _meta_has("Purchase Receipt Item", "custom_tax_amount"):
-                    pr_row.custom_tax_amount = it["tax_amount"]
+                    pr_row.custom_tax_amount = 0.0 if is_free else it["tax_amount"]
                 if _meta_has("Purchase Receipt Item", "custom_gross_amount"):
-                    pr_row.custom_gross_amount = it["line_total"]
+                    pr_row.custom_gross_amount = 0.0 if is_free else it["line_total"]
                 if _meta_has("Purchase Receipt Item", "custom_total_amount"):
-                    pr_row.custom_total_amount = it["line_total"]
+                    pr_row.custom_total_amount = 0.0 if is_free else it["line_total"]
+                pr_validated_indices.append(idx_it)
 
             if pr.items:
                 pr.flags.ignore_permissions = False
+                _apply_subcent_rate_precision(pr)
                 pr.insert()
                 if not is_draft:
                     frappe.flags._in_no_invoice_pr_auto_pi = True
@@ -1862,8 +1921,9 @@ def _create_manual_multi_invoice_reimbursement_inner(
                         frappe.flags._in_no_invoice_pr_auto_pi = False
                 pr_name = pr.name
                 created_pr_names.append(pr.name)
-                for p_item in pr.items:
-                    pr_item_map[p_item.item_code] = p_item.name
+                for idx_it, p_item in zip(pr_validated_indices, pr.items):
+                    pr_item_by_idx[idx_it] = p_item.name
+                    validated_items[idx_it]["purchase_receipt_item"] = p_item.name
 
         # --- 生成发票对应的 PI (直接建单，不依赖 PO) ---
         pi = frappe.new_doc("Purchase Invoice")
@@ -1874,39 +1934,50 @@ def _create_manual_multi_invoice_reimbursement_inner(
         pi.set_posting_time = 1
         pi.posting_date = bill_date_str if inv_type == "无发票" else posting_date_str
         pi.custom_biz_mode = doc_channel_biz_mode
+        pi.ignore_pricing_rule = 1
         if tax_seller_note:
             pi.remarks = tax_seller_note
         if _meta_has("Purchase Invoice", "custom_invoice_type"):
             pi.custom_invoice_type = inv_type
 
-        for it in validated_items:
-            pi_row = pi.append("items", {
+        for idx_it, it in enumerate(validated_items):
+            is_free = bool(it.get("is_free_item"))
+            pi_row_dict = {
                 "item_code": it["item_code"],
                 "item_name": it["item_name"],
                 "uom": it["uom"],
                 "stock_uom": it["uom"],
                 "qty": it["qty"],
-                "rate": it["rate"],
-                "amount": it["amount"],
-                "discount_amount": it.get("discount_amount") or 0,
+                "rate": 0.0 if is_free else it["rate"],
+                "amount": 0.0 if is_free else it["amount"],
                 "purchase_receipt": pr_name if (it["is_stock_item"] and pr_name) else None,
-                "pr_detail": pr_item_map.get(it["item_code"]) if (it["is_stock_item"] and pr_name) else None,
+                "pr_detail": pr_item_by_idx.get(idx_it) if (it["is_stock_item"] and pr_name) else None,
                 "description": it["remarks"] or it["item_name"],
-            })
+            }
+            if is_free:
+                pi_row_dict["price_list_rate"] = 0.0
+                pi_row_dict["discount_percentage"] = 0.0
+                pi_row_dict["discount_amount"] = 0.0
+                if _meta_has("Purchase Invoice Item", "is_free_item"):
+                    pi_row_dict["is_free_item"] = 1
+                if _meta_has("Purchase Invoice Item", "allow_zero_valuation_rate"):
+                    pi_row_dict["allow_zero_valuation_rate"] = 1
+            pi_row = pi.append("items", pi_row_dict)
             if _meta_has("Purchase Invoice Item", "custom_spec_model"):
                 pi_row.custom_spec_model = it["spec"]
             if _meta_has("Purchase Invoice Item", "custom_line_remark"):
                 pi_row.custom_line_remark = it["remarks"]
             if _meta_has("Purchase Invoice Item", "custom_tax_rate"):
-                pi_row.custom_tax_rate = it["tax_rate"]
+                pi_row.custom_tax_rate = 0.0 if is_free else it["tax_rate"]
             if _meta_has("Purchase Invoice Item", "custom_tax_amount"):
-                pi_row.custom_tax_amount = it["tax_amount"]
+                pi_row.custom_tax_amount = 0.0 if is_free else it["tax_amount"]
             if _meta_has("Purchase Invoice Item", "custom_gross_amount"):
-                pi_row.custom_gross_amount = it["line_total"]
+                pi_row.custom_gross_amount = 0.0 if is_free else it["line_total"]
             if _meta_has("Purchase Invoice Item", "custom_total_amount"):
-                pi_row.custom_total_amount = it["line_total"]
+                pi_row.custom_total_amount = 0.0 if is_free else it["line_total"]
 
         pi.flags.ignore_permissions = False
+        _apply_subcent_rate_precision(pi)
         pi.insert()
         if not is_draft:
             pi.submit()
@@ -1936,22 +2007,21 @@ def _create_manual_multi_invoice_reimbursement_inner(
             all_rr_item_rows.append({
                 "item_name": it["item_name"],
                 "description": it["spec"],
+                "uom": it["uom"],
                 "qty": it["qty"],
                 "rate": it["rate"],
                 "amount": it["line_total"],
-                "source_tax_invoice": it.get("source_tax_invoice") or "",
-                "source_tax_item": it.get("source_tax_item") or "",
-                "fuel_locked": 1 if it.get("fuel_locked") else 0,
-                "discount_amount": it.get("discount_amount") or 0,
                 "invoice_no": rr_invoice_no,
                 "supplier": supplier_val,
                 "source_pi": pi.name,
                 "source_pi_item": pi_item_row.name,
+                "source_tax_invoice": tax_invoice_no,
                 "custom_line_remark": it["remarks"],
                 "invoice_type": inv_type,
                 "invoice_date": bill_date_str,
                 "tax_rate": it["tax_rate"],
                 "tax_amount": it["tax_amount"],
+                "is_free_item": 1 if it.get("is_free_item") else 0,
             })
 
     # 2. 创建 Reimbursement Request
@@ -1981,6 +2051,10 @@ def _create_manual_multi_invoice_reimbursement_inner(
             "source_pi": r_it["source_pi"],
             "source_pi_item": r_it["source_pi_item"],
         }
+        if _meta_has("Reimbursement Invoice Item", "uom") and r_it.get("uom"):
+            row_dict["uom"] = r_it["uom"]
+        if _meta_has("Reimbursement Invoice Item", "source_tax_invoice") and r_it.get("source_tax_invoice"):
+            row_dict["source_tax_invoice"] = r_it["source_tax_invoice"]
         if _meta_has("Reimbursement Invoice Item", "custom_line_remark"):
             row_dict["custom_line_remark"] = r_it["custom_line_remark"]
         if _meta_has("Reimbursement Invoice Item", "invoice_type"):
@@ -1991,20 +2065,15 @@ def _create_manual_multi_invoice_reimbursement_inner(
             row_dict["tax_rate"] = r_it["tax_rate"]
         if _meta_has("Reimbursement Invoice Item", "tax_amount"):
             row_dict["tax_amount"] = r_it["tax_amount"]
-        if _meta_has("Reimbursement Invoice Item", "source_tax_invoice"):
-            row_dict["source_tax_invoice"] = r_it.get("source_tax_invoice") or ""
-        if _meta_has("Reimbursement Invoice Item", "source_tax_item"):
-            row_dict["source_tax_item"] = r_it.get("source_tax_item") or ""
-        if _meta_has("Reimbursement Invoice Item", "fuel_locked"):
-            row_dict["fuel_locked"] = r_it.get("fuel_locked") or 0
-        if _meta_has("Reimbursement Invoice Item", "discount_amount"):
-            row_dict["discount_amount"] = r_it.get("discount_amount") or 0
+        if _meta_has("Reimbursement Invoice Item", "is_free_item"):
+            row_dict["is_free_item"] = cint(r_it.get("is_free_item") or 0)
 
         rr.append("invoice_items", row_dict)
 
     rr.flags.ignore_permissions = False
     if is_draft:
         rr.flags.ignore_mandatory = True
+    _apply_subcent_rate_precision(rr)
     rr.insert()
     if not is_draft:
         rr.submit()
@@ -2103,6 +2172,347 @@ def create_manual_multi_invoice_reimbursement(
 # 6. Reimbursement Request Detail & Update / Delete Engine (Pure 3 Docs)
 # =========================================================================
 
+def _resolve_tax_invoice_pdf_path(file_url: str | None) -> Path | None:
+    """Safely resolve a Frappe File URL under the current site's private/public files directory."""
+    clean = str(file_url or "").split("#", 1)[0].split("?", 1)[0].strip()
+    if not clean:
+        return None
+    site_root = Path(frappe.get_site_path()).resolve()
+    if clean.startswith("/private/files/"):
+        base_dir = (site_root / "private" / "files").resolve()
+        rel = clean[len("/private/files/"):].lstrip("/")
+    elif clean.startswith("/files/"):
+        base_dir = (site_root / "public" / "files").resolve()
+        rel = clean[len("/files/"):].lstrip("/")
+    else:
+        return None
+    if not rel:
+        return None
+    candidate = (base_dir / rel).resolve()
+    try:
+        is_inside = candidate.is_relative_to(base_dir)
+    except AttributeError:
+        is_inside = str(candidate).startswith(str(base_dir))
+    if not is_inside or not candidate.is_file():
+        return None
+    try:
+        if candidate.stat().st_size <= 0:
+            return None
+    except OSError:
+        return None
+    return candidate
+
+
+def _lookup_tax_invoice_for_rr_row(
+    company: str,
+    inv_no_str: str,
+    source_ti_name: str | None = None,
+) -> dict | None:
+    """Look up Tax Invoice metadata by explicit link first, then exact invoice_no + company."""
+    if not frappe.db.table_exists("Tax Invoice") or not frappe.has_permission("Tax Invoice", "read"):
+        return None
+    fields = [
+        "name",
+        "company",
+        "invoice_type",
+        "tax_amount",
+        "payable_total",
+        "invoice_grand_total",
+        "business_status",
+        "invoice_pdf",
+        "pdf_removed",
+        "seller_name",
+        "seller_tax_id",
+    ]
+    ti_row = None
+    if source_ti_name:
+        candidate = frappe.db.get_value("Tax Invoice", source_ti_name, fields, as_dict=True)
+        if candidate and (not company or candidate.get("company") == company):
+            ti_row = candidate
+    if not ti_row and inv_no_str:
+        filters = {"invoice_no": inv_no_str}
+        if company:
+            filters["company"] = company
+        ti_row = frappe.db.get_value("Tax Invoice", filters, fields, as_dict=True)
+    if ti_row and not frappe.has_permission("Tax Invoice", "read", ti_row.get("name")):
+        return {"name": ti_row.get("name"), "_permission_denied": True}
+    return ti_row
+
+
+def _inspect_reimbursement_invoice_pdf_bundle(rr, invoices_list: list[dict]) -> tuple[dict, list[dict]]:
+    """Inspect all invoice groups on a Reimbursement Request for print-with-invoices readiness.
+
+    Rules:
+    - Applies strictly to requests that contain at least one real invoice (仅限有发票的).
+    - Every real invoice must resolve to an active Tax Invoice with an accessible, non-removed
+      PDF file present on disk. If even one real invoice is missing its PDF, bundle printing is
+      strictly forbidden.
+    """
+    from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
+        _is_reimbursement_bill_no,
+    )
+
+    can_read_ti = bool(frappe.db.table_exists("Tax Invoice") and frappe.has_permission("Tax Invoice", "read"))
+    real_count = 0
+    no_inv_count = 0
+    ready_count = 0
+    permission_denied = False
+    missing_invoices: list[dict] = []
+    ready_pdfs: list[dict] = []
+    seen_pdf_keys: set[tuple[str, str]] = set()
+
+    for inv in invoices_list or []:
+        inv_no = (inv.get("invoice_no") or "").strip()
+        inv_type = (inv.get("invoice_type") or "").strip()
+        is_no_inv = (
+            inv_type == "无发票"
+            or inv_no in ("", "0", "无发票", "无票")
+            or _is_reimbursement_bill_no(inv_no)
+            or not is_real_invoice_no(inv_no)
+        )
+        if is_no_inv:
+            no_inv_count += 1
+            inv["is_no_invoice"] = True
+            inv["has_pdf"] = False
+            inv["pdf_status"] = "no_invoice"
+            inv["pdf_missing_reason"] = ""
+            continue
+
+        real_count += 1
+        inv["is_no_invoice"] = False
+        supp_label = inv.get("tax_seller_name") or inv.get("supplier") or "-"
+        if not can_read_ti:
+            permission_denied = True
+            reason = "缺少税局发票查看权限"
+            inv["has_pdf"] = False
+            inv["pdf_status"] = "forbidden"
+            inv["pdf_missing_reason"] = reason
+            missing_invoices.append({"invoice_no": inv_no, "supplier": supp_label, "reason": reason})
+            continue
+
+        ti_row = _lookup_tax_invoice_for_rr_row(
+            rr.company,
+            inv_no,
+            source_ti_name=(inv.get("tax_invoice_no") or "").strip() or None,
+        )
+        reason = ""
+        resolved_path: Path | None = None
+        if not ti_row:
+            reason = "未找到对应税局发票记录"
+        elif ti_row.get("_permission_denied"):
+            permission_denied = True
+            reason = "缺少该税局发票的查看权限"
+        elif ti_row.get("business_status") not in ("待录入", "已录入"):
+            reason = f"税局发票状态为【{ti_row.get('business_status') or '未知'}】"
+        elif cint(ti_row.get("pdf_removed") or 0) == 1:
+            reason = "原票 PDF 附件已被清理"
+        elif not (ti_row.get("invoice_pdf") or "").strip():
+            reason = "税局发票未上传 PDF 原件"
+        else:
+            resolved_path = _resolve_tax_invoice_pdf_path(ti_row.get("invoice_pdf"))
+            if not resolved_path:
+                reason = "服务器缺少该发票 PDF 原件文件"
+
+        if resolved_path is None:
+            inv["has_pdf"] = False
+            inv["pdf_status"] = "forbidden" if (ti_row and ti_row.get("_permission_denied")) else "missing"
+            inv["pdf_missing_reason"] = reason
+            inv["tax_invoice_pdf"] = ""
+            missing_invoices.append({"invoice_no": inv_no, "supplier": supp_label, "reason": reason})
+            continue
+
+        ready_count += 1
+        inv["has_pdf"] = True
+        inv["pdf_status"] = "ready"
+        inv["pdf_missing_reason"] = ""
+        inv["tax_invoice_no"] = ti_row.get("name") or inv.get("tax_invoice_no") or ""
+        inv["tax_invoice_pdf"] = ti_row.get("invoice_pdf") or ""
+        dedup_key = (inv["tax_invoice_no"], str(resolved_path))
+        if dedup_key not in seen_pdf_keys:
+            seen_pdf_keys.add(dedup_key)
+            ready_pdfs.append({
+                "invoice_no": inv_no,
+                "tax_invoice_no": inv["tax_invoice_no"],
+                "supplier": supp_label,
+                "pdf_path": resolved_path,
+                "invoice_pdf": inv["tax_invoice_pdf"],
+            })
+
+    has_real_invoices = real_count > 0
+    can_print_with_invoices = bool(has_real_invoices and not permission_denied and len(missing_invoices) == 0)
+    if not has_real_invoices:
+        blocked_reason = "该整算单无有效发票（无发票单据不支持连同发票打印）。"
+    elif permission_denied:
+        blocked_reason = "您没有查看关联税局发票原件的权限，禁止连同发票打印。"
+    elif missing_invoices:
+        preview_nos = "、".join(m["invoice_no"] for m in missing_invoices[:5])
+        more_txt = f" 等共 {len(missing_invoices)} 张" if len(missing_invoices) > 5 else f"（共 {len(missing_invoices)} 张）"
+        blocked_reason = f"缺少发票 PDF 原件：{preview_nos}{more_txt}，禁止连同发票打印。"
+    else:
+        blocked_reason = ""
+
+    can_print_voucher = bool(frappe.has_permission("Reimbursement Request", "print", rr))
+    summary = {
+        "has_real_invoices": has_real_invoices,
+        "can_print_voucher": can_print_voucher,
+        "real_invoice_count": real_count,
+        "no_invoice_count": no_inv_count,
+        "ready_invoice_count": ready_count,
+        "missing_invoice_count": len(missing_invoices),
+        "unique_pdf_count": len(ready_pdfs),
+        "can_print_with_invoices": can_print_with_invoices,
+        "permission_denied": permission_denied,
+        "missing_invoices": missing_invoices,
+        "blocked_reason": blocked_reason,
+    }
+    return summary, ready_pdfs
+
+
+def _parse_voucher_pages_b64(raw_pages: str | list | None) -> list[bytes]:
+    """Decode validated browser-rendered voucher PNG pages for PDF assembly."""
+    if isinstance(raw_pages, str):
+        stripped = raw_pages.strip()
+        if not stripped:
+            return []
+        try:
+            parsed = json.loads(stripped)
+        except Exception as exc:
+            frappe.throw(_("整算单打印图像数据格式无效：{0}").format(exc))
+    elif isinstance(raw_pages, list):
+        parsed = raw_pages
+    else:
+        return []
+
+    if not isinstance(parsed, list) or not parsed:
+        return []
+    if len(parsed) > 30:
+        frappe.throw(_("单次连同发票打印的整算单页数超过上限（最多 30 页）。"))
+
+    decoded_pages: list[bytes] = []
+    max_page_bytes = 8 * 1024 * 1024
+    for idx, entry in enumerate(parsed, start=1):
+        txt = str(entry or "").strip()
+        if "," in txt and txt.startswith("data:image/"):
+            txt = txt.split(",", 1)[1]
+        if not txt:
+            frappe.throw(_("第 {0} 页整算单图像数据为空，无法生成合集 PDF。").format(idx))
+        try:
+            img_bytes = base64.b64decode(txt, validate=True)
+        except Exception:
+            frappe.throw(_("第 {0} 页整算单图像编码无效，无法生成合集 PDF。").format(idx))
+        if not img_bytes or len(img_bytes) > max_page_bytes:
+            frappe.throw(_("第 {0} 页整算单图像大小异常，无法生成合集 PDF。").format(idx))
+        decoded_pages.append(img_bytes)
+    return decoded_pages
+
+
+def _build_merged_voucher_and_invoice_pdf(
+    voucher_pages_bytes: list[bytes] | None,
+    ready_pdfs: list[dict],
+    *,
+    paper_size: str = "A4",
+    orientation: str = "landscape",
+    require_voucher: bool = True,
+) -> tuple[bytes, int]:
+    """Assemble optional voucher sheet PNG page(s) and original Tax Invoice PDFs into one merged PDF."""
+    import pypdf
+    from PIL import Image
+    from ashan_cn_procurement.print_engine.schema_renderer import _resolve_paper_dims
+
+    voucher_list = list(voucher_pages_bytes or [])
+    if require_voucher and not voucher_list:
+        frappe.throw(_("未收到整算单打印页面，无法生成合集 PDF。"))
+    if not ready_pdfs:
+        frappe.throw(_("未找到可合并的发票原件 PDF。"))
+
+    _paper_label, _paper_orientation, pw_mm, ph_mm = _resolve_paper_dims(paper_size, orientation)
+    dpi = 200.0
+    page_w_px = max(400, int(round(pw_mm / 25.4 * dpi)))
+    page_h_px = max(400, int(round(ph_mm / 25.4 * dpi)))
+    margin_x_px = int(round(7.6 / 25.4 * dpi))
+    margin_top_px = int(round(7.6 / 25.4 * dpi))
+    margin_bot_px = int(round(11.4 / 25.4 * dpi))
+    avail_w = max(100, page_w_px - 2 * margin_x_px)
+    avail_h = max(100, page_h_px - margin_top_px - margin_bot_px)
+
+    writer = pypdf.PdfWriter()
+
+    for idx, img_bytes in enumerate(voucher_list, start=1):
+        try:
+            with Image.open(io.BytesIO(img_bytes)) as src_im:
+                if src_im.mode in ("RGBA", "LA") or (src_im.mode == "P" and "transparency" in src_im.info):
+                    rgba = src_im.convert("RGBA")
+                    rgb = Image.new("RGB", rgba.size, (255, 255, 255))
+                    rgb.paste(rgba, mask=rgba.split()[3])
+                else:
+                    rgb = src_im.convert("RGB")
+        except Exception as exc:
+            frappe.throw(_("解析第 {0} 页整算单图像失败：{1}").format(idx, exc))
+
+        scale = min(avail_w / max(1, rgb.width), avail_h / max(1, rgb.height))
+        new_w = max(1, int(round(rgb.width * scale)))
+        new_h = max(1, int(round(rgb.height * scale)))
+        resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGB", (page_w_px, page_h_px), (255, 255, 255))
+        canvas.paste(resized, ((page_w_px - new_w) // 2, margin_top_px))
+
+        page_pdf_buf = io.BytesIO()
+        canvas.save(page_pdf_buf, format="PDF", resolution=dpi)
+        page_pdf_buf.seek(0)
+        v_reader = pypdf.PdfReader(page_pdf_buf)
+        for pg in v_reader.pages:
+            writer.add_page(pg)
+
+    for inv_entry in ready_pdfs:
+        pdf_path: Path = inv_entry["pdf_path"]
+        inv_no = inv_entry.get("invoice_no") or "-"
+        suffix = pdf_path.suffix.lower()
+        if suffix == ".pdf":
+            try:
+                inv_reader = pypdf.PdfReader(str(pdf_path))
+                if inv_reader.is_encrypted:
+                    try:
+                        inv_reader.decrypt("")
+                    except Exception:
+                        frappe.throw(_("发票【{0}】原件 PDF 已加密，无法合并打印。").format(inv_no))
+                if len(inv_reader.pages) <= 0:
+                    frappe.throw(_("发票【{0}】原件 PDF 为空页，无法合并打印。").format(inv_no))
+                for pg in inv_reader.pages:
+                    writer.add_page(pg)
+            except frappe.ValidationError:
+                raise
+            except Exception as exc:
+                frappe.throw(_("读取发票【{0}】原件 PDF 失败：{1}").format(inv_no, exc))
+        elif suffix in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+            try:
+                with Image.open(str(pdf_path)) as inv_im:
+                    inv_rgb = inv_im.convert("RGB")
+                image_page_w_mm, image_page_h_mm = 210.0, 297.0
+                if orientation == "landscape":
+                    image_page_w_mm, image_page_h_mm = image_page_h_mm, image_page_w_mm
+                a4_w = int(round(image_page_w_mm / 25.4 * dpi))
+                a4_h = int(round(image_page_h_mm / 25.4 * dpi))
+                pad = int(round(8.0 / 25.4 * dpi))
+                sc = min((a4_w - 2 * pad) / max(1, inv_rgb.width), (a4_h - 2 * pad) / max(1, inv_rgb.height))
+                nw = max(1, int(round(inv_rgb.width * sc)))
+                nh = max(1, int(round(inv_rgb.height * sc)))
+                canvas = Image.new("RGB", (a4_w, a4_h), (255, 255, 255))
+                canvas.paste(inv_rgb.resize((nw, nh), Image.Resampling.LANCZOS), ((a4_w - nw) // 2, (a4_h - nh) // 2))
+                img_buf = io.BytesIO()
+                canvas.save(img_buf, format="PDF", resolution=dpi)
+                img_buf.seek(0)
+                for pg in pypdf.PdfReader(img_buf).pages:
+                    writer.add_page(pg)
+            except Exception as exc:
+                frappe.throw(_("读取发票【{0}】图像附件失败：{1}").format(inv_no, exc))
+        else:
+            frappe.throw(_("发票【{0}】原件文件格式（{1}）不支持合并打印，仅支持 PDF 或常见图片格式。").format(inv_no, suffix or "未知"))
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    return out_buf.getvalue(), len(writer.pages)
+
+
 def _get_reimbursement_print_meta(rr) -> dict:
     """Build print count and last-print metadata for a Reimbursement Request."""
     print_count = cint(getattr(rr, "print_count", 0) or 0) if _meta_has("Reimbursement Request", "print_count") else 0
@@ -2166,10 +2576,17 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
     source_pii_map = {}
     source_pii_names = list({getattr(item, "source_pi_item", None) for item in rr.invoice_items if getattr(item, "source_pi_item", None)})
     if source_pii_names:
+        pii_fields = ["name", "item_code", "uom", "qty", "rate", "amount"]
+        if _meta_has("Purchase Invoice Item", "is_free_item"):
+            pii_fields.append("is_free_item")
+        if _meta_has("Purchase Invoice Item", "custom_tax_rate"):
+            pii_fields.append("custom_tax_rate")
+        if _meta_has("Purchase Invoice Item", "custom_tax_amount"):
+            pii_fields.append("custom_tax_amount")
         for pii_row in frappe.get_all(
             "Purchase Invoice Item",
             filters={"name": ["in", source_pii_names]},
-            fields=["name", "item_code", "uom", "qty", "rate"],
+            fields=pii_fields,
         ):
             source_pii_map[pii_row.name] = pii_row
 
@@ -2188,20 +2605,17 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
         inv_key = f"{effective_source_pi or 'NEW'}___{item.invoice_no or 'NOINV'}___{item.supplier or 'NOSUPP'}"
         if inv_key not in invoices_map:
             inv_no_str = (item.invoice_no or "").strip() or source_pi_bills.get(raw_source_pi, "")
-            ti_meta = None
-            if (
-                inv_no_str not in ("", "0", "无发票", "无票")
-                and frappe.db.table_exists("Tax Invoice")
-                and frappe.has_permission("Tax Invoice", "read")
-            ):
-                ti_row = frappe.db.get_value(
-                    "Tax Invoice",
-                    {"invoice_no": inv_no_str, "company": rr.company},
-                    ["name", "invoice_type", "tax_amount", "payable_total", "invoice_grand_total", "business_status", "invoice_pdf", "seller_name", "seller_tax_id"],
-                    as_dict=True,
-                )
-                if ti_row and ti_row.business_status in ("待录入", "已录入"):
-                    ti_meta = ti_row
+            src_ti_hint = (getattr(item, "source_tax_invoice", None) or "").strip() or None
+            ti_row = (
+                _lookup_tax_invoice_for_rr_row(rr.company, inv_no_str, source_ti_name=src_ti_hint)
+                if (inv_no_str not in ("", "0", "无发票", "无票") or src_ti_hint)
+                else None
+            )
+            ti_meta = (
+                ti_row
+                if (ti_row and not ti_row.get("_permission_denied") and ti_row.business_status in ("待录入", "已录入"))
+                else None
+            )
             resolved_inv_type = _normalize_pi_invoice_type({
                 "tax_invoice_type": ti_meta.get("invoice_type") if ti_meta else "",
                 "custom_invoice_type": source_pi_types.get(raw_source_pi) or getattr(item, "invoice_type", None) or "",
@@ -2217,6 +2631,8 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             ti_seller_name = (ti_meta.seller_name or "").strip() if ti_meta else ""
             ti_matched = _find_exact_supplier(ti_seller_name) if ti_seller_name else None
             supp_display = OTHER_SUPPLIER if (item.supplier or "").strip() == LEGACY_OTHER_SUPPLIER else (item.supplier or "")
+            raw_ti_pdf = (ti_meta.invoice_pdf or "") if (ti_meta and cint(ti_meta.get("pdf_removed") or 0) == 0) else ""
+            has_usable_pdf = bool(raw_ti_pdf and _resolve_tax_invoice_pdf_path(raw_ti_pdf) is not None)
             invoices_map[inv_key] = {
                 "source_pi": effective_source_pi,
                 "tax_invoice_no": ti_meta.name if ti_meta else "",
@@ -2226,7 +2642,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
                     if ti_meta else 0.0,
                     2,
                 ),
-                "tax_invoice_pdf": (ti_meta.invoice_pdf or "") if ti_meta else "",
+                "tax_invoice_pdf": raw_ti_pdf if has_usable_pdf else "",
                 "tax_seller_name": ti_seller_name,
                 "tax_seller_tax_id": ((ti_meta.seller_tax_id or "").strip() if ti_meta else ""),
                 "tax_matched_supplier": (ti_matched["name"] if ti_matched else ""),
@@ -2238,10 +2654,15 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
                 "items": [],
             }
 
-        tax_rate = flt(getattr(item, "tax_rate", 0))
-        tax_amount = flt(getattr(item, "tax_amount", 0))
-        amount = flt(item.amount)
-        if tax_amount > 0 and amount >= tax_amount:
+        raw_pii = source_pii_map.get(getattr(item, "source_pi_item", None) or "")
+        is_free_row = bool(
+            cint(getattr(item, "is_free_item", 0))
+            or (raw_pii and cint(raw_pii.get("is_free_item") or 0))
+        )
+        tax_rate = 0.0 if is_free_row else flt(getattr(item, "tax_rate", None) or (raw_pii.get("custom_tax_rate") if raw_pii else 0) or 0)
+        tax_amount = 0.0 if is_free_row else flt(getattr(item, "tax_amount", None) or (raw_pii.get("custom_tax_amount") if raw_pii else 0) or 0)
+        amount = 0.0 if is_free_row else flt(item.amount)
+        if not is_free_row and tax_amount > 0 and amount >= tax_amount:
             net_amount = flt(amount - tax_amount, 2)
         else:
             net_amount = amount
@@ -2251,26 +2672,32 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             if (is_rr_draft and raw_source_pi and source_pi_docstatuses.get(raw_source_pi, 0) == 0)
             else (getattr(item, "source_pi_item", None) or "")
         )
-        raw_pii = source_pii_map.get(getattr(item, "source_pi_item", None) or "")
         card_tax_inv_no = (invoices_map[inv_key].get("tax_invoice_no") or "").strip()
         matched_fuel_info = None
         if card_tax_inv_no and frappe.has_permission("Tax Invoice", "read"):
             if card_tax_inv_no not in ti_fuel_rows_by_inv:
                 ti_doc = frappe.get_doc("Tax Invoice", card_tax_inv_no)
+                ti_raw_rows = [
+                    {
+                        "source_key": str(getattr(src_row, "name", "") or getattr(src_row, "idx", "")),
+                        "item_name": getattr(src_row, "item_name", ""),
+                        "spec_model": getattr(src_row, "spec_model", ""),
+                        "unit": getattr(src_row, "unit", ""),
+                        "quantity": getattr(src_row, "quantity", None),
+                        "unit_price": getattr(src_row, "unit_price", None),
+                        "amount": getattr(src_row, "amount", None),
+                        "tax_rate": getattr(src_row, "tax_rate", None),
+                        "tax_rate_text": getattr(src_row, "tax_rate_text", ""),
+                        "tax_amount": getattr(src_row, "tax_amount", None),
+                        "line_total": getattr(src_row, "line_total", None),
+                    }
+                    for src_row in (ti_doc.get("items") or [])
+                ]
                 fuel_entries = []
-                for src_row in ti_doc.get("items") or []:
-                    fl = normalize_fuel_line(
-                        item_name=getattr(src_row, "item_name", ""),
-                        spec_model=getattr(src_row, "spec_model", ""),
-                        unit=getattr(src_row, "unit", ""),
-                        quantity=getattr(src_row, "quantity", None),
-                        unit_price=getattr(src_row, "unit_price", None),
-                        amount=getattr(src_row, "amount", None),
-                        tax_amount=getattr(src_row, "tax_amount", None),
-                        line_total=getattr(src_row, "line_total", None),
-                    )
-                    if fl:
-                        fuel_entries.append((str(getattr(src_row, "name", "") or getattr(src_row, "idx", "")), fl, False))
+                for entry in consolidate_fuel_invoice_items(ti_raw_rows):
+                    if not entry.get("is_fuel"):
+                        continue
+                    fuel_entries.append((entry["source_key"], entry["fuel_line"], False))
                 ti_fuel_rows_by_inv[card_tax_inv_no] = fuel_entries
             for idx_fe, (src_key, fl, used) in enumerate(ti_fuel_rows_by_inv[card_tax_inv_no]):
                 if used:
@@ -2280,19 +2707,19 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
                     matched_fuel_info = (card_tax_inv_no, src_key, fl)
                     break
 
-        # 落库的税票来源优先：折扣行已并入油品行，靠金额反匹配会失配而误判为可编辑
-        persisted_src_inv = (getattr(item, "source_tax_invoice", None) or "").strip()
-        persisted_src_item = (getattr(item, "source_tax_item", None) or "").strip()
-        persisted_locked = bool(getattr(item, "fuel_locked", False) or persisted_src_item)
-        if persisted_locked:
-            is_fuel_locked = True
-            matched_fuel_info = (persisted_src_inv or card_tax_inv_no, persisted_src_item, None)
-        else:
-            is_fuel_locked = bool(matched_fuel_info) and not effective_source_pi
-        item_code_out = (raw_pii.get("item_code") if raw_pii else "") or ""
-        uom_out = (getattr(item, "uom", None) or (raw_pii.get("uom") if raw_pii else "") or "个")
-        qty_out = flt(item.qty, 4) if is_fuel_locked else flt(item.qty, 2)
-        rate_out = flt(item.rate, 6) if is_fuel_locked else flt(item.rate, 2)
+        is_fuel_locked = bool(matched_fuel_info) and not effective_source_pi
+        fuel_mapping_for_item = _get_configured_fuel_mapping(matched_fuel_info[2]) if matched_fuel_info else None
+        item_code_out = (raw_pii.get("item_code") if raw_pii else "") or (
+            fuel_mapping_for_item.get("item_code") if fuel_mapping_for_item else ""
+        ) or ""
+        uom_out = (raw_pii.get("uom") if raw_pii else "") or getattr(item, "uom", None) or "个"
+        qty_out = flt((raw_pii.get("qty") if raw_pii else None) or item.qty, 4) if is_fuel_locked else flt(item.qty, 6)
+        raw_rate_out = (raw_pii.get("rate") if raw_pii else None) or item.rate
+        rate_out = 0.0 if is_free_row else (
+            flt(raw_rate_out, 6)
+            if is_fuel_locked
+            else _derive_authoritative_rate(raw_rate_out, qty_out, net_amount)
+        )
 
         invoices_map[inv_key]["items"].append({
             "item_code": item_code_out,
@@ -2304,25 +2731,16 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             "tax_rate": tax_rate,
             "amount": net_amount,
             "tax_amount": tax_amount,
-            "line_total": amount,
+            "line_total": 0.0 if is_free_row else amount,
             "remarks": getattr(item, "custom_line_remark", None) or "",
+            "is_free_item": is_free_row,
             "source_pi": effective_source_pi,
             "source_pi_item": effective_source_pi_item,
-            "remark_locked": bool(is_fuel_locked or effective_source_pi or effective_source_pi_item),
+            "remark_locked": bool(effective_source_pi or effective_source_pi_item),
             "fuel_locked": is_fuel_locked,
-            "source_tax_invoice": (matched_fuel_info[0] if matched_fuel_info else ""),
-            "source_tax_item": (matched_fuel_info[1] if matched_fuel_info else ""),
-            "discount_amount": flt(getattr(item, "discount_amount", 0) or 0, 2),
+            "source_tax_invoice": matched_fuel_info[0] if matched_fuel_info else "",
+            "source_tax_item": matched_fuel_info[1] if matched_fuel_info else "",
         })
-
-    # 税票头查不到时（草稿占位单号、票已对冲）用行合计兜底，避免回填 0 触发前端 1:1 误报
-    for inv_entry in invoices_map.values():
-        entry_items = inv_entry.get("items") or []
-        if not inv_entry.get("tax_invoice_total") and entry_items:
-            inv_entry["tax_invoice_total"] = flt(sum(flt(row.get("amount") or 0, 2) for row in entry_items), 2)
-            inv_entry["tax_invoice_tax_amount"] = flt(
-                sum(flt(row.get("tax_amount") or 0, 2) for row in entry_items), 2
-            )
 
     paid_amount = max(0.0, flt(rr.total_amount) - flt(rr.outstanding_amount))
     can_delete_perm = frappe.has_permission("Reimbursement Request", "delete", rr)
@@ -2348,6 +2766,9 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
         if exp_label == "报销"
         else ""
     )
+    invoices_out = list(invoices_map.values())
+    invoice_print_bundle, _unused_ready_pdfs = _inspect_reimbursement_invoice_pdf_bundle(rr, invoices_out)
+
     company_abbr = (frappe.db.get_value("Company", rr.company, "abbr") or "").strip() if rr.company else ""
     return {
         "rr_name": rr.name,
@@ -2368,7 +2789,8 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
         "total_amount": flt(rr.total_amount, 2),
         "outstanding_amount": flt(rr.outstanding_amount, 2),
         "paid_amount": paid_amount,
-        "invoices": list(invoices_map.values()),
+        "invoices": invoices_out,
+        "invoice_print_bundle": invoice_print_bundle,
         "linked_upstream": linked_upstream,
         "linked_downstream": linked_downstream,
         "flow_trace": trace["flow_trace"],
@@ -2904,12 +3326,21 @@ def create_reimbursement_payment_entry(
 # =========================================================================
 
 @frappe.whitelist(methods=["POST"])
-def record_reimbursement_print(rr_name: str) -> dict:
+def record_reimbursement_print(
+    rr_name: str,
+    include_invoices: int | bool = 0,
+    voucher_pages_b64: str | list | None = None,
+    invoices_only: int | bool = 0,
+) -> dict:
     """Record a confirmed print event for Reimbursement Request (dual-track: print_count + Access Log + Comment).
 
-    Submitted documents (docstatus=1) atomically increment print_count and update last_printed_by/at.
-    Draft (docstatus=0) and Cancelled (docstatus=2) documents record Access Log and audit comment
-    without incrementing the formal print_count.
+    Submitted documents (docstatus=1) atomically increment print_count and update last_printed_by/at
+    for voucher prints (voucher-only or combined with invoices).
+    Draft (docstatus=0), Cancelled (docstatus=2), and invoices_only prints record Access Log and audit
+    comment without incrementing the voucher print_count.
+
+    When include_invoices or invoices_only is truthy, validates that the request has real invoices
+    and that every real invoice has an accessible PDF on disk before building the merged PDF.
     """
     rr_name = (rr_name or "").strip()
     if not rr_name:
@@ -2921,15 +3352,69 @@ def record_reimbursement_print(rr_name: str) -> dict:
     assert_company_access(rr.company)
     if not frappe.has_permission("Reimbursement Request", "read", rr):
         frappe.throw(_("您没有查看该整算单的权限。"), frappe.PermissionError)
-    if not frappe.has_permission("Reimbursement Request", "print", rr):
+    only_invoices = bool(cint(invoices_only))
+    if only_invoices:
+        if not frappe.has_permission("Reimbursement Request", "read", rr):
+            frappe.throw(_("您没有查看该整算单的权限。"), frappe.PermissionError)
+    elif not frappe.has_permission("Reimbursement Request", "print", rr):
         frappe.throw(_("您没有打印该整算单的权限。"), frappe.PermissionError)
 
+    with_invoices = bool(cint(include_invoices)) and not only_invoices
+    needs_invoice_bundle = with_invoices or only_invoices
     docstatus = int(rr.docstatus or 0)
     current_user = frappe.session.user
     now_ts = now_datetime()
+    printed_at_str = str(now_ts)[:16]
+    merged_pdf_b64 = ""
+    merged_pdf_filename = ""
+    merged_page_count = 0
+    invoice_pdf_count = 0
+
+    if needs_invoice_bundle:
+        pre_detail = _assemble_reimbursement_detail_dict(rr)
+        bundle, ready_pdfs = _inspect_reimbursement_invoice_pdf_bundle(rr, pre_detail.get("invoices") or [])
+        if bundle.get("permission_denied"):
+            frappe.throw(_("您没有查看关联税局发票原件的权限，禁止打印发票合集。"), frappe.PermissionError)
+        if not bundle.get("has_real_invoices"):
+            frappe.throw(_("仅限有发票的整算单支持打印发票集合；当前单据无有效发票。"))
+        if not bundle.get("can_print_with_invoices") or bundle.get("missing_invoice_count", 0) > 0:
+            frappe.throw(_(bundle.get("blocked_reason") or "存在缺失发票原件，禁止打印发票合集。"))
+
+        invoice_pdf_count = len(ready_pdfs)
+        if only_invoices:
+            merged_bytes, merged_page_count = _build_merged_voucher_and_invoice_pdf(
+                None,
+                ready_pdfs,
+                require_voucher=False,
+            )
+            merged_pdf_filename = f"{rr.name}_仅发票合集_{invoice_pdf_count}张.pdf"
+        else:
+            voucher_pages = _parse_voucher_pages_b64(voucher_pages_b64)
+            if not voucher_pages:
+                frappe.throw(_("缺少整算单渲染页面图像，无法合成含发票的合集 PDF。"))
+
+            pre_excel = _build_reimbursement_excel_print_payload(
+                pre_detail,
+                just_printed=False,
+                printed_at_override=printed_at_str,
+            )
+            merged_bytes, merged_page_count = _build_merged_voucher_and_invoice_pdf(
+                voucher_pages,
+                ready_pdfs,
+                paper_size=str(pre_excel.get("paper_size") or "A4"),
+                orientation=str(pre_excel.get("orientation") or "landscape"),
+                require_voucher=True,
+            )
+            merged_pdf_filename = f"{rr.name}_含{invoice_pdf_count}张发票.pdf"
+        merged_pdf_b64 = base64.b64encode(merged_bytes).decode("ascii")
+
     counted = False
 
-    if docstatus == 1:
+    if only_invoices:
+        mode_note = f"【单独打印发票集合】共 {invoice_pdf_count} 张发票原件（共 {merged_page_count} 页），不计入整算单打印次数"
+        rr.add_comment("Comment", text=mode_note)
+        access_method = "PrintInvoicesOnly"
+    elif docstatus == 1:
         if _meta_has("Reimbursement Request", "print_count"):
             frappe.db.sql(
                 """
@@ -2945,28 +3430,39 @@ def record_reimbursement_print(rr_name: str) -> dict:
             rr.reload()
         new_count = cint(getattr(rr, "print_count", 0) or 0) if _meta_has("Reimbursement Request", "print_count") else 1
         reprint_suffix = "（补打）" if new_count > 1 else ""
-        rr.add_comment("Comment", text=f"【单据打印】第 {new_count} 次打印{reprint_suffix}")
+        mode_note = (
+            f"【单据连同发票打印】第 {new_count} 次打印{reprint_suffix}（含 {invoice_pdf_count} 张发票原件，共 {merged_page_count} 页）"
+            if with_invoices
+            else f"【单据打印】第 {new_count} 次打印{reprint_suffix}"
+        )
+        rr.add_comment("Comment", text=mode_note)
+        access_method = "PrintWithInvoices" if with_invoices else "Print"
     else:
         status_note = "草稿（仅供核对）" if docstatus == 0 else "已作废底稿"
-        rr.add_comment("Comment", text=f"【单据打印预览】打印{status_note}，不计入正式打印次数")
+        mode_note = (
+            f"【单据连同发票打印预览】打印{status_note}（含 {invoice_pdf_count} 张发票原件，共 {merged_page_count} 页），不计入正式打印次数"
+            if with_invoices
+            else f"【单据打印预览】打印{status_note}，不计入正式打印次数"
+        )
+        rr.add_comment("Comment", text=mode_note)
+        access_method = "PrintWithInvoices" if with_invoices else "Print"
 
     make_access_log(
         doctype="Reimbursement Request",
         document=rr.name,
-        method="Print",
+        method=access_method,
         page="reimbursement-picker",
     )
 
     meta = _get_reimbursement_print_meta(rr)
     current_fullname = frappe.db.get_value("User", current_user, "full_name") or current_user
     detail = _assemble_reimbursement_detail_dict(rr)
-    printed_at_str = str(now_ts)[:16]
     excel_print = _build_reimbursement_excel_print_payload(
         detail,
-        just_printed=True,
-        printed_at_override=printed_at_str,
+        just_printed=bool(counted),
+        printed_at_override=printed_at_str if counted else None,
     )
-    return {
+    out = {
         "success": True,
         "rr_name": rr.name,
         "docstatus": docstatus,
@@ -2976,8 +3472,19 @@ def record_reimbursement_print(rr_name: str) -> dict:
         "printed_by_fullname": current_fullname,
         "printed_at": printed_at_str,
         "excel_print": excel_print,
+        "invoice_print_bundle": detail.get("invoice_print_bundle"),
+        "include_invoices": with_invoices,
+        "invoices_only": only_invoices,
         **meta,
     }
+    if needs_invoice_bundle:
+        out.update({
+            "merged_pdf_b64": merged_pdf_b64,
+            "merged_pdf_filename": merged_pdf_filename,
+            "merged_page_count": merged_page_count,
+            "invoice_pdf_count": invoice_pdf_count,
+        })
+    return out
 
 
 # =========================================================================
@@ -3045,32 +3552,31 @@ def _build_settlement_card_from_purchase_invoice(pi_doc, snapshot: dict | None =
                 net_amount = line_total
                 tax_amount = 0.0
 
-            qty = flt(c_row.get("qty") or (getattr(pii_doc, "qty", 1.0) if pii_doc else 1.0), 4) or 1.0
-            rate = flt(net_amount / qty, 4) if qty > 0 else net_amount
+            qty = flt(c_row.get("qty") or (getattr(pii_doc, "qty", 1.0) if pii_doc else 1.0), 6) or 1.0
+            rate = _derive_authoritative_rate(getattr(c_row, "rate", None), qty, net_amount)
             locked_remark = ""
             if pii_doc is not None:
                 _mr_ref, _mr_it, mr_locked_remark = resolve_mr_origin_remark(pii_doc, cache=mr_remark_cache)
                 locked_remark = mr_locked_remark or (getattr(pii_doc, "custom_line_remark", None) or "").strip()
 
+            is_free_pii = bool(pii_doc and cint(getattr(pii_doc, "is_free_item", 0)))
             card_items.append({
                 "item_code": getattr(pii_doc, "item_code", "") if pii_doc else "",
                 "item_name": c_row.get("item_name") or "",
                 "spec": c_row.get("description") or (getattr(pii_doc, "custom_spec_model", "") if pii_doc else "") or "",
                 "uom": (getattr(pii_doc, "uom", None) or getattr(pii_doc, "stock_uom", None) or "个") if pii_doc else "个",
-                "qty": flt(qty, 2),
-                "rate": flt(rate, 4),
-                "tax_rate": tax_rate,
-                "amount": net_amount,
-                "tax_amount": tax_amount,
-                "line_total": line_total,
-                "remarks": locked_remark or c_row.get("custom_line_remark") or "",
+                "qty": flt(qty, 6),
+                "rate": 0.0 if is_free_pii else flt(rate, 9),
+                "tax_rate": 0.0 if is_free_pii else tax_rate,
+                "amount": 0.0 if is_free_pii else net_amount,
+                "tax_amount": 0.0 if is_free_pii else tax_amount,
+                "line_total": 0.0 if is_free_pii else line_total,
+                "remarks": locked_remark or c_row.get("custom_line_remark") or ("随单赠品（全额折让）" if is_free_pii else ""),
+                "is_free_item": is_free_pii,
                 "source_pi": pi_doc.name,
                 "source_pi_item": pii_name,
                 "remark_locked": bool(locked_remark),
             })
-
-    if tax_inv is not None:
-        _align_pi_card_fuel_rows(card_items, tax_inv, pi_doc.name)
 
     inv_type = (
         (getattr(pi_doc, "custom_invoice_type", None) or "").strip()
@@ -3121,229 +3627,204 @@ def _get_configured_fuel_mapping(fuel_line: dict) -> dict | None:
     return None
 
 
-def _is_fuel_discount_row(fuel_line: dict | None, source) -> bool:
-    """成品油折扣行：票面数量为 0 且金额为负（加油优惠/折让），不单独建行。"""
-    if not fuel_line:
-        return False
-    if flt(fuel_line.get("quantity") or 0, 4) != 0:
-        return False
-    return flt(getattr(source, "amount", None) or 0, 2) < 0
+def _resolve_configured_fuel_display(mapping: dict, fuel_line: dict) -> dict:
+    """Resolve authoritative ERPNext Item fields for a Tax Invoice Settings fuel mapping."""
+    spec_col = _get_item_spec_column()
+    item_fields = ["name", "item_name", "stock_uom", spec_col]
+    if spec_col != "description":
+        item_fields.append("description")
 
-
-def _build_tax_invoice_fuel_snapshot(tax_invoice) -> dict[str, dict]:
-    """把税票成品油行整理成权威快照。
-
-    0 升折扣行按票面顺序并入相邻同标号油品行（累加到 amount/tax_amount/line_total，
-    并记下 discount_amount），这样采购发票既保住票面单价与升数，又不会出现 0 数量行。
-    """
-    entries = []
-    seen = set()
-    for source in tax_invoice.get("items") or []:
-        fuel_line = normalize_fuel_line(
-            item_name=getattr(source, "item_name", ""),
-            spec_model=getattr(source, "spec_model", ""),
-            unit=getattr(source, "unit", ""),
-            quantity=getattr(source, "quantity", None),
-            unit_price=getattr(source, "unit_price", None),
-            amount=getattr(source, "amount", None),
-            tax_amount=getattr(source, "tax_amount", None),
-            line_total=getattr(source, "line_total", None),
+    mapped_code = (mapping.get("item_code") or "").strip()
+    mapped_name = (mapping.get("item_name") or fuel_line.get("item_name") or "").strip()
+    matched_item = (
+        frappe.db.get_value("Item", {"name": mapped_code, "disabled": 0}, item_fields, as_dict=True)
+        if mapped_code
+        else None
+    )
+    if not matched_item and mapped_name:
+        matched_item = frappe.db.get_value(
+            "Item", {"name": mapped_name, "disabled": 0}, item_fields, as_dict=True
+        ) or frappe.db.get_value(
+            "Item", {"item_name": mapped_name, "disabled": 0}, item_fields, as_dict=True
         )
-        if not fuel_line:
+
+    item_code = (matched_item.get("name") if matched_item else mapped_code) or ""
+    item_name = (matched_item.get("item_name") if matched_item else "") or mapped_name
+    spec_val = (
+        (mapping.get("spec_model") or "").strip()
+        or ((matched_item.get(spec_col) or matched_item.get("description") or "").strip() if matched_item else "")
+        or (fuel_line.get("spec_model") or "").strip()
+    )
+    uom_val = (
+        (mapping.get("uom") or "").strip()
+        or ((matched_item.get("stock_uom") or "").strip() if matched_item else "")
+        or (fuel_line.get("uom") or "升").strip()
+    )
+    return {
+        "matched_item": matched_item,
+        "item_code": item_code,
+        "item_name": item_name,
+        "spec": spec_val,
+        "uom": uom_val,
+    }
+
+
+def _extract_consolidated_tax_invoice_entries(tax_invoice) -> list[dict]:
+    """Consolidate Tax Invoice rows (merging same-grade fuel + discount lines) with strict validation."""
+    raw_rows = []
+    for idx, src in enumerate(tax_invoice.get("items") or [], 1):
+        raw_rows.append({
+            "source_key": str(getattr(src, "name", "") or getattr(src, "idx", "") or idx),
+            "item_name": (getattr(src, "item_name", None) or "").strip(),
+            "spec_model": getattr(src, "spec_model", None),
+            "unit": getattr(src, "unit", None),
+            "quantity": getattr(src, "quantity", None),
+            "unit_price": getattr(src, "unit_price", None),
+            "amount": getattr(src, "amount", None),
+            "tax_rate": getattr(src, "tax_rate", None),
+            "tax_rate_text": getattr(src, "tax_rate_text", None),
+            "tax_amount": getattr(src, "tax_amount", None),
+            "line_total": getattr(src, "line_total", None),
+            "source_note": getattr(src, "source_note", None),
+            "raw_doc": src,
+        })
+
+    payable_val = getattr(tax_invoice, "payable_total", None)
+    if payable_val is None:
+        payable_val = getattr(tax_invoice, "invoice_grand_total", None)
+    consolidated = consolidate_tax_invoice_items(raw_rows, invoice_payable_total=payable_val)
+    seen_fuel_keys = set()
+    display_summary = getattr(tax_invoice, "display_summary", None) or ""
+    invoice_label = getattr(tax_invoice, "invoice_no", None) or tax_invoice.name
+
+    for entry in consolidated:
+        if not entry.get("is_fuel"):
             continue
+        fuel_line = entry["fuel_line"]
         if fuel_line.get("unit_mismatch"):
-            frappe.throw(_("税局发票【{0}】成品油明细单位不是升，系统不能安全换算或锁定为升制物料。请先核对原票。" ).format(tax_invoice.name))
+            frappe.throw(
+                _("税局发票【{0}】成品油明细单位不是升，不能安全换算或锁定为升制物料。请先核对原票。").format(invoice_label)
+            )
         mapping = _get_configured_fuel_mapping(fuel_line)
         if not mapping:
-            frappe.throw(_("税局发票【{0}】油号【{1}】未配置整算物料映射。" ).format(tax_invoice.name, fuel_line.get("fuel_grade") or "未识别"))
-        source_key = str(getattr(source, "name", "") or getattr(source, "idx", ""))
-        if not source_key or source_key in seen:
-            frappe.throw(_("税局发票【{0}】成品油明细来源标识异常，不能生成整算单。" ).format(tax_invoice.name))
-        seen.add(source_key)
-        entries.append((source_key, source, fuel_line, mapping))
-
-    snapshot: dict[str, dict] = {}
-    order: list[str] = []
-    pending_discounts: list[tuple] = []
-    for source_key, source, fuel_line, mapping in entries:
-        if _is_fuel_discount_row(fuel_line, source):
-            if order:
-                _apply_fuel_discount(snapshot[order[-1]], source)
-            else:
-                pending_discounts.append((source_key, source))
-            continue
-        snapshot[source_key] = {
-            "source_key": source_key,
-            "item_code": mapping.get("item_code") or "",
-            "item_name": (mapping.get("item_name") or fuel_line["item_name"]).strip(),
-            "spec": (fuel_line["spec_model"] or (mapping.get("spec_model") or "")).strip(),
-            "uom": (mapping.get("uom") or fuel_line["uom"]).strip(),
-            "qty": flt(fuel_line.get("quantity") or 0, 4),
-            "rate": flt(fuel_line.get("unit_price") or 0, 6),
-            "amount": flt(getattr(source, "amount", None) or 0, 2),
-            "tax_amount": flt(getattr(source, "tax_amount", None) or 0, 2),
-            "line_total": flt(getattr(source, "line_total", None) or 0, 2),
-            "tax_rate": flt(_resolve_tax_invoice_row_tax_rate(source), 2),
-            "discount_amount": 0.0,
-            "remark": (getattr(source, "source_note", None) or "").strip(),
-        }
-        order.append(source_key)
-        if pending_discounts:
-            for _key, discount_source in pending_discounts:
-                _apply_fuel_discount(snapshot[source_key], discount_source)
-            pending_discounts = []
-    return snapshot
-
-
-def _apply_fuel_discount(target: dict, discount_source) -> None:
-    """把一条 0 升折扣行并入目标油品行：净额减少、折扣额单独留痕。"""
-    discount_amount = flt(getattr(discount_source, "amount", None) or 0, 2)
-    target["amount"] = flt(target["amount"] + discount_amount, 2)
-    target["tax_amount"] = flt(target["tax_amount"] + flt(getattr(discount_source, "tax_amount", None) or 0, 2), 2)
-    target["line_total"] = flt(target["line_total"] + flt(getattr(discount_source, "line_total", None) or 0, 2), 2)
-    target["discount_amount"] = flt(target["discount_amount"] - discount_amount, 2)
-
-
-def _align_pi_card_fuel_rows(card_items: list[dict], tax_invoice, pi_name: str = "") -> None:
-    """导入既有采购发票时，成品油行必须与税局发票逐行一致，一致则认领税票来源并锁定。
-
-    以税票为权威快照，按油品物料 + 升数 + 金额 + 税额一对一匹配；任何缺行、多行、
-    数值不符都直接拒绝，避免 92#/95# 之间互换升数而总额仍然对得上。
-    """
-    snapshot = _build_tax_invoice_fuel_snapshot(tax_invoice)
-    if not snapshot:
-        return
-    used: set[int] = set()
-    unmatched: list[str] = []
-    for source_key, expected in snapshot.items():
-        match_idx = None
-        for idx, row in enumerate(card_items):
-            if idx in used:
-                continue
-            if not is_fuel_line(row.get("item_name", ""), row.get("spec", "")):
-                continue
-            if (row.get("item_code") or "") != expected["item_code"]:
-                continue
-            if flt(row.get("qty") or 0, 4) != flt(expected["qty"], 4):
-                continue
-            if flt(row.get("amount") or 0, 2) != flt(expected["amount"], 2):
-                continue
-            if flt(row.get("tax_amount") or 0, 2) != flt(expected["tax_amount"], 2):
-                continue
-            match_idx = idx
-            break
-        if match_idx is None:
-            unmatched.append(expected["item_name"])
-            continue
-        used.add(match_idx)
-        row = card_items[match_idx]
-        row.update({
-            "fuel_locked": True,
-            "source_tax_invoice": tax_invoice.name,
-            "source_tax_item": source_key,
-            "item_name": expected["item_name"],
-            "spec": expected["spec"],
-            "uom": expected["uom"],
-            "qty": flt(expected["qty"], 4),
-            "rate": flt(expected["rate"], 6),
-            "tax_rate": flt(expected["tax_rate"], 2),
-            "amount": flt(expected["amount"], 2),
-            "tax_amount": flt(expected["tax_amount"], 2),
-            "line_total": flt(expected["line_total"], 2),
-            "discount_amount": flt(expected.get("discount_amount") or 0, 2),
-        })
-        if expected.get("remark"):
-            row["remarks"] = expected["remark"]
-    if unmatched:
-        frappe.throw(
-            _("采购发票【{0}】的成品油明细与税局发票【{1}】不一致（{2}），不能导入整算。请改用税局发票重新生成，或先在采购发票侧修正。").format(
-                pi_name, tax_invoice.name, "、".join(unmatched)
+            frappe.throw(
+                _("税局发票【{0}】的成品油油号【{1}】尚未在整算设置中配置物料。请先维护汽油/柴油油号对应物料。").format(
+                    invoice_label, fuel_line.get("fuel_grade") or "未识别"
+                )
             )
-        )
-    extra_fuel = [
-        row for idx, row in enumerate(card_items)
-        if idx not in used and is_fuel_line(row.get("item_name", ""), row.get("spec", ""))
-    ]
-    if extra_fuel:
-        frappe.throw(
-            _("采购发票成品油明细与税局发票【{0}】行数不一致，不能导入整算。").format(tax_invoice.name)
-        )
+        if flt(fuel_line.get("quantity"), 4) <= 0 or flt(fuel_line.get("amount"), 2) <= 0 or flt(fuel_line.get("line_total"), 2) <= 0:
+            frappe.throw(
+                _("税局发票【{0}】成品油【{1}】合并优惠后升数或金额必须大于 0，不能直接生成整算单。").format(
+                    invoice_label, fuel_line.get("fuel_grade") or fuel_line.get("item_name")
+                )
+            )
+        source_key = (entry.get("source_key") or "").strip()
+        if not source_key or source_key in seen_fuel_keys:
+            frappe.throw(_("税局发票【{0}】成品油明细来源标识异常，不能生成整算单。").format(invoice_label))
+        seen_fuel_keys.add(source_key)
+
+        primary_raw = entry.get("raw") or {}
+        primary_note = primary_raw.get("source_note")
+        primary_name = (primary_raw.get("item_name") or "").strip()
+        entry["mapping"] = mapping
+        entry["expected_remark"] = (primary_note or display_summary or primary_name or "").strip()
+
+    return consolidated
 
 
 def _assert_tax_invoice_fuel_rows_immutable(tax_invoice, submitted_items: list[dict]) -> None:
-    """Require every sourced fuel row to be present exactly once and match its tax invoice snapshot."""
-    snapshot = _build_tax_invoice_fuel_snapshot(tax_invoice)
-    if not snapshot:
+    """Require every consolidated sourced fuel row to be present exactly once and match its snapshot."""
+    entries = _extract_consolidated_tax_invoice_entries(tax_invoice)
+    source_fuel = {
+        entry["source_key"]: entry
+        for entry in entries
+        if entry.get("is_fuel")
+    }
+    if not source_fuel:
         return
 
-    submitted_by_key: dict[str, dict] = {}
+    submitted_by_key = {}
     for row in submitted_items:
         source_invoice = (row.get("source_tax_invoice") or "").strip()
         source_key = (row.get("source_tax_item") or "").strip()
-        if not source_key:
-            submitted_fuel = normalize_fuel_line(
-                item_name=row.get("item_name", ""),
-                spec_model=row.get("spec", ""),
-                unit=row.get("uom", ""),
-                quantity=row.get("qty"),
-                unit_price=row.get("rate"),
-                amount=row.get("amount"),
-                tax_amount=row.get("tax_amount"),
-                line_total=row.get("line_total"),
-            )
-            if submitted_fuel:
-                frappe.throw(_("税局成品油明细不能新增、替换或伪造来源。"))
-            continue
         if source_invoice and source_invoice != tax_invoice.name:
             frappe.throw(_("成品油明细来源发票与整算单关联发票不一致。"))
-        if source_key not in snapshot:
-            frappe.throw(_("税局发票【{0}】成品油折扣行不能单独提交，应并入同标号油品行。" ).format(tax_invoice.name))
-        if source_key in submitted_by_key:
-            frappe.throw(_("税局成品油明细重复加入，不能生成整算单。"))
-        submitted_by_key[source_key] = row
+        if source_invoice == tax_invoice.name and source_key in source_fuel:
+            if source_key in submitted_by_key:
+                frappe.throw(_("税局成品油明细重复加入，不能生成整算单。"))
+            submitted_by_key[source_key] = row
 
-    if set(submitted_by_key) != set(snapshot):
-        frappe.throw(_("税局发票【{0}】成品油明细被删除或来源被修改。请重新关联发票后保存。" ).format(tax_invoice.name))
+    if set(submitted_by_key) != set(source_fuel):
+        frappe.throw(_("税局发票【{0}】成品油明细被删除或来源被修改。请重新关联发票后保存。").format(tax_invoice.name))
 
     checks = (
-        ("qty", "qty", 4),
-        ("rate", "rate", 6),
+        ("qty", "quantity", 4),
+        ("rate", "unit_price", 6),
         ("amount", "amount", 2),
         ("tax_amount", "tax_amount", 2),
         ("line_total", "line_total", 2),
     )
-    for source_key, expected in snapshot.items():
-        row = submitted_by_key[source_key]
-        if row.get("item_code") != expected["item_code"]:
-            frappe.throw(_("税局发票【{0}】成品油物料号已被修改，不能保存。" ).format(tax_invoice.name))
-        if (row.get("item_name") or "").strip() != expected["item_name"]:
-            frappe.throw(_("税局发票【{0}】成品油物料名称已被修改，不能保存。" ).format(tax_invoice.name))
-        if (row.get("spec") or "").strip() != expected["spec"] or (row.get("uom") or "").strip() != expected["uom"]:
-            frappe.throw(_("税局发票【{0}】成品油规格或单位已被修改，不能保存。" ).format(tax_invoice.name))
+    for source_key, row in submitted_by_key.items():
+        entry = source_fuel[source_key]
+        fuel_line = entry["fuel_line"]
+        mapping = entry["mapping"]
+        assert mapping is not None
+        resolved_disp = _resolve_configured_fuel_display(mapping, fuel_line)
+        source_code = resolved_disp["item_code"]
+        source_name = resolved_disp["item_name"]
+        source_spec = resolved_disp["spec"]
+        source_uom = resolved_disp["uom"]
+        expected_tax_rate = flt(fuel_line.get("tax_rate") or 0, 2)
+        if expected_tax_rate <= 0 and fuel_line["amount"] > 0 and fuel_line["tax_amount"] > 0:
+            expected_tax_rate = flt(fuel_line["tax_amount"] / fuel_line["amount"] * 100, 2)
+        if (row.get("item_code") or "").strip() != source_code:
+            frappe.throw(_("税局发票【{0}】成品油物料号已被修改，不能保存。").format(tax_invoice.name))
+        if (row.get("item_name") or "").strip() != source_name:
+            frappe.throw(_("税局发票【{0}】成品油物料名称已被修改，不能保存。").format(tax_invoice.name))
+        if (row.get("spec") or "").strip() != source_spec or (row.get("uom") or "").strip() != source_uom:
+            frappe.throw(_("税局发票【{0}】成品油规格或单位已被修改，不能保存。").format(tax_invoice.name))
         for submitted_field, expected_field, precision in checks:
-            if flt(row.get(submitted_field) or 0, precision) != flt(expected.get(expected_field) or 0, precision):
-                frappe.throw(_("税局发票【{0}】成品油字段【{1}】已被修改，不能保存。" ).format(tax_invoice.name, submitted_field))
-        if flt(row.get("tax_rate") or 0, 2) != flt(expected.get("tax_rate") or 0, 2):
-            frappe.throw(_("税局发票【{0}】成品油税率已被修改，不能保存。" ).format(tax_invoice.name))
-        # 票面备注为空时行备注由系统按摘要生成，摘要本身可变，不做不可变性比对
-        if expected.get("remark") and (row.get("remarks") or "").strip() != expected["remark"]:
-            frappe.throw(_("税局发票【{0}】成品油明细备注已被修改，不能保存。" ).format(tax_invoice.name))
+            actual = flt(row.get(submitted_field) or 0, precision)
+            expected = flt(fuel_line.get(expected_field) or 0, precision)
+            if actual != expected:
+                frappe.throw(_("税局发票【{0}】成品油字段【{1}】已被修改，不能保存。").format(tax_invoice.name, submitted_field))
+        if flt(row.get("tax_rate") or 0, 2) != expected_tax_rate:
+            frappe.throw(_("税局发票【{0}】成品油税率已被修改，不能保存。").format(tax_invoice.name))
+        # 注：成品油行锁定物料、规格、单位及金额口径，但允许经办人自由修改备注（用途/车牌等）。
 
-def _resolve_tax_invoice_row_tax_rate(row) -> float:
-    """税局明细的税率字段是文本（如 ``13%``），统一解析成百分比数值。"""
-    raw = getattr(row, "tax_rate", None)
-    if raw in (None, ""):
-        raw = getattr(row, "tax_rate_text", None)
-    if isinstance(raw, str):
-        raw = raw.replace("%", "").replace("％", "").strip()
-    value = flt(raw or 0, 2)
-    if value > 0:
-        return value
-    amount = flt(getattr(row, "amount", 0) or 0, 2)
-    tax_amount = flt(getattr(row, "tax_amount", 0) or 0, 2)
-    if amount > 0 and tax_amount > 0:
-        return flt(tax_amount / amount * 100.0, 2)
-    return 0.0
+
+def _match_tax_item_to_catalog(
+    clean_name: str,
+    spec_model: str,
+    item_fields: list[str],
+    spec_col: str,
+) -> dict | None:
+    """Safely resolve a catalog Item only when name or name+spec match is unambiguous."""
+    if not clean_name:
+        return None
+    by_code = frappe.db.get_value("Item", {"name": clean_name, "disabled": 0}, item_fields, as_dict=True)
+    if by_code:
+        return by_code
+    candidates = frappe.get_list(
+        "Item",
+        filters={"item_name": clean_name, "disabled": 0},
+        fields=item_fields,
+        limit=12,
+    )
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1 and spec_model:
+        norm_spec = "".join(str(spec_model).split()).lower()
+        spec_matches = []
+        for cand in candidates:
+            cand_spec = "".join(
+                str(cand.get(spec_col) or cand.get("description") or "").split()
+            ).lower()
+            if cand_spec and (norm_spec == cand_spec or norm_spec in cand_spec or cand_spec in norm_spec):
+                spec_matches.append(cand)
+        if len(spec_matches) == 1:
+            return spec_matches[0]
+    return None
 
 
 def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
@@ -3358,105 +3839,136 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
     if spec_col != "description":
         item_fields.append("description")
 
-    snapshot = _build_tax_invoice_fuel_snapshot(tax_inv)
-    raw_items = tax_inv.get("items") or []
+    entries = _extract_consolidated_tax_invoice_entries(tax_inv)
     card_items = []
-    for row in raw_items:
-        raw_item_name = (getattr(row, "item_name", None) or "").strip()
-        item_name = raw_item_name
-        source_key = str(getattr(row, "name", "") or getattr(row, "idx", ""))
-        snap = snapshot.get(source_key)
-        if snap is not None:
-            card_items.append({
-                "fuel_locked": True,
-                "source_tax_invoice": tax_inv.name,
-                "source_tax_item": source_key,
-                "item_code": snap["item_code"],
-                "item_name": snap["item_name"],
-                "spec": snap["spec"],
-                "uom": snap["uom"],
-                "qty": snap["qty"],
-                "rate": snap["rate"],
-                "tax_rate": snap["tax_rate"],
-                "amount": snap["amount"],
-                "tax_amount": snap["tax_amount"],
-                "line_total": snap["line_total"],
-                "discount_amount": snap.get("discount_amount") or 0.0,
-                "remarks": snap["remark"] or ((tax_inv.display_summary or "").strip()) or snap["item_name"],
-                "remark_is_default": True,
-                "source_pi": "",
-                "source_pi_item": "",
-                "remark_locked": False,
-            })
-            continue
-        # 成品油折扣行已并入同标号油品行，卡片不再单独展示
-        fuel_line = normalize_fuel_line(
-            item_name=item_name,
-            spec_model=getattr(row, "spec_model", None),
-            unit=getattr(row, "unit", None),
-            quantity=getattr(row, "quantity", None),
-            unit_price=getattr(row, "unit_price", None),
-            amount=getattr(row, "amount", None),
-            tax_amount=getattr(row, "tax_amount", None),
-            line_total=getattr(row, "line_total", None),
-        )
-        if fuel_line:
-            continue
-        # Try matching exact catalog Item; keep item_code blank if not yet catalogued so user picks cleanly
-        matched_item = None
-        if item_name:
-            matched_item = frappe.db.get_value(
-                "Item", {"name": fuel_line.get("item_code") if fuel_line else "", "disabled": 0}, item_fields, as_dict=True
-            ) if fuel_line and fuel_line.get("item_code") else None
-            matched_item = matched_item or frappe.db.get_value(
-                "Item", {"name": item_name, "disabled": 0}, item_fields, as_dict=True
-            ) or frappe.db.get_value(
-                "Item", {"item_name": item_name, "disabled": 0}, item_fields, as_dict=True
+    total_discount_absorbed = 0.0
+    any_prorated_discount = False
+    free_gift_count = 0
+
+    for entry in entries:
+        is_free_item = False
+        if entry.get("is_fuel"):
+            fuel_line = dict(entry["fuel_line"])
+            fuel_mapping = entry["mapping"]
+            assert fuel_mapping is not None
+            resolved_disp = _resolve_configured_fuel_display(fuel_mapping, fuel_line)
+            matched_item = resolved_disp["matched_item"]
+            item_name = resolved_disp["item_name"]
+            fuel_line["item_code"] = resolved_disp["item_code"]
+            fuel_line["item_name"] = item_name
+            fuel_line["spec_model"] = resolved_disp["spec"]
+            fuel_line["uom"] = resolved_disp["uom"]
+
+            amt = flt(fuel_line["amount"], 2)
+            tax_amt = flt(fuel_line["tax_amount"], 2)
+            tax_rate = flt(fuel_line.get("tax_rate") or 0.0, 2)
+            if tax_rate <= 0.0 and tax_amt > 0.0 and amt > 0.0:
+                tax_rate = flt(tax_amt / amt * 100.0, 2)
+            qty = flt(fuel_line["quantity"], 4)
+            rate = flt(fuel_line["unit_price"], 6)
+            line_total = flt(fuel_line["line_total"], 2)
+            source_key = entry["source_key"]
+            remark_text = entry["expected_remark"]
+            spec_val = resolved_disp["spec"]
+            uom_val = resolved_disp["uom"]
+        else:
+            fuel_line = None
+            raw_entry = entry.get("raw") or {}
+            row = raw_entry.get("raw_doc")
+            raw_item_name = (
+                (getattr(row, "item_name", None) if row else None)
+                or raw_entry.get("item_name")
+                or ""
+            ).strip()
+            clean_item_name = strip_tax_category_prefix(raw_item_name) or raw_item_name
+            raw_spec_model = (
+                (getattr(row, "spec_model", None) if row else None)
+                or raw_entry.get("spec_model")
+                or ""
+            ).strip()
+            matched_item = _match_tax_item_to_catalog(
+                clean_item_name, raw_spec_model, item_fields, spec_col
             )
-        amt = flt(getattr(row, "amount", 0.0) or 0.0, 2)
-        tax_amt = flt(getattr(row, "tax_amount", 0.0) or 0.0, 2)
-        tax_rate = flt(getattr(row, "tax_rate", 0.0) or 0.0, 2)
-        if tax_rate <= 0.0 and tax_amt > 0.0 and amt > 0.0:
-            tax_rate = flt(tax_amt / amt * 100.0, 2)
-        qty = flt(getattr(row, "quantity", None) or 1.0, 4) or 1.0
-        rate = flt(getattr(row, "unit_price", None) or (amt / qty if qty > 0 else amt), 4)
-        line_total = flt(getattr(row, "line_total", None) or (amt + tax_amt), 2)
-        if fuel_line:
-            # 升数与单价一律取发票口径，避免数量列缺失时按 1 个计价，并与不可变校验保持一致精度
-            if fuel_line["quantity"] > 0:
-                qty = flt(fuel_line["quantity"], 4)
-            if fuel_line["unit_price"] > 0:
-                rate = flt(fuel_line["unit_price"], 6)
+            item_name = clean_item_name or raw_item_name
+            is_free_item = bool(entry.get("is_free_item"))
+            has_discount = bool(entry.get("has_discount"))
+            if has_discount:
+                total_discount_absorbed = flt(
+                    total_discount_absorbed + flt(entry.get("discount_total") or 0.0, 2), 2
+                )
+            if entry.get("is_prorated_discount"):
+                any_prorated_discount = True
+            if is_free_item:
+                free_gift_count += 1
+
+            amt = 0.0 if is_free_item else flt(entry.get("amount"), 2)
+            tax_amt = 0.0 if is_free_item else flt(entry.get("tax_amount"), 2)
+            tax_rate = 0.0 if is_free_item else flt(entry.get("tax_rate") or 0.0, 2)
+            if not is_free_item and tax_rate <= 0.0 and tax_amt > 0.0 and amt > 0.0:
+                tax_rate = flt(tax_amt / amt * 100.0, 2)
+            qty = flt(entry.get("quantity") or 1.0, 6) or 1.0
+            rate = (
+                0.0
+                if is_free_item
+                else _derive_authoritative_rate(entry.get("unit_price"), qty, amt)
+            )
+            line_total = 0.0 if is_free_item else flt(entry.get("line_total"), 2)
+            source_key = entry["source_key"]
+            raw_source_note = (
+                (getattr(row, "source_note", None) if row else None)
+                or raw_entry.get("source_note")
+                or ""
+            ).strip()
+            if is_free_item:
+                remark_text = entry.get("remark_hint") or "随单赠品（全额折让）"
+            else:
+                base_note = raw_source_note or tax_inv.display_summary or item_name or ""
+                if has_discount and entry.get("remark_hint") and entry["remark_hint"] not in base_note:
+                    remark_text = f"{base_note}（{entry['remark_hint']}）" if base_note else entry["remark_hint"]
+                else:
+                    remark_text = base_note
+            spec_val = (
+                raw_spec_model
+                or ((matched_item.get(spec_col) or matched_item.get("description") or "") if matched_item else "")
+            )
+            uom_val = (
+                (matched_item.get("stock_uom") if matched_item else None)
+                or (getattr(row, "unit", None) if row else None)
+                or raw_entry.get("unit")
+                or "个"
+            )
+
         card_items.append({
             "fuel_locked": bool(fuel_line),
+            "is_free_item": is_free_item,
             "source_tax_invoice": tax_inv.name,
-            "source_tax_item": getattr(row, "name", "") or str(getattr(row, "idx", "")),
+            "source_tax_item": source_key,
             "item_code": (fuel_line.get("item_code") if fuel_line else "") or (matched_item["name"] if matched_item else ""),
             "item_name": (matched_item.get("item_name") or item_name) if matched_item else item_name,
-            "spec": (
-                fuel_line["spec_model"] if fuel_line else (
-                    (getattr(row, "spec_model", None) or "")
-                    or (matched_item.get(spec_col) or matched_item.get("description") or "") if matched_item else (getattr(row, "spec_model", None) or "")
-                )
-            ),
-            "uom": (
-                fuel_line["uom"] if fuel_line else (
-                    (matched_item.get("stock_uom") if matched_item else None) or getattr(row, "unit", None) or "个"
-                )
-            ),
-            "qty": flt(qty, 4) if fuel_line else flt(qty, 2),
-            "rate": flt(rate, 6) if fuel_line else flt(rate, 4),
+            "spec": spec_val,
+            "uom": uom_val,
+            "qty": flt(qty, 4) if fuel_line else flt(qty, 6),
+            "rate": flt(rate, 6) if fuel_line else flt(rate, 9),
             "tax_rate": tax_rate,
             "amount": amt,
             "tax_amount": tax_amt,
             "line_total": line_total,
-            "discount_amount": 0.0,
-            "remarks": (getattr(row, "source_note", None) or tax_inv.display_summary or raw_item_name or "").strip(),
+            "remarks": remark_text,
             "remark_is_default": True,
             "source_pi": "",
             "source_pi_item": "",
-            "remark_locked": bool(fuel_line),
+            "remark_locked": False,
         })
+
+    discount_notice = ""
+    if any_prorated_discount and total_discount_absorbed > 0:
+        discount_notice = _("已按同税率正项含税金额比例分摊抵扣发票优惠 ¥{0:,.2f}").format(total_discount_absorbed)
+        if free_gift_count:
+            discount_notice += _("（含 {0} 行全额折让赠品）").format(free_gift_count)
+    elif total_discount_absorbed > 0 or free_gift_count:
+        discount_notice = _("已自动归并发票优惠折让 ¥{0:,.2f}").format(total_discount_absorbed)
+        if free_gift_count:
+            discount_notice += _("（含 {0} 行全额折让赠品）").format(free_gift_count)
 
     return {
         "mode": "new_from_tax",
@@ -3477,6 +3989,7 @@ def _build_settlement_card_from_tax_invoice(tax_inv) -> dict:
         "tax_seller_tax_id": (getattr(tax_inv, "seller_tax_id", None) or "").strip(),
         "tax_matched_supplier": matched_supp["name"] if matched_supp else "",
         "tax_matched_supplier_name": (matched_supp["supplier_name"] or matched_supp["name"]) if matched_supp else "",
+        "discount_notice": discount_notice,
         "items": card_items,
     }
 

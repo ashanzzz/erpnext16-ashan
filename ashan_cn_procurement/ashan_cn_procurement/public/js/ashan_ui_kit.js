@@ -77,6 +77,49 @@
         },
 
         /**
+         * 1.0b 高精度单价数值格式化 (保留微单价有效小数，至少 2 位，最多 9 位，用于输入框与数值计算)
+         * @param {number|string} rate 单价数值
+         * @param {number} maxDecimals 最大小数位 (默认 9，对齐 DB decimal(21,9))
+         * @returns {string} 格式化后的单价字符串（不带千分位与货币符号，避免科学计数法）
+         */
+        formatRateValue: function (rate, maxDecimals = 9) {
+            const val = parseFloat(rate);
+            if (isNaN(val)) return "0.00";
+            const digits = Math.max(2, Math.min(9, parseInt(maxDecimals, 10) || 9));
+            let s = val.toFixed(digits);
+            if (Math.abs(val) < 1e-12) {
+                return "0.00";
+            }
+            if (s.includes(".")) {
+                s = s.replace(/0+$/, "");
+                const parts = s.split(".");
+                const dec = (parts[1] || "").padEnd(2, "0");
+                s = `${parts[0]}.${dec}`;
+            }
+            return s;
+        },
+
+        /**
+         * 1.0c 高精度单价展示格式化 (支持 ¥ 0.002095434，不丢失低于 0.01 元的合法精度)
+         * @param {number|string} rate 单价数值
+         * @param {boolean} withSymbol 是否带人民币符号 ¥ (默认 true)
+         * @param {number} maxDecimals 最大小数位 (默认 9)
+         * @returns {string} 格式化后的单价展示文本
+         */
+        formatRate: function (rate, withSymbol = true, maxDecimals = 9) {
+            const rawStr = AshanUI.formatRateValue(rate, maxDecimals);
+            const parts = rawStr.split(".");
+            const intRaw = parts[0] || "0";
+            const sign = intRaw.startsWith("-") ? "-" : "";
+            const intDigits = intRaw.replace(/^-/, "");
+            const groupedInt = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+            const prefix = withSymbol ? "¥ " : "";
+            return parts.length > 1
+                ? `${prefix}${sign}${groupedInt}.${parts[1]}`
+                : `${prefix}${sign}${groupedInt}`;
+        },
+
+        /**
          * 1.1 统一标准用户全名格式化 (杜绝裸露英文邮箱)
          * @param {string} email 用户邮箱或账号
          * @returns {string} 真实中文全名
@@ -2538,10 +2581,14 @@
                     if (isVisible) {
                         if (!el.hasAttribute("data-ashan-modal-seq")) {
                             el.setAttribute("data-ashan-modal-seq", String(++modalActivationSeq));
+                            if (document.querySelector(".ashan-print-preview-overlay")) {
+                                el.setAttribute("data-ashan-above-print", "1");
+                            }
                         }
                         openModals.push(el);
                     } else if (el.hasAttribute("data-ashan-modal-seq")) {
                         el.removeAttribute("data-ashan-modal-seq");
+                        el.removeAttribute("data-ashan-above-print");
                         el.style.removeProperty("z-index");
                     }
                 });
@@ -2554,20 +2601,24 @@
 
                 const drawerOpen = Boolean(document.querySelector("#ashan-ws-drawer.is-open"));
                 const hasAboveClass = openModals.some((el) => el.classList.contains("ashan-modal-above-drawer"));
+                const hasAbovePrint = openModals.some((el) => el.hasAttribute("data-ashan-above-print"));
                 const backdrops = Array.from(document.querySelectorAll("body > .modal-backdrop"));
-                const shouldElevate = drawerOpen || hasAboveClass || openModals.length > 1;
+                const shouldElevate = drawerOpen || hasAboveClass || hasAbovePrint || openModals.length > 1;
 
                 if (shouldElevate && openModals.length > 0) {
                     const baseZ = (drawerOpen || hasAboveClass) ? 1068 : 1052;
                     openModals.forEach((el, idx) => {
-                        const targetZ = String(baseZ + idx * 4);
+                        const targetZ = el.hasAttribute("data-ashan-above-print")
+                            ? String(1102 + idx * 4)
+                            : String(baseZ + idx * 4);
                         if (el.style.getPropertyValue("z-index") !== targetZ || el.style.getPropertyPriority("z-index") !== "important") {
                             el.style.setProperty("z-index", targetZ, "important");
                         }
                     });
                     backdrops.forEach((bd, idx) => {
-                        const modalIdx = Math.min(idx, openModals.length - 1);
-                        const bdZ = String((baseZ + modalIdx * 4) - 1);
+                        const modalEl = openModals[Math.min(idx, openModals.length - 1)];
+                        const modalZNum = parseInt(modalEl.style.getPropertyValue("z-index") || "1050", 10) || 1050;
+                        const bdZ = String(modalZNum - 1);
                         if (bd.style.getPropertyValue("z-index") !== bdZ || bd.style.getPropertyPriority("z-index") !== "important") {
                             bd.style.setProperty("z-index", bdZ, "important");
                         }
@@ -3374,7 +3425,7 @@
         const uomDisplay = isRowFolded ? "" : String(row.uom || "").trim();
         const rateDisplay = (isRowFolded || row.unit_price == null || row.unit_price === "")
             ? ""
-            : AshanUI.formatMoney(row.unit_price);
+            : AshanUI.formatRate(row.unit_price);
 
         const foldedItems = Array.isArray(row.folded_items) ? row.folded_items : [];
         let foldedSectionHtml = "";
@@ -3387,7 +3438,7 @@
                     : "-";
                 const subQty = formatQtyText(it.qty);
                 const subUom = String(it.uom || "").trim();
-                const subRate = (it.unit_price == null || it.unit_price === "") ? "" : AshanUI.formatMoney(it.unit_price);
+                const subRate = (it.unit_price == null || it.unit_price === "") ? "" : AshanUI.formatRate(it.unit_price);
                 return `
                 <tr>
                     <td class="ashan-billing-col-center">${idx + 1}</td>
@@ -3631,7 +3682,7 @@
                 const uomCell = isFolded ? "" : String(r.uom || "").trim();
                 const rateCell = (isFolded || r.unit_price == null || r.unit_price === "" || Number(r.unit_price) <= 0)
                     ? ""
-                    : AshanUI.formatMoney(r.unit_price);
+                    : AshanUI.formatRate(r.unit_price);
                 const incomeNum = r.income != null ? r.income : r.debit;
                 const expenseNum = r.expense != null ? r.expense : r.credit;
                 const isExpense = !(incomeNum != null && Number(incomeNum) > 0);
@@ -4881,6 +4932,7 @@
             static: false,
         });
         if (dlg.$wrapper) {
+            dlg.$wrapper.addClass("ashan-pdf-fullscreen-modal");
             dlg.$wrapper.find(".modal-dialog").addClass("ashan-pdf-fullscreen-dialog");
         }
         const renderBar = () => `
@@ -4938,7 +4990,7 @@
                     <td>${esc(it.specification || "-")}</td>
                     <td class="ashan-cell-center">${esc(it.uom || "-")}</td>
                     <td class="ashan-money-cell">${it.qty != null ? flt(it.qty) : "-"}</td>
-                    <td class="ashan-money-cell">${it.unit_price ? moneyFn(it.unit_price) : "-"}</td>
+                    <td class="ashan-money-cell">${flt(it.unit_price) ? AshanUI.formatRate(it.unit_price) : "-"}</td>
                     <td class="ashan-money-cell">${moneyFn(it.amount_without_tax)}</td>
                     <td class="ashan-cell-center">${esc(it.tax_rate_label || (it.tax_rate ? `${it.tax_rate}%` : "-"))}</td>
                     <td class="ashan-money-cell">${moneyFn(it.tax_amount)}</td>
@@ -5340,7 +5392,7 @@
                         <td>${frappe.utils.escape_html(it.spec || "-")}</td>
                         <td class="picker-cell-center">${frappe.utils.escape_html(it.uom || "-")}</td>
                         <td class="picker-qty-cell"><strong>${q.toFixed(2)}</strong></td>
-                        <td class="picker-money-cell">${moneyFn(it.rate)}</td>
+                        <td class="picker-money-cell">${AshanUI.formatRate(it.rate)}</td>
                         <td class="picker-money-cell">${moneyFn(amt)}</td>
                         <td class="picker-cell-right">${it.tax_rate ? (it.tax_rate + "%") : "-"}</td>
                         <td class="picker-money-cell">${moneyFn(tAmt)}</td>
@@ -7299,15 +7351,162 @@
         `;
     };
 
+    function _collectUniqueBundleInvoices(data) {
+        const out = [];
+        const seen = new Set();
+        (data && Array.isArray(data.invoices) ? data.invoices : []).forEach((inv) => {
+            if (!inv || inv.is_no_invoice || inv.invoice_type === "无发票") return;
+            if (!inv.has_pdf || !inv.tax_invoice_pdf) return;
+            const key = `${inv.tax_invoice_no || inv.invoice_no || ""}|||${inv.tax_invoice_pdf}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            const subtotal = (inv.items || []).reduce((acc, it) => acc + flt(it.line_total || 0), 0);
+            const seller = (inv.supplier === "其他供应商" && inv.tax_seller_name)
+                ? `${inv.supplier}（${inv.tax_seller_name}）`
+                : (inv.tax_seller_name || inv.supplier || "-");
+            out.push({
+                invoice_no: inv.invoice_no || "-",
+                invoice_type: inv.invoice_type || "-",
+                seller,
+                amount: subtotal > 0 ? subtotal : flt(inv.tax_invoice_total || 0),
+                tax_invoice_pdf: inv.tax_invoice_pdf,
+            });
+        });
+        return out;
+    }
+
+    function _buildCombinedInvoicesChecklistHtml(data, bundle, opts = {}) {
+        const esc = frappe.utils.escape_html;
+        const invoicesOnly = Boolean(opts.invoicesOnly);
+        const pdfItems = _collectUniqueBundleInvoices(data);
+        const noInvCnt = Number((bundle && bundle.no_invoice_count) || 0);
+        const noInvNote = noInvCnt > 0
+            ? `<span class="ashan-print-bundle-sub">${invoicesOnly ? "不含报销整算单封面；" : ""}另有 ${noInvCnt} 项无发票明细不附发票原件</span>`
+            : `<span class="ashan-print-bundle-sub">${invoicesOnly ? "将按以下顺序合成单一发票 PDF（不含报销整算单封面）" : "将按以下顺序拼接在整算单之后"}</span>`;
+        const headTitle = invoicesOnly
+            ? `整算内税局发票原件集合（共 ${pdfItems.length} 张 PDF）`
+            : `附带税局发票原件（共 ${pdfItems.length} 张 PDF）`;
+        const rowsHtml = pdfItems.map((it, idx) => `
+            <tr>
+                <td class="ashan-cell-center">${idx + 1}</td>
+                <td class="info-mono">${esc(it.invoice_no)}</td>
+                <td class="ashan-cell-center">${esc(it.invoice_type)}</td>
+                <td>${esc(it.seller)}</td>
+                <td class="ashan-money-cell">${AshanUI.formatMoney(it.amount)}</td>
+                <td class="ashan-cell-center"><span class="ashan-print-bundle-status-ok">原票已齐备</span></td>
+                <td class="ashan-cell-center">
+                    <button type="button" class="ashan-btn ashan-btn-secondary ashan-print-bundle-btn-xs ashan-print-bundle-view-pdf" data-pdf="${esc(it.tax_invoice_pdf)}" data-inv="${esc(it.invoice_no)}">预览原票</button>
+                </td>
+            </tr>
+        `).join("") || '<tr><td colspan="7" class="ashan-empty-cell">无可附加的发票 PDF 原件</td></tr>';
+
+        return `
+            <div class="ashan-print-bundle-panel" id="ashan-print-bundle-panel">
+                <div class="ashan-print-bundle-head">
+                    <span>${esc(headTitle)}</span>
+                    ${noInvNote}
+                </div>
+                <table class="ashan-print-bundle-table">
+                    <thead>
+                        <tr>
+                            <th class="ashan-cell-center col-w-seq">#</th>
+                            <th>发票号码</th>
+                            <th class="ashan-cell-center">发票类型</th>
+                            <th>往来主体 / 销方</th>
+                            <th class="ashan-th-right">金额</th>
+                            <th class="ashan-cell-center">原件状态</th>
+                            <th class="ashan-cell-center">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    async function _captureVoucherSheetsAsPngDataUrls(data, printMeta = {}) {
+        const host = document.createElement("div");
+        host.className = "ashan-print-capture-host";
+        host.setAttribute("aria-hidden", "true");
+        const styleEl = document.createElement("style");
+        const excelCss = (data && data.excel_print && data.excel_print.css) ? String(data.excel_print.css) : "";
+        const baseCss = _buildReimbursementPrintCss();
+        styleEl.textContent = `${baseCss}\n${excelCss}`;
+        const wrap = document.createElement("div");
+        wrap.innerHTML = AshanUI.buildReimbursementVoucherHtml(data, printMeta);
+        host.appendChild(styleEl);
+        host.appendChild(wrap);
+        document.body.appendChild(host);
+
+        try {
+            _applyExcelShrinkToFit(wrap);
+            const sheets = Array.from(wrap.querySelectorAll(".ashan-reim-voucher-sheet"));
+            if (!sheets.length) {
+                throw new Error("未渲染出可导出的整算单页面");
+            }
+            const combinedCss = [
+                "* { box-sizing: border-box; }",
+                "body { margin: 0; padding: 0; background: #ffffff; color: #000000; }",
+                ".ashan-reim-voucher-sheet { width: 100%; background: #ffffff; color: #000000; padding: 0; margin: 0; border: none; }",
+                ".ashan-voucher-watermark { position: absolute; }",
+                baseCss,
+                excelCss,
+            ].join("\n").replace(/\]\]>/g, "]] >");
+
+            const out = [];
+            const scale = 2.0;
+            for (const sheet of sheets) {
+                const rect = sheet.getBoundingClientRect();
+                const w = Math.max(Math.ceil(rect.width), sheet.scrollWidth, 800);
+                const h = Math.max(Math.ceil(rect.height), sheet.scrollHeight, 360);
+                const clone = sheet.cloneNode(true);
+                clone.classList.remove("pts-page-break");
+                const xhtml = new XMLSerializer().serializeToString(clone);
+                const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"><style><![CDATA[${combinedCss}]]></style>${xhtml}</div></foreignObject></svg>`;
+                const svgUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgStr);
+                const img = new Image();
+                await new Promise((resolve, reject) => {
+                    img.onload = resolve;
+                    img.onerror = () => reject(new Error("整算单图像渲染失败，请重试"));
+                    img.src = svgUrl;
+                });
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.round(w * scale);
+                canvas.height = Math.round(h * scale);
+                const ctx = canvas.getContext("2d");
+                Object.assign(ctx, { fillStyle: "#ffffff" });
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.scale(scale, scale);
+                ctx.drawImage(img, 0, 0);
+                out.push(canvas.toDataURL("image/png"));
+            }
+            return out;
+        } finally {
+            host.remove();
+        }
+    }
+
+    function _decodeBase64PdfToBlobUrl(b64Str) {
+        const raw = atob(String(b64Str || ""));
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i += 1) {
+            bytes[i] = raw.charCodeAt(i);
+        }
+        return URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    }
+
     AshanUI.openReimbursementPrintPreview = async function (rrNameOrData, opts = {}) {
         let data = (rrNameOrData && typeof rrNameOrData === "object") ? rrNameOrData : null;
         const rrName = data ? data.rr_name : String(rrNameOrData || "").trim();
+        let printMode = opts.invoicesOnly
+            ? "invoices_only"
+            : (opts.includeInvoices ? "with_invoices" : "voucher_only");
         if (!rrName) {
             frappe.msgprint(__("缺少整算单号，无法生成打印凭证。"));
             return;
         }
 
-        if (!data || !Array.isArray(data.invoices)) {
+        if (!data || !Array.isArray(data.invoices) || !data.invoice_print_bundle) {
             try {
                 frappe.dom.freeze(__("正在加载报销凭证数据..."));
                 const r = await frappe.call({
@@ -7328,6 +7527,18 @@
             return;
         }
 
+        const bundle = data.invoice_print_bundle || {};
+        if (printMode !== "voucher_only") {
+            if (!bundle.has_real_invoices) {
+                frappe.msgprint(__("仅限有发票的整算单支持打印发票集合。"));
+                return;
+            }
+            if (!bundle.can_print_with_invoices) {
+                frappe.msgprint(frappe.utils.escape_html(bundle.blocked_reason || __("缺少发票原件，禁止打印发票集合。")));
+                return;
+            }
+        }
+
         $("#ashan-reim-print-preview-overlay").remove();
         $(document).off("keydown.ashanPrintPreview");
 
@@ -7340,47 +7551,117 @@
 
         const docstatus = Number(data.docstatus || 0);
         const curCount = lastPrintMeta.print_count;
-        let noticeClass = "";
-        let noticeText = "";
-        if (docstatus === 0) {
-            noticeClass = "is-watermark";
-            noticeText = "当前为草稿状态，打印输出将自动加盖「草稿 · 仅供核对」水印，不计入正式打印次数。";
-        } else if (docstatus === 2) {
-            noticeClass = "is-watermark";
-            noticeText = "当前为已作废单据，打印输出将自动加盖「已作废」水印，不计入正式打印次数。";
-        } else if (curCount > 0) {
-            noticeClass = "is-reprint";
-            const lastWho = data.last_printed_by_fullname || data.last_printed_by || "-";
-            const lastWhen = data.last_printed_at || "-";
-            noticeText = `该单据已打印 ${curCount} 次（上次打印：${lastWho} / ${lastWhen}），本次确认打印将标注为「补打 · 第 ${curCount + 1} 次打印」。`;
-        } else {
-            noticeText = "该单据尚未打印，本次确认打印将记为「第 1 次打印」并同步记入系统审计日志。";
-        }
-
         const esc = frappe.utils.escape_html;
+        let activeBlobUrl = "";
+        let isMergedPdfStage = false;
+        const invCnt = Number(bundle.unique_pdf_count || bundle.ready_invoice_count || 0);
+
+        const computeNotice = () => {
+            if (printMode === "invoices_only") {
+                return {
+                    noticeClass: "",
+                    noticeText: `仅打印发票集合模式（共 ${invCnt} 张税局发票原件 PDF，不含报销整算单）：确认后将按顺序合并发票原件并记录审计日志，不计入整算单打印次数。`,
+                };
+            }
+            let noticeClass = "";
+            let noticeText = "";
+            if (docstatus === 0) {
+                noticeClass = "is-watermark";
+                noticeText = "当前为草稿状态，打印输出将自动加盖「草稿 · 仅供核对」水印，不计入正式打印次数。";
+            } else if (docstatus === 2) {
+                noticeClass = "is-watermark";
+                noticeText = "当前为已作废单据，打印输出将自动加盖「已作废」水印，不计入正式打印次数。";
+            } else if (curCount > 0) {
+                noticeClass = "is-reprint";
+                const lastWho = data.last_printed_by_fullname || data.last_printed_by || "-";
+                const lastWhen = data.last_printed_at || "-";
+                noticeText = `该单据已打印 ${curCount} 次（上次打印：${lastWho} / ${lastWhen}），本次确认打印将标注为「补打 · 第 ${curCount + 1} 次打印」。`;
+            } else {
+                noticeText = "该单据尚未打印，本次确认打印将记为「第 1 次打印」并同步记入系统审计日志。";
+            }
+            if (printMode === "with_invoices") {
+                noticeText = `连同发票打印模式（整算单 + ${invCnt} 张税局发票原件 PDF）：${noticeText}`;
+            }
+            return { noticeClass, noticeText };
+        };
+
+        const computeTitle = () => {
+            if (printMode === "invoices_only") return `报销发票合集打印预览 · ${data.rr_name}`;
+            if (printMode === "with_invoices") return `报销整算单连同发票打印预览 · ${data.rr_name}`;
+            return `报销整算凭证打印预览 · ${data.rr_name}`;
+        };
+
+        const computeConfirmLabel = () => {
+            if (printMode === "invoices_only") return `确认打印发票合集（${invCnt} 张）`;
+            if (printMode === "with_invoices") return `确认打印（含 ${invCnt} 张发票）`;
+            return "确认打印";
+        };
+
+        const computeFooterHint = () => {
+            if (printMode === "invoices_only") return "纸张：按各税局发票原票尺寸原样合成（不含报销整算单，确认后自动合并并调起打印）";
+            if (printMode === "with_invoices") return "纸张：整算单 A4 横版 + 发票原件 PDF（确认后自动合并并调起打印）";
+            return "纸张方向：A4 横版（Landscape · 老花大字号优化）";
+        };
+
+        const renderScrollBodyHtml = () => {
+            if (printMode === "invoices_only") {
+                return _buildCombinedInvoicesChecklistHtml(data, bundle, { invoicesOnly: true });
+            }
+            if (printMode === "with_invoices") {
+                return AshanUI.buildReimbursementVoucherHtml(data, lastPrintMeta)
+                    + _buildCombinedInvoicesChecklistHtml(data, bundle, { invoicesOnly: false });
+            }
+            return AshanUI.buildReimbursementVoucherHtml(data, lastPrintMeta);
+        };
+
+        const hasRealInvoices = Boolean(bundle.has_real_invoices);
+        const canBundlePrint = Boolean(bundle.can_print_with_invoices);
+        const buildModeToggleHtml = () => {
+            if (!hasRealInvoices || isMergedPdfStage) return "";
+            const disabledAttr = canBundlePrint ? "" : "disabled";
+            const withTitle = esc(canBundlePrint
+                ? `切换为整算单连同 ${invCnt} 张发票原件一起打印`
+                : (bundle.blocked_reason || "缺少发票原件，禁止连同发票打印"));
+            const onlyTitle = esc(canBundlePrint
+                ? `单独合并打印本单内 ${invCnt} 张发票原件（不含整算单）`
+                : (bundle.blocked_reason || "缺少发票原件，禁止打印发票合集"));
+            return `
+                <div class="ashan-segmented-control ashan-print-mode-group" id="ashan-print-mode-group" role="tablist" aria-label="打印模式切换">
+                    <button type="button" class="ashan-segment-btn ${printMode === "voucher_only" ? "active" : ""}" data-print-mode="voucher_only">仅打整算单</button>
+                    <button type="button" class="ashan-segment-btn ${printMode === "with_invoices" ? "active" : ""}" data-print-mode="with_invoices" title="${withTitle}" ${disabledAttr}>连同发票</button>
+                    <button type="button" class="ashan-segment-btn ${printMode === "invoices_only" ? "active" : ""}" data-print-mode="invoices_only" title="${onlyTitle}" ${disabledAttr}>仅打发票</button>
+                </div>
+            `;
+        };
+
+        const initNotice = computeNotice();
+        const initTitle = computeTitle();
+        const initConfirmLabel = computeConfirmLabel();
+        const initFooterHint = computeFooterHint();
 
         const $overlay = $(`
             <div class="ashan-print-preview-overlay" id="ashan-reim-print-preview-overlay" role="dialog" aria-modal="true" aria-labelledby="ashan-print-preview-title">
                 <div class="ashan-print-preview-modal">
                     <div class="ashan-print-preview-header">
                         <div class="ashan-print-preview-title-wrap">
-                            <h3 class="ashan-print-preview-title" id="ashan-print-preview-title">报销整算凭证打印预览 · ${esc(data.rr_name)}</h3>
+                            <h3 class="ashan-print-preview-title" id="ashan-print-preview-title">${esc(initTitle)}</h3>
                             <span id="ashan-print-preview-count-badge">${AshanUI.formatPrintCountBadge(curCount, docstatus)}</span>
                         </div>
                         <div class="ashan-print-preview-header-right">
-                            ${data.can_edit_print_template ? '<button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-print-edit-template-btn">编辑打印模板</button>' : ""}
+                            ${buildModeToggleHtml()}
+                            ${data.can_edit_print_template ? `<button type="button" class="ashan-btn ashan-btn-secondary${printMode === "invoices_only" ? " ashan-hidden" : ""}" id="ashan-print-edit-template-btn">编辑打印模板</button>` : ""}
                             <button type="button" class="ashan-ws-drawer-close-btn" id="ashan-print-preview-close-x" title="关闭预览 (Esc)">✕</button>
                         </div>
                     </div>
-                    <div class="ashan-print-preview-notice ${noticeClass}" id="ashan-print-preview-notice">${esc(noticeText)}</div>
+                    <div class="ashan-print-preview-notice ${initNotice.noticeClass}" id="ashan-print-preview-notice">${esc(initNotice.noticeText)}</div>
                     <div class="ashan-print-preview-scroll" id="ashan-print-preview-scroll">
-                        ${AshanUI.buildReimbursementVoucherHtml(data, lastPrintMeta)}
+                        ${renderScrollBodyHtml()}
                     </div>
                     <div class="ashan-print-preview-footer">
-                        <span class="ashan-print-preview-footer-hint">纸张方向：A4 横版（Landscape · 老花大字号优化）</span>
-                        <div class="ashan-print-preview-footer-actions">
+                        <span class="ashan-print-preview-footer-hint" id="ashan-print-preview-footer-hint">${esc(initFooterHint)}</span>
+                        <div class="ashan-print-preview-footer-actions" id="ashan-print-preview-footer-actions">
                             <button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-print-preview-close-btn">关闭预览</button>
-                            <button type="button" class="ashan-btn ashan-btn-primary" id="ashan-print-preview-confirm-btn">确认打印</button>
+                            <button type="button" class="ashan-btn ashan-btn-primary" id="ashan-print-preview-confirm-btn">${esc(initConfirmLabel)}</button>
                         </div>
                     </div>
                 </div>
@@ -7388,14 +7669,60 @@
         `);
 
         $("body").append($overlay);
-        _applyExcelShrinkToFit($overlay[0]);
+        if (printMode !== "invoices_only") {
+            _applyExcelShrinkToFit($overlay[0]);
+        }
+
+        const syncModeUi = () => {
+            if (isMergedPdfStage) return;
+            const n = computeNotice();
+            $overlay.find("#ashan-print-preview-title").text(computeTitle());
+            $overlay.find("#ashan-print-preview-notice")
+                .removeClass("is-reprint is-watermark")
+                .addClass(n.noticeClass)
+                .text(n.noticeText);
+            $overlay.find("#ashan-print-mode-group .ashan-segment-btn").each(function () {
+                const $b = $(this);
+                $b.toggleClass("active", $b.attr("data-print-mode") === printMode);
+            });
+            $overlay.find("#ashan-print-edit-template-btn").toggleClass("ashan-hidden", printMode === "invoices_only");
+            const $scroll = $overlay.find("#ashan-print-preview-scroll");
+            $scroll.html(renderScrollBodyHtml());
+            if (printMode !== "invoices_only") {
+                _applyExcelShrinkToFit($scroll[0]);
+            }
+            $overlay.find("#ashan-print-preview-footer-hint").text(computeFooterHint());
+            $overlay.find("#ashan-print-preview-confirm-btn").text(computeConfirmLabel());
+        };
 
         const closePreview = () => {
             $(document).off("keydown.ashanPrintPreview");
+            if (activeBlobUrl) {
+                try { URL.revokeObjectURL(activeBlobUrl); } catch (e) { /* noop */ }
+                activeBlobUrl = "";
+            }
             $overlay.remove();
         };
 
         $overlay.on("click", "#ashan-print-preview-close-x, #ashan-print-preview-close-btn", closePreview);
+        $overlay.on("click", "#ashan-print-mode-group .ashan-segment-btn", function () {
+            if (isMergedPdfStage || $(this).prop("disabled")) return;
+            const nextMode = $(this).attr("data-print-mode") || "voucher_only";
+            if (nextMode === printMode) return;
+            if (nextMode !== "voucher_only" && !canBundlePrint) {
+                frappe.msgprint(esc(bundle.blocked_reason || __("缺少发票原件，禁止打印发票集合。")));
+                return;
+            }
+            printMode = nextMode;
+            syncModeUi();
+        });
+        $overlay.on("click", ".ashan-print-bundle-view-pdf", function () {
+            const pdfUrl = $(this).attr("data-pdf") || "";
+            const invNo = $(this).attr("data-inv") || "";
+            if (pdfUrl && typeof AshanUI.openPdfPreviewDialog === "function") {
+                AshanUI.openPdfPreviewDialog(pdfUrl, `发票原件 · ${invNo || "PDF"}`);
+            }
+        });
         $overlay.on("click", "#ashan-print-edit-template-btn", function () {
             closePreview();
             frappe.set_route("print-template-studio", {
@@ -7405,20 +7732,61 @@
         });
         $(document).on("keydown.ashanPrintPreview", function (e) {
             if (e.key === "Escape") {
+                if (document.querySelector("body > .modal[data-ashan-above-print='1']")) {
+                    return;
+                }
                 e.stopPropagation();
                 closePreview();
             }
         });
 
+        const tryPrintMergedFrame = () => {
+            const frameEl = document.getElementById("ashan-merged-pdf-frame");
+            if (!frameEl || !frameEl.contentWindow) return;
+            try {
+                frameEl.contentWindow.focus();
+                frameEl.contentWindow.print();
+            } catch (printErr) {
+                console.warn("Auto print on merged PDF iframe failed:", printErr);
+            }
+        };
+
+        $overlay.on("click", "#ashan-merged-pdf-print-btn", tryPrintMergedFrame);
+
         $overlay.on("click", "#ashan-print-preview-confirm-btn", async function () {
             const $btn = $(this);
             if ($btn.prop("disabled")) return;
-            $btn.prop("disabled", true).text("正在登记打印...");
+            const confirmIdleText = computeConfirmLabel();
+            const isWithInvoices = printMode === "with_invoices";
+            const isInvoicesOnly = printMode === "invoices_only";
+            const isPdfMergeMode = isWithInvoices || isInvoicesOnly;
+            $btn.prop("disabled", true).text(
+                isInvoicesOnly
+                    ? "正在合成发票合集 PDF..."
+                    : (isWithInvoices ? "正在合成整算单与发票 PDF..." : "正在登记打印...")
+            );
             try {
+                let voucherPagesB64 = null;
+                if (isWithInvoices) {
+                    if (!canBundlePrint) {
+                        throw new Error(bundle.blocked_reason || "缺少发票原件，禁止连同发票打印。");
+                    }
+                    voucherPagesB64 = await _captureVoucherSheetsAsPngDataUrls(data, lastPrintMeta);
+                } else if (isInvoicesOnly && !canBundlePrint) {
+                    throw new Error(bundle.blocked_reason || "缺少发票原件，禁止打印发票合集。");
+                }
+
+                const args = { rr_name: data.rr_name };
+                if (isInvoicesOnly) {
+                    args.invoices_only = 1;
+                } else if (isWithInvoices) {
+                    args.include_invoices = 1;
+                    args.voucher_pages_b64 = JSON.stringify(voucherPagesB64);
+                }
                 const res = await frappe.call({
                     method: "ashan_cn_procurement.services.reimbursement_picker_service.record_reimbursement_print",
                     type: "POST",
-                    args: { rr_name: data.rr_name },
+                    args,
                 });
                 const printRes = (res && res.message) || {};
                 data.print_count = printRes.print_count ?? data.print_count;
@@ -7435,14 +7803,74 @@
                     last_printed_at: data.last_printed_at,
                     printed_by_fullname: printRes.printed_by_fullname,
                     printed_at: printRes.printed_at,
-                    justPrinted: true,
+                    justPrinted: Boolean(printRes.counted),
                 };
+
+                $overlay.find("#ashan-print-preview-count-badge").html(AshanUI.formatPrintCountBadge(data.print_count, docstatus));
+
+                if (!isInvoicesOnly && typeof opts.onPrinted === "function") {
+                    try {
+                        opts.onPrinted(printRes, data);
+                    } catch (cbErr) {
+                        console.error("onPrinted callback error:", cbErr);
+                    }
+                }
+
+                if (isPdfMergeMode) {
+                    if (!printRes.merged_pdf_b64) {
+                        throw new Error("服务端未返回合成后的 PDF 文件");
+                    }
+                    if (activeBlobUrl) {
+                        try { URL.revokeObjectURL(activeBlobUrl); } catch (e) { /* noop */ }
+                    }
+                    activeBlobUrl = _decodeBase64PdfToBlobUrl(printRes.merged_pdf_b64);
+                    isMergedPdfStage = true;
+                    $overlay.find("#ashan-print-mode-group, #ashan-print-edit-template-btn").remove();
+                    const pdfName = printRes.merged_pdf_filename || (
+                        isInvoicesOnly
+                            ? `${data.rr_name}_仅发票合集.pdf`
+                            : `${data.rr_name}_含发票.pdf`
+                    );
+                    const totalPages = Number(printRes.merged_page_count || 1);
+                    const invPdfCnt = Number(printRes.invoice_pdf_count || 0);
+                    if (isInvoicesOnly) {
+                        $overlay.find("#ashan-print-preview-notice")
+                            .removeClass("is-reprint is-watermark")
+                            .text(`已合成发票原件合集 PDF（共 ${invPdfCnt} 张发票原件，共 ${totalPages} 页；不计入整算单打印次数），正在调起打印...`);
+                    } else if (docstatus === 1) {
+                        const updatedCnt = Number(data.print_count || 1);
+                        $overlay.find("#ashan-print-preview-notice")
+                            .removeClass("is-watermark")
+                            .toggleClass("is-reprint", updatedCnt > 1)
+                            .text(`已登记第 ${updatedCnt} 次打印并合成合集 PDF（整算单 + ${invPdfCnt} 张发票原件，共 ${totalPages} 页），正在调起打印...`);
+                    } else {
+                        $overlay.find("#ashan-print-preview-notice")
+                            .addClass("is-watermark")
+                            .text(`已合成合集 PDF（整算单 + ${invPdfCnt} 张发票原件，共 ${totalPages} 页；草稿/作废不计正式打印次数），正在调起打印...`);
+                    }
+                    const viewUrl = AshanUI.buildPdfViewUrl(activeBlobUrl, "view=FitH&navpanes=0&toolbar=1");
+                    const $scroll = $overlay.find("#ashan-print-preview-scroll");
+                    $scroll.html(`<iframe class="ashan-merged-pdf-frame" id="ashan-merged-pdf-frame" src="${esc(viewUrl)}" title="${esc(isInvoicesOnly ? "整算内发票集合 PDF" : "整算单与发票合并打印 PDF")}"></iframe>`);
+                    $overlay.find("#ashan-print-preview-footer-hint").text(`合集 PDF：${pdfName}（共 ${totalPages} 页）`);
+                    $overlay.find("#ashan-print-preview-footer-actions").html(`
+                        <button type="button" class="ashan-btn ashan-btn-secondary" id="ashan-print-preview-close-btn">关闭预览</button>
+                        <a class="ashan-btn ashan-btn-secondary" id="ashan-merged-pdf-download-btn" href="${esc(activeBlobUrl)}" download="${esc(pdfName)}">下载合集 PDF</a>
+                        <a class="ashan-btn ashan-btn-secondary" id="ashan-merged-pdf-newtab-btn" href="${esc(activeBlobUrl)}" target="_blank" rel="noopener">新窗口打开</a>
+                        <button type="button" class="ashan-btn ashan-btn-primary" id="ashan-merged-pdf-print-btn">打印全部 PDF</button>
+                    `);
+                    const frameEl = document.getElementById("ashan-merged-pdf-frame");
+                    if (frameEl) {
+                        frameEl.addEventListener("load", () => {
+                            setTimeout(tryPrintMergedFrame, 200);
+                        }, { once: true });
+                    }
+                    return;
+                }
 
                 const sheetHtml = AshanUI.buildReimbursementVoucherHtml(data, lastPrintMeta);
                 const $scroll = $overlay.find("#ashan-print-preview-scroll");
                 $scroll.html(sheetHtml);
                 _applyExcelShrinkToFit($scroll[0]);
-                $overlay.find("#ashan-print-preview-count-badge").html(AshanUI.formatPrintCountBadge(data.print_count, docstatus));
 
                 if (docstatus === 1) {
                     const updatedCnt = Number(data.print_count || 1);
@@ -7450,14 +7878,6 @@
                         .removeClass("is-watermark")
                         .toggleClass("is-reprint", updatedCnt > 1)
                         .text(`已登记第 ${updatedCnt} 次打印（${printRes.printed_by_fullname || "-"} · ${printRes.printed_at || "-"}），正在调起系统打印...`);
-                }
-
-                if (typeof opts.onPrinted === "function") {
-                    try {
-                        opts.onPrinted(printRes, data);
-                    } catch (cbErr) {
-                        console.error("onPrinted callback error:", cbErr);
-                    }
                 }
 
                 if (data.excel_print && data.excel_print.html) {
@@ -7487,7 +7907,9 @@
                 console.error("Failed to record reimbursement print:", err);
                 frappe.msgprint((err && err.message) || __("登记打印失败，请稍后重试"));
             } finally {
-                $btn.prop("disabled", false).text("确认打印");
+                if (!isMergedPdfStage) {
+                    $btn.prop("disabled", false).text(confirmIdleText);
+                }
             }
         });
     };
@@ -7593,6 +8015,9 @@
         $overlay.on("click", "#ashan-schema-close-x, #ashan-schema-close-btn", closePreview);
         $(document).on("keydown.ashanSchemaPrintPreview", (e) => {
             if (e.key === "Escape") {
+                if (document.querySelector("body > .modal[data-ashan-above-print='1']")) {
+                    return;
+                }
                 e.stopPropagation();
                 closePreview();
             }
@@ -9157,10 +9582,15 @@
             .map(function (item) { return num(item.label, item.count); })
             .concat([num("合计", total)])
             .join('<span class="sep">｜</span>');
+        const otherGroups = Array.isArray(stats.other_groups) ? stats.other_groups : [];
+        const otherRowHtml = otherGroups.length > 0
+            ? `<tr><th>其他类型</th><td>${otherGroups.map(function (item) { return num(item.label, item.count); }).join('<span class="sep">｜</span>')}</td></tr>`
+            : "";
         const fundRow = [num("参加社保", insured), num("未参保", total - insured), num("缴纳公积金", fund), num("未缴公积金", total - fund)]
             .join('<span class="sep">｜</span>');
         return `<table class="roster-stats">`
             + `<tr><th>人员类型</th><td>${typeRow}</td></tr>`
+            + otherRowHtml
             + `<tr><th>社保公积金</th><td>${fundRow}</td></tr>`
             + `</table>`;
     }
@@ -9333,9 +9763,93 @@
     install_item_autocode_standardization();
     $(document).on("app_ready", install_item_autocode_standardization);
 
+    /**
+     * Render a standard two-line item suggestion entry with item_code, item_name (uom), spec_model and rate.
+     */
+    function render_item_suggest_entry(it, opts = {}) {
+        const esc = window.frappe?.utils?.escape_html
+            ? frappe.utils.escape_html
+            : (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+        const code = String((it && it.item_code) || "").trim();
+        const name = String((it && it.item_name) || "").trim();
+        const spec = String((it && (it.spec || it.custom_spec_model || it.custom_guige_xinghao)) || "").trim();
+        const uom = String((it && it.uom) || "个").trim() || "个";
+        const rate = (it && it.rate) || 0;
+        const entryClass = opts.entryClass ? ` ${String(opts.entryClass).trim()}` : "";
+        const formatRate = typeof opts.formatRate === "function"
+            ? opts.formatRate
+            : (v) => `¥ ${Number(v || 0).toFixed(2)}`;
+        const hasSpec = Boolean(spec && spec !== "-");
+        const specText = hasSpec ? spec : "未维护规格";
+        const taxAttr = it && it.tax_rate != null ? ` data-tax="${esc(it.tax_rate)}"` : "";
+        const priceHtml = opts.hidePrice ? "" : `<div class="picker-suggest-price">${esc(formatRate(rate))}</div>`;
+
+        return `
+            <div class="picker-suggest-item${entryClass}"
+                 data-code="${esc(code)}"
+                 data-name="${esc(name)}"
+                 data-spec="${esc(spec)}"
+                 data-uom="${esc(uom)}"
+                 data-rate="${esc(rate)}"${taxAttr}
+                 title="${esc(`${code} · ${name} (${uom}) | 规格：${specText}`)}">
+                <div class="picker-suggest-main">
+                    <div class="picker-suggest-main-row">
+                        <span class="picker-suggest-code">${esc(code)}</span>
+                        <span class="picker-suggest-name">${esc(name)} (${esc(uom)})</span>
+                    </div>
+                    <div class="picker-suggest-spec-row">
+                        <span class="picker-suggest-spec-label">规格：</span>
+                        <span class="picker-suggest-spec-val${hasSpec ? "" : " is-empty"}">${esc(specText)}</span>
+                    </div>
+                </div>
+                ${priceHtml}
+            </div>
+        `;
+    }
+
+    /**
+     * Position a fixed suggest dropdown cleanly inside the viewport (auto-flips above input near bottom).
+     */
+    function position_floating_dropdown($input, $dd, opts = {}) {
+        if (!$input || !$input.length || !$dd || !$dd.length) return;
+        const rect = $input[0].getBoundingClientRect();
+        const minW = Number(opts.minWidth || 360);
+        const maxW = Number(opts.maxWidth || 640);
+        const prefMaxH = Number(opts.preferredMaxHeight || 260);
+        const desiredW = Math.min(maxW, Math.max(rect.width, minW));
+        const vw = window.innerWidth || document.documentElement.clientWidth || 1366;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+        const leftPos = Math.min(rect.left, Math.max(8, vw - desiredW - 12));
+        const spaceBelow = vh - rect.bottom - 12;
+        const spaceAbove = rect.top - 12;
+        const flipUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+
+        if (flipUp) {
+            const clampedH = Math.max(120, Math.min(prefMaxH, spaceAbove - 4));
+            $dd.css({
+                top: "auto",
+                bottom: (vh - rect.top + 2) + "px",
+                left: leftPos + "px",
+                width: desiredW + "px",
+                maxHeight: clampedH + "px",
+            });
+        } else {
+            const clampedH = Math.max(120, Math.min(prefMaxH, spaceBelow - 4));
+            $dd.css({
+                top: (rect.bottom + 2) + "px",
+                bottom: "auto",
+                left: leftPos + "px",
+                width: desiredW + "px",
+                maxHeight: clampedH + "px",
+            });
+        }
+    }
+
     AshanUI.ITEM_AUTOCODE_PLACEHOLDER = ITEM_AUTOCODE_PLACEHOLDER;
     AshanUI.ITEM_NAMING_SERIES = ITEM_NAMING_SERIES;
     AshanUI.installItemAutoCodeStandardization = install_item_autocode_standardization;
+    AshanUI.renderItemSuggestEntry = render_item_suggest_entry;
+    AshanUI.positionFloatingDropdown = position_floating_dropdown;
     AshanUI.rosterPrintColumnCss = roster_print_column_css;
     AshanUI.rosterPrintStatsHtml = roster_print_stats_html;
 
