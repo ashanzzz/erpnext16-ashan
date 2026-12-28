@@ -366,8 +366,24 @@ class ReimbursementPicker {
         this.preload_tax_invoices();
     }
 
+    has_tax_invoice_access() {
+        if (this._tax_invoice_no_perm) return false;
+        if (window.AshanUI && typeof AshanUI.canReadTaxInvoices === "function") {
+            return AshanUI.canReadTaxInvoices();
+        }
+        return Boolean(
+            window.frappe &&
+            frappe.model &&
+            typeof frappe.model.can_read === "function" &&
+            frappe.model.can_read("Tax Invoice")
+        );
+    }
+
     async preload_tax_invoices(force = false) {
-        if (this._tax_invoice_no_perm) return;
+        if (!this.has_tax_invoice_access()) {
+            this._tax_invoice_no_perm = true;
+            return;
+        }
         if (this._tax_cache_loading && !force) return;
         this._tax_cache_loading = true;
         try {
@@ -4857,7 +4873,8 @@ class ReimbursementPicker {
 
     async search_tax_invoices_by_query($card, $input, $taxDd, query) {
         const q = String(query || "").trim();
-        if (!/^\d{5,}$/.test(q)) {
+        if (!/^\d{5,}$/.test(q) || !this.has_tax_invoice_access()) {
+            if (!this.has_tax_invoice_access()) this._tax_invoice_no_perm = true;
             $taxDd.removeClass("is-open");
             return;
         }
@@ -5316,10 +5333,12 @@ class ReimbursementPicker {
                     }));
                 const taxFilters = { workflow_only: 1 };
                 if (targetComp) taxFilters.buyer_filter = targetComp;
-                const taxPromise = frappe.call({
-                    method: REIM_API.search_tax_invoices,
-                    args: { filters: JSON.stringify(taxFilters), start: 0, page_length: 250 },
-                });
+                const taxPromise = this.has_tax_invoice_access()
+                    ? frappe.call({
+                        method: REIM_API.search_tax_invoices,
+                        args: { filters: JSON.stringify(taxFilters), start: 0, page_length: 250 },
+                    })
+                    : Promise.resolve({ message: { invoices: [] } });
 
                 const [piRes, taxRes] = await Promise.all([piPromise, taxPromise]);
                 st.piRows = (piRes && piRes.message && piRes.message.rows) || [];
