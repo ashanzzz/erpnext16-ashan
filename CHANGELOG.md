@@ -2,6 +2,24 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.5] - 2026-12-28
+
+### Added
+- **工具链与 UI 审计能力收口（#125 / #126 / #127）**：
+  - 拆分 `scripts/ui_capture_helpers.py` 精简 `capture_ui_context.py`，加固 `socket.io` 异常分级与同源 `/desk/<module>/<page>` 路由一致性脱敏校验。
+  - 新增只读 UI 系统目录生成器 `scripts/ui_system_workbench.py`、`scripts/tests/ashan_page_inventory.json` 及 `scripts/fast_sync_security.py` 远程同步安全守卫。
+  - 补充 `test_issue_112_113_114_contracts_part1.py` 与 `test_issue_112_113_114_contracts_part2.py`（共 38 项全站 P0/P1/P2 与 Gate-2 生命周期回归测试）。
+
+### Fixed
+- **税局发票、打印模板、采购及报销整算高精度闭环（#117 - #122）**：
+  - 税局发票中心只读对账隔离、按公司边界匹配、燃料映射设置权限收敛与完整错误处理（#117）。
+  - 打印模板设计器按公司作用域隔离导出/默认/预览，收敛键盘可访问折叠区块并加固模板渲染维度上限（#118）。
+  - 采购发票中心与采购工作台行动作精简、零税率保留与供应商完整名称提示；报销整算支持 9 位亚分单价精度、零元赠品行与成品油/折扣行合并归集（#119 - #122）。
+- **吉众/祺富/旧版薪酬锁定及人员分类口径（#123 / #124）**：
+  - 对齐吉众员工五分类人数统计与双时钟期间语义；加固旧版 `Ashan Payroll Settlement` 核定/发放不可变锁与公司授权拦截。
+- **Issues #112 / #113 / #114 全站多工作台与 AshanUI 缺陷收敛（#128 - #142）**：
+  - `AshanUI` 弹窗/表格生命周期、冻结列优先级、状态徽标与移除全站 `backdrop-filter: blur` 及 `hooks.py` 全局库存 CSS 误引用；整算替换补齐 Pre-validation 与 Savepoint/死锁回滚防护；采购/税票/餐费/油卡/物业/租赁/月结/合同/高速费/电汇/侧边栏全部完成 XSS 转义、`on_page_hide` 清理、防连点锁、`colspan` 对齐与表格/导出缺陷修复，并清理 25 个实机验证脚本环境变量配置。
+
 ## [2.0.4] - 2026-12-10
 
 ### Fixed
