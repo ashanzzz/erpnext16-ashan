@@ -4,11 +4,14 @@ from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
 if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(encoding="utf-8")
-load_dotenv(".env")
-SITE_URL = os.getenv("ERPNEXT_SITE_URL", "http://192.168.8.11:6888")
-USERNAME = os.getenv("ERPNEXT_USERNAME", "ashanzzz1213@gmail.com")
-USER_PWD = os.getenv("ERPNEXT_PASSWORD", "Woo@@@204317")
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+SITE_URL = os.getenv("ERPNEXT_SITE_URL")
+USERNAME = os.getenv("ERPNEXT_USERNAME")
+USER_PWD = os.getenv("ERPNEXT_PASSWORD")
 BROWSER_EXECUTABLE_PATH = os.getenv("PLAYWRIGHT_BROWSER_EXECUTABLE_PATH")
+
+if not all((SITE_URL, USERNAME, USER_PWD)):
+    raise SystemExit("Set ERPNEXT_SITE_URL, ERPNEXT_USERNAME, and ERPNEXT_PASSWORD in .env before running this live verification.")
 
 out_dir = Path("temp_screenshots/final_verification")
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -90,13 +93,7 @@ with sync_playwright() as p:
 
     emp_btn_text = page.inner_text("#btn-jz-confirm-employees")
     print(f"Employee confirmation button: '{emp_btn_text}'")
-    if "取消" not in emp_btn_text:
-        page.click("#btn-jz-confirm-employees")
-        time.sleep(1)
-        if page.is_visible(".modal-dialog .btn-primary"):
-            page.click(".modal-dialog .btn-primary")
-            page.wait_for_selector(".modal.show, .modal-backdrop", state="hidden", timeout=5000)
-            time.sleep(1)
+    # Read only: never confirm/lock the real employee roster from a smoke test.
     page.screenshot(path=str(out_dir / "03_jizhong_tab1_employees.png"))
 
     print("Testing Jizhong Tab 2: Attendance...")
@@ -140,12 +137,7 @@ with sync_playwright() as p:
     print(f"Social Insurance Proof Badge: '{ss_badge}'")
     ss_btn_text = page.inner_text("#btn-jz-confirm-social-insurance")
     print(f"Social Insurance Button: '{ss_btn_text}', disabled={page.is_disabled('#btn-jz-confirm-social-insurance')}")
-    if "取消" not in ss_btn_text and not page.is_disabled("#btn-jz-confirm-social-insurance"):
-        page.click("#btn-jz-confirm-social-insurance")
-        time.sleep(1)
-        if page.is_visible(".modal-dialog .btn-primary"):
-            page.click(".modal-dialog .btn-primary")
-            time.sleep(2)
+    # Read only: the real insurance confirmation/lock state is never changed here.
     page.screenshot(path=str(out_dir / "05_jizhong_tab3_social_insurance.png"))
 
     print("Testing Jizhong Tab 4: Housing Fund...")
@@ -160,16 +152,11 @@ with sync_playwright() as p:
     print(f"Housing Fund Proof Badge: '{hf_badge}'")
     hf_btn_text = page.inner_text("#btn-jz-confirm-housing-fund")
     print(f"Housing Fund Button: '{hf_btn_text}', disabled={page.is_disabled('#btn-jz-confirm-housing-fund')}")
-    if "取消" not in hf_btn_text and not page.is_disabled("#btn-jz-confirm-housing-fund"):
-        page.click("#btn-jz-confirm-housing-fund")
-        time.sleep(1)
-        if page.is_visible(".modal-dialog .btn-primary"):
-            page.click(".modal-dialog .btn-primary")
-            time.sleep(2)
+    # Read only: the real housing-fund confirmation/lock state is never changed here.
     page.screenshot(path=str(out_dir / "06_jizhong_tab4_housing_fund.png"))
 
     step_badges = page.evaluate("() => Array.from(document.querySelectorAll('.jz-step-item')).map(el => ({ title: el.querySelector('.jz-step-title')?.innerText.trim(), badge: el.querySelector('.jz-step-badge')?.innerText.trim() }))")
-    print("Step badges after confirmation:")
+    print("Current step badges (read-only):")
     for b in step_badges: print(f"  {b['title']}: {b['badge']}")
 
     print("Testing Jizhong Tab 5: Tax...")

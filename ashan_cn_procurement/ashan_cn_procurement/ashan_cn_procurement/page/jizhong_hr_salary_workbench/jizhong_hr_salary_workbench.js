@@ -898,7 +898,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             .off('resize.jizhongTableViewport')
             .on('resize.jizhongTableViewport', schedule_active_table_height);
         if (window.visualViewport) {
+            window.visualViewport.removeEventListener('resize', schedule_active_table_height);
             window.visualViewport.addEventListener('resize', schedule_active_table_height);
+        }
+        if (table_layout_observer) {
+            table_layout_observer.disconnect();
+            table_layout_observer = null;
         }
         if (window.ResizeObserver) {
             table_layout_observer = new ResizeObserver(schedule_active_table_height);
@@ -2803,15 +2808,20 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                     const byteArray = new Uint8Array(byteNums);
                     const blob = new Blob([byteArray], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
                     const link = document.createElement('a');
-                    link.href = URL.createObjectURL(blob);
+                    const objUrl = URL.createObjectURL(blob);
+                    link.href = objUrl;
                     link.download = fname;
                     document.body.appendChild(link);
                     link.click();
                     document.body.removeChild(link);
-                    frappe.show_alert({ message: `Excel 导出成功: ${fname}`, indicator: 'green' });
+                    setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+                    frappe.show_alert({ message: `Excel 导出成功: ${esc(fname)}`, indicator: 'green' });
                 } else {
-                    frappe.msgprint((r.message && r.message.message) || '导出 Excel 失败，请检查数据。');
+                    frappe.msgprint((r.message && esc(r.message.message)) || '导出 Excel 失败，请检查数据。');
                 }
+            },
+            error: function(xhr) {
+                frappe.show_alert({ message: call_error_text(xhr, '导出 Excel 失败，请检查权限或网络后重试。'), indicator: 'red' });
             }
         });
     }
@@ -3250,8 +3260,9 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         $box.html(html);
     }
 
-    // 绑定认定病假与修改认定天数交互 (支持随时反复修改)
-    $(document).off('click', '.jz-btn-sick-confirm').on('click', '.jz-btn-sick-confirm', function(e) {
+    function bind_jz_sick_leave_document_events() {
+        // 绑定认定病假与修改认定天数交互 (支持随时反复修改)
+        $(document).off('click.jizhongWb', '.jz-btn-sick-confirm').on('click.jizhongWb', '.jz-btn-sick-confirm', function(e) {
         e.preventDefault();
         const empNo = String($(this).attr('data-emp-no') || $(this).data('emp-no'));
         const it = (attendance_cache || []).find(x => x.employee_no === empNo);
@@ -3328,8 +3339,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                     remark: vals.remark || ''
                 };
 
+                const $btn = d.get_primary_btn();
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.services.jizhong_payroll_service.save_jizhong_employee_profile',
+                    type: 'POST',
                     args: { data: payload },
                     freeze: true,
                     freeze_message: isModify ? '正在保存修改…' : '正在保存病假认定…',
@@ -3337,7 +3352,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                         if (r.exc || r.exception) return;
                         d.hide();
                         frappe.show_alert({
-                            message: isModify ? `已成功将【${empName}】认定病假天数修改为 ${days} 天` : `已成功认定【${empName}】病假 ${days} 天`,
+                            message: isModify ? `已成功将【${esc(empName)}】认定病假天数修改为 ${days} 天` : `已成功认定【${esc(empName)}】病假 ${days} 天`,
                             indicator: 'green'
                         });
                         const targetItem = (attendance_cache || []).find(x => x.employee_no === empNo);
@@ -3351,6 +3366,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                         if ($('.jz-tab-btn[data-tab="payroll"]').hasClass('active') || (payroll_cache && payroll_cache.length > 0)) {
                             load_payroll_data();
                         }
+                    },
+                    error: function(xhr) {
+                        frappe.show_alert({ message: call_error_text(xhr, '保存病假认定失败，请重试。'), indicator: 'red' });
+                    },
+                    always: function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -3358,7 +3379,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         d.show();
     });
 
-    $(document).off('click', '.jz-btn-sick-reject').on('click', '.jz-btn-sick-reject', function(e) {
+    $(document).off('click.jizhongWb', '.jz-btn-sick-reject').on('click.jizhongWb', '.jz-btn-sick-reject', function(e) {
         e.preventDefault();
         const empNo = String($(this).attr('data-emp-no') || $(this).data('emp-no'));
         const it = (attendance_cache || []).find(x => x.employee_no === empNo);
@@ -3380,13 +3401,14 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
 
                 frappe.call({
                     method: 'ashan_cn_procurement.services.jizhong_payroll_service.save_jizhong_employee_profile',
+                    type: 'POST',
                     args: { data: payload },
                     freeze: true,
                     freeze_message: '正在更新病假状态…',
                     callback: function(r) {
                         if (r.exc || r.exception) return;
                         frappe.show_alert({
-                            message: `已标记【${empName}】病假为不予认定（按个人事假处理）`,
+                            message: `已标记【${esc(empName)}】病假为不予认定（按个人事假处理）`,
                             indicator: 'orange'
                         });
                         const targetItem = (attendance_cache || []).find(x => x.employee_no === empNo);
@@ -3400,11 +3422,16 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                         if ($('.jz-tab-btn[data-tab="payroll"]').hasClass('active') || (payroll_cache && payroll_cache.length > 0)) {
                             load_payroll_data();
                         }
+                    },
+                    error: function(xhr) {
+                        frappe.show_alert({ message: call_error_text(xhr, '更新病假状态失败，请重试。'), indicator: 'red' });
                     }
                 });
             }
         );
     });
+    }
+    bind_jz_sick_leave_document_events();
 
     function render_attendance_table() {
         const tbody = $('#tbody-jz-attendance');
@@ -4109,7 +4136,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 } else if (isCashConfirmed) {
                     cashStatusTag = ' ｜ <span class="jz-text-success"><strong>现金发放已核对确认</strong></span>';
                 } else {
-                    cashStatusTag = ' ｜ <span class="text-muted">（数据与工资核定同步生成，核对现金总盘与配钞无误后点击右侧【确认现金发放】）</span>';
+                    cashStatusTag = ' ｜ <span class="text-muted">（数据与工资核定同步生成，核对现金总盘与配钞无误后可在顶部工具栏点击【核定本月数据】或使用右侧打印与导出功能）</span>';
                 }
                 let cashReg = 0, cashOth = 0;
                 items.forEach(it => {
@@ -4401,7 +4428,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
             } else if (isConfirmed) {
                 taxStatusTag = ' ｜ <span class="jz-text-success"><strong>个税台账已核对确认</strong></span>';
             } else {
-                taxStatusTag = ' ｜ <span class="text-muted">（数据与工资核定同步生成，核对68列无误后点击右侧【确认个人所得税台账】）</span>';
+                taxStatusTag = ' ｜ <span class="text-muted">（数据与工资核定同步生成，核对68列无误后可在顶部工具栏点击【核定本月数据】或使用右侧导出与免征额设置）</span>';
             }
             $('#jz-tax-sheet-meta').html(`核定计税：${rows.length}人 ｜ 计薪周期：${cycleStart}月起 (${cycleName}) ｜ 本月免征额：${window.AshanUI.formatMoney(currentThreshold)} ｜ 累计应纳税所得额：${window.AshanUI.formatMoney(tot.taxable_all || 0)} ｜ 当月代扣个税：${window.AshanUI.formatMoney(tot.tax_current || 0)}${taxStatusTag}`);
             update_calculated_sheet_titles(false);
@@ -4602,11 +4629,11 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         { field: 'employment_status', label: '在职状态', type: 'Select', options: ['在职', '本月离职', '离职'], description: '在职状态影响当前账期的计薪和出勤打卡底册匹配。' },
 
         // 3. 社保与公积金申报基数方式与基数
-        { field: 'social_security_base_mode', label: '社险申报基数方式', type: 'Select', options: ['最低缴费基数', '自定义'], description: '最低缴费基数会自动读取当月配置中的社保最低基数；自定义则固定基数金额。' },
-        { field: 'custom_social_security_base', label: '自定义社险基数', type: 'Currency', unit: '元 / 月', description: '修改此项将自动将社险申报基数方式设置为“自定义”。' },
+        { field: 'social_security_base_mode', label: '社险申报基数方式', type: 'Select', options: ['最低基数', '固定基数', '动态基数(税前工资20%)', '不参保'], description: '最低基数会自动读取当月配置中的社保最低基数；固定基数由输入金额决定；动态基数按税前工资20%核定。' },
+        { field: 'custom_social_security_base', label: '自定义社险基数', type: 'Currency', unit: '元 / 月', description: '修改此项将自动将社险申报基数方式设置为“固定基数”。' },
         { field: 'housing_fund_base_mode', label: '公积金方式', type: 'Select', options: ['最低基数', '固定基数', '动态基数(税前工资5%)', '不缴纳'], description: '最低基数会自动读取当月配置中的公积金最低基数；固定基数由输入金额决定；动态基数按税前工资5%核定（当前公司公积金缴费比例5%）。' },
         { field: 'custom_housing_fund_base', label: '基数', type: 'Currency', unit: '元 / 月', description: '修改此项将自动将公积金方式设置为“固定基数”。' },
-        { field: 'housing_fund_policy', label: '周期', type: 'Select', options: ['季初缴纳', '正常缴纳', '不缴纳'], description: '季初缴纳按实际缴费月 1、4、7、10 月缴纳；正常缴纳每月均缴；不缴纳长期停缴。' },
+        { field: 'housing_fund_policy', label: '周期', type: 'Select', options: ['季度初规则', '每月正常缴纳', '不缴纳'], description: '季度初规则按实际缴费月 1、4、7、10 月缴纳；每月正常缴纳每月均缴；不缴纳长期停缴。' },
 
         // 4. 7项个税专项附加扣除 (元/月，支持负数冲减)
         { field: 'deduction_child_education', label: '子女教育', type: 'Currency', unit: '元 / 月', description: '专项附加扣除。支持负数（如上月多扣本月冲减多交税）。' },
@@ -4795,23 +4822,28 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                             [paramField]: newVal
                         };
                         if (paramField === 'custom_social_security_base') {
-                            merged.social_security_base_mode = '自定义';
+                            merged.social_security_base_mode = '固定基数';
                             merged.social_security_base = newVal;
-                        } else if (paramField === 'social_security_base_mode' && newVal === '最低缴费基数') {
+                        } else if (paramField === 'social_security_base_mode' && ['最低基数', '最低缴费基数', '不参保'].includes(newVal)) {
                             merged.custom_social_security_base = 0;
                             merged.social_security_base = 0;
                         }
                         if (paramField === 'custom_housing_fund_base') {
-                            merged.housing_fund_base_mode = '自定义';
+                            merged.housing_fund_base_mode = '固定基数';
                             merged.housing_fund_base = newVal;
-                        } else if (paramField === 'housing_fund_base_mode' && newVal === '最低缴费基数') {
+                        } else if (paramField === 'housing_fund_base_mode' && ['最低基数', '最低缴费基数', '不缴纳'].includes(newVal)) {
                             merged.custom_housing_fund_base = 0;
                             merged.housing_fund_base = 0;
+                            if (newVal === '不缴纳') {
+                                merged.housing_fund_policy = '固定停缴';
+                            }
                         }
                         if (paramField === 'housing_fund_policy') {
                             const canonicalMap = {
                                 '季度初规则': '跟随公司规则',
+                                '季初缴纳': '跟随公司规则',
                                 '每月正常缴纳': '固定缴纳',
+                                '正常缴纳': '固定缴纳',
                                 '不缴纳': '固定停缴'
                             };
                             merged.housing_fund_policy = canonicalMap[newVal] || newVal;
@@ -4861,6 +4893,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                     let currentVal = singleEmp[paramField];
                     if (paramField === 'salary_mode') {
                         currentVal = jizhong_salary_mode_label(currentVal);
+                    }
+                    if (paramField === 'social_security_base_mode') {
+                        currentVal = format_social_insurance_mode_label(singleEmp);
+                    }
+                    if (paramField === 'housing_fund_base_mode') {
+                        currentVal = format_housing_fund_base_mode_label(singleEmp);
                     }
                     if (paramField === 'housing_fund_policy') {
                         currentVal = jizhong_housing_fund_policy_label(currentVal);
@@ -6005,7 +6043,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 <thead>
                     <tr class="jz-tax-group-row">
                         <th colspan="4" class="jz-col-sticky-group">员工与账期信息</th>
-                        <th colspan="6" class="jz-tax-group-th">人事档案</th>
+                        <th colspan="4" class="jz-tax-group-th">人事档案</th>
                         <th colspan="7" class="jz-tax-group-th jz-grp-amber">考勤与工时明细</th>
                         <th colspan="11" class="jz-tax-group-th jz-grp-green">工资薪酬收入明细</th>
                         <th colspan="9" class="jz-tax-group-th jz-grp-blue">个人五险一金扣除</th>
@@ -6099,7 +6137,7 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
 
         const tbody = $('#tbody-jz-hist-comp');
         if (!items.length) {
-            tbody.html('<tr><td colspan="67" class="jz-empty-cell">当前筛选条件下暂无综合工资记录。</td></tr>');
+            tbody.html('<tr><td colspan="65" class="jz-empty-cell">当前筛选条件下暂无综合工资记录。</td></tr>');
             $('#tfoot-jz-hist-comp').empty();
             return;
         }
@@ -6286,8 +6324,6 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 <td>-</td>
                 <td>-</td>
                 <td>-</td>
-                <td>-</td>
-                <td>-</td>
                 <!-- 考勤与工时 -->
                 <td class="jz-num-cell">${totDays.toFixed(1)}</td>
                 <td class="jz-num-cell">${totWorkHrs.toFixed(1)}</td>
@@ -6331,9 +6367,9 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                 <td class="jz-money-cell">${window.AshanUI.formatMoney(totThresh)}</td>
                 <td class="jz-money-cell">${window.AshanUI.formatMoney(totTaxable)}</td>
                 <td>-</td>
+                <td>-</td>
                 <td class="jz-money-cell">${window.AshanUI.formatMoney(totCumTax)}</td>
                 <td class="jz-money-cell">${window.AshanUI.formatMoney(totPriorTax)}</td>
-                <td>-</td>
                 <td class="jz-money-cell jz-text-warn jz-money-bold">${window.AshanUI.formatMoney(totTax)}</td>
                 <!-- 实发与配钞 -->
                 <td class="jz-money-cell jz-money-primary jz-money-bold">${window.AshanUI.formatMoney(totNet)}</td>
@@ -6964,8 +7000,17 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
 
     initialize_table_viewport_controller();
 
+    let _skipInitialShow = true;
     wrapper.__jz_salary_workbench = {
         show() {
+            initialize_table_viewport_controller();
+            bind_jz_sick_leave_document_events();
+            bind_jz_formula_hover_events();
+            if (_skipInitialShow) {
+                _skipInitialShow = false;
+                schedule_active_table_height();
+                return;
+            }
             refresh_current_view();
             schedule_active_table_height();
         },
@@ -6975,6 +7020,23 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
         },
         adjustTableHeight() {
             schedule_active_table_height();
+        },
+        cleanup() {
+            if (table_height_frame) {
+                window.cancelAnimationFrame(table_height_frame);
+                table_height_frame = 0;
+            }
+            clearTimeout(formulaHoverTimer);
+            formulaHoverTimer = null;
+            if (table_layout_observer) {
+                table_layout_observer.disconnect();
+                table_layout_observer = null;
+            }
+            if (window.visualViewport) {
+                window.visualViewport.removeEventListener('resize', schedule_active_table_height);
+            }
+            pageQuery(window).off('resize.jizhongTableViewport');
+            pageQuery(document).off('.jizhongWb');
         }
     };
 
@@ -7073,8 +7135,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                         return row;
                     });
 
+                    const $btn = d.get_primary_btn();
+                    if ($btn.prop('disabled')) return;
+                    $btn.prop('disabled', true);
                     frappe.call({
                         method: 'ashan_cn_procurement.services.jizhong_payroll_service.update_jizhong_insurance_setting',
+                        type: 'POST',
                         args: {
                             company: COMPANY,
                             period_month: current_month,
@@ -7085,6 +7151,12 @@ frappe.pages['jizhong-hr-salary-workbench'].on_page_load = function(wrapper) {
                             frappe.show_alert({ message: '用工性质参与规则已成功保存并生效！', indicator: 'green' });
                             cached_employee_type_policies = updatedPolicies;
                             load_employees_data();
+                        },
+                        error: function(xhr) {
+                            frappe.show_alert({ message: call_error_text(xhr, '保存用工性质规则失败，请重试。'), indicator: 'red' });
+                        },
+                        always: function() {
+                            $btn.prop('disabled', false);
                         }
                     });
                 }
@@ -7138,15 +7210,19 @@ function open_employee_sick_leave_dialog(item) {
             primary_action_label: '保存病假并重新算薪',
             primary_action: function(values) {
                 const sDays = flt(values.sick_days || 0);
-                d.hide();
+                const $btn = d.get_primary_btn();
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.db.get_value('Jizhong Monthly Attendance', { company: COMPANY, period_month: current_month, employee_no: empNo }, 'name').then(r => {
                     const docName = r && r.message && r.message.name;
                     if (!docName) {
-                        frappe.msgprint(`未找到工号 ${empNo} 的考勤记录，请先导入考勤。`);
+                        $btn.prop('disabled', false);
+                        frappe.msgprint(`未找到工号 ${esc(empNo)} 的考勤记录，请先导入考勤。`);
                         return;
                     }
                     frappe.call({
                         method: 'frappe.client.set_value',
+                        type: 'POST',
                         args: {
                             doctype: 'Jizhong Monthly Attendance',
                             name: docName,
@@ -7154,18 +7230,32 @@ function open_employee_sick_leave_dialog(item) {
                             value: sDays
                         },
                         callback: function() {
-                            frappe.show_alert({ message: `已成功更新工号 ${empNo} 的病假天数为 ${sDays} 天`, indicator: 'green' });
+                            frappe.show_alert({ message: `已成功更新工号 ${esc(empNo)} 的病假天数为 ${sDays} 天`, indicator: 'green' });
                             frappe.call({
                                 method: 'ashan_cn_procurement.services.jizhong_payroll_service.calculate_jizhong_monthly_payroll',
                                 type: 'POST',
                                 args: { company: COMPANY, period_month: current_month },
                                 callback: function() {
+                                    d.hide();
                                     frappe.show_alert({ message: '薪酬与个税已重新计算完成！', indicator: 'green' });
                                     refresh_current_view();
+                                },
+                                error: function(xhr) {
+                                    frappe.show_alert({ message: call_error_text(xhr, '重新计算薪酬失败，请重试。'), indicator: 'red' });
+                                },
+                                always: function() {
+                                    $btn.prop('disabled', false);
                                 }
                             });
+                        },
+                        error: function(xhr) {
+                            $btn.prop('disabled', false);
+                            frappe.show_alert({ message: call_error_text(xhr, '保存病假天数失败，请重试。'), indicator: 'red' });
                         }
                     });
+                }).catch(() => {
+                    $btn.prop('disabled', false);
+                    frappe.show_alert({ message: '查询考勤记录失败，请重试。', indicator: 'red' });
                 });
             }
         });
@@ -7173,23 +7263,26 @@ function open_employee_sick_leave_dialog(item) {
     }
 
     let formulaHoverTimer = null;
-    pageQuery(document).on('mouseover', '.jz-formula-cell', function() {
-        const cell = pageQuery(this);
-        const empNo = cell.attr('data-employee-no') || cell.closest('tr').find('.jz-col-no strong').text().trim();
-        const field = cell.attr('data-formula-field');
-        const item = (payroll_cache || []).find(x => x.employee_no === empNo);
-        if (!item || !field) return;
-        const fInfo = get_payroll_formula_details(item, field);
-        if (!fInfo) return;
-        clearTimeout(formulaHoverTimer);
-        formulaHoverTimer = setTimeout(() => {
-            show_payroll_formula_popover(cell, fInfo);
-        }, 80);
-    }).on('mouseout', '.jz-formula-cell', function(e) {
-        if (pageQuery(e.relatedTarget).closest('#jz-payroll-formula-popover').length) return;
-        clearTimeout(formulaHoverTimer);
-        hide_payroll_formula_popover();
-    });
+    function bind_jz_formula_hover_events() {
+        pageQuery(document).off('mouseover.jizhongWb mouseout.jizhongWb', '.jz-formula-cell').on('mouseover.jizhongWb', '.jz-formula-cell', function() {
+            const cell = pageQuery(this);
+            const empNo = cell.attr('data-employee-no') || cell.closest('tr').find('.jz-col-no strong').text().trim();
+            const field = cell.attr('data-formula-field');
+            const item = (payroll_cache || []).find(x => x.employee_no === empNo);
+            if (!item || !field) return;
+            const fInfo = get_payroll_formula_details(item, field);
+            if (!fInfo) return;
+            clearTimeout(formulaHoverTimer);
+            formulaHoverTimer = setTimeout(() => {
+                show_payroll_formula_popover(cell, fInfo);
+            }, 80);
+        }).on('mouseout.jizhongWb', '.jz-formula-cell', function(e) {
+            if (pageQuery(e.relatedTarget).closest('#jz-payroll-formula-popover').length) return;
+            clearTimeout(formulaHoverTimer);
+            hide_payroll_formula_popover();
+        });
+    }
+    bind_jz_formula_hover_events();
 
     $(pageRoot).on('click', '#tbody-jz-payroll tr', function(e) {
         if ($(e.target).closest('a, button, input').length) return;
@@ -7210,4 +7303,11 @@ function open_employee_sick_leave_dialog(item) {
 frappe.pages['jizhong-hr-salary-workbench'].on_page_show = function(wrapper) {
     const instance = wrapper.__jz_salary_workbench;
     if (instance) instance.show();
+};
+
+frappe.pages['jizhong-hr-salary-workbench'].on_page_hide = function(wrapper) {
+    const instance = wrapper && wrapper.__jz_salary_workbench;
+    if (instance && typeof instance.cleanup === 'function') {
+        instance.cleanup();
+    }
 };
