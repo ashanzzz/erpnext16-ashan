@@ -3120,6 +3120,24 @@ def make_purchase_receipts_from_po_items(
 # Step 4: Purchase Receipt / Unreceived Purchase Order -> Purchase Invoice (采购开票)
 # =========================================================================
 
+def _should_include_unreceived_po_billing(
+    source_type: str,
+    match_status: str,
+    has_pr_names: bool,
+    has_po_names: bool,
+) -> bool:
+    """Include unreceived PO billing candidates only when the caller may read Purchase Orders."""
+    can_read_po = bool(frappe.has_permission("Purchase Order", "read"))
+    if source_type == "po" and not can_read_po:
+        assert_doctype_permission("Purchase Order", "read")
+    return bool(
+        can_read_po
+        and match_status == "pending"
+        and (has_po_names or not has_pr_names)
+        and source_type in ("all", "po")
+    )
+
+
 @frappe.whitelist()
 def get_pending_purchase_receipt_items(
     company: str | None = None,
@@ -3140,7 +3158,9 @@ def get_pending_purchase_receipt_items(
     has_pr_names = bool(filters.get("pr_names"))
     has_po_names = bool(filters.get("po_names"))
     include_pr = (has_pr_names or not has_po_names) and source_type in ("all", "pr")
-    include_po = match_status == "pending" and (has_po_names or not has_pr_names) and source_type in ("all", "po")
+    include_po = _should_include_unreceived_po_billing(
+        source_type, match_status, has_pr_names, has_po_names
+    )
 
     po_rows = _query_unreceived_po_billing_items(companies, filters) if include_po else []
     if not include_pr:
@@ -3301,7 +3321,9 @@ def get_pending_purchase_receipt_docs(
     has_pr_names = bool(filters.get("pr_names"))
     has_po_names = bool(filters.get("po_names"))
     include_pr = (has_pr_names or not has_po_names) and source_type in ("all", "pr")
-    include_po = match_status == "pending" and (has_po_names or not has_pr_names) and source_type in ("all", "po")
+    include_po = _should_include_unreceived_po_billing(
+        source_type, match_status, has_pr_names, has_po_names
+    )
 
     po_docs = _query_unreceived_po_billing_docs(companies, filters) if include_po else []
     if not include_pr:
@@ -5523,19 +5545,21 @@ def get_procurement_picker_overview_kpis(
               AND pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')
               AND (pri.amount - COALESCE(pri.billed_amt, 0)) > 0.01
         """, (companies,))[0][0] or 0
-        avail_expr = _unreceived_po_available_qty_expr()
-        po_sql = f"""
-            SELECT COUNT(DISTINCT po.name)
-            FROM `tabPurchase Order Item` poi
-            INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-            WHERE po.docstatus = 1
-              AND po.company IN %(companies)s
-              AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed')
-              AND po.supplier != %(no_invoice_supplier)s
-              AND COALESCE(poi.is_free_item, 0) = 0
-              AND {avail_expr} > 0.0001
-        """
-        po_count = frappe.db.sql(po_sql, {"companies": companies, "no_invoice_supplier": NO_INVOICE_SUPPLIER})[0][0] or 0
+        po_count = 0
+        if frappe.has_permission("Purchase Order", "read"):
+            avail_expr = _unreceived_po_available_qty_expr()
+            po_sql = f"""
+                SELECT COUNT(DISTINCT po.name)
+                FROM `tabPurchase Order Item` poi
+                INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
+                WHERE po.docstatus = 1
+                  AND po.company IN %(companies)s
+                  AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed')
+                  AND po.supplier != %(no_invoice_supplier)s
+                  AND COALESCE(poi.is_free_item, 0) = 0
+                  AND {avail_expr} > 0.0001
+            """
+            po_count = frappe.db.sql(po_sql, {"companies": companies, "no_invoice_supplier": NO_INVOICE_SUPPLIER})[0][0] or 0
         kpis["pr_to_pi"] = {"count": int(pr_count) + int(po_count), "label": "待开票"}
 
     if "pi_to_rr" in allowed_stages:
