@@ -56,12 +56,9 @@ _ITEM_NAMES: dict[str, str] = {
 # 升量单位：出现这些单位时，数量列本身就是升数
 _LITER_UNITS = {"升", "公升", "l", "lt", "liter", "litre", "litter"}
 
-# 形如 92 / 92# / 92号 / -10# / -10 号
-_GRADE_RE = re.compile(r"(-?\d{1,2})\s*(?:#|号)?")
-# 带标号后缀（#/号）的数字优先，避免把 ``E10 92#`` 里的 10 当成标号
-_GRADE_TAGGED_RE = re.compile(r"(-?\d{1,2})\s*(?:#|号)")
-# 裸数字：左右都不能紧贴字母或数字，避免型号里的 E10 / VI 误判
-_GRADE_BARE_RE = re.compile(r"(?<![A-Za-z0-9])(-?\d{1,2})(?![0-9])")
+# 形如 92 / 92# / 92号 / -10# / -10 号（避免命中 E10 等字母编码前缀或年份长数字）
+_EXPLICIT_GRADE_RE = re.compile(r"(?<![A-Za-z0-9])(-?\d{1,2})\s*(?:#|号)")
+_ANY_GRADE_RE = re.compile(r"(?<![A-Za-z0-9])(-?\d{1,2})(?!\d)")
 
 
 def _clean_text(*values: Any) -> str:
@@ -80,8 +77,8 @@ def _clean_text(*values: Any) -> str:
         )
         parts.append(text)
     merged = " ".join(parts)
-    # 税收分类前缀形如 *汽油* ，只保留业务名称
-    merged = re.sub(r"\*[^*]{1,12}\*", " ", merged)
+    # 税收分类前缀形如 *汽油* / *其他化学制品* ，只保留业务名称
+    merged = re.sub(r"\*[^*]{1,32}\*", " ", merged)
     return re.sub(r"\s+", " ", merged).strip()
 
 
@@ -107,34 +104,46 @@ def is_fuel_line(item_name: Any = "", spec_model: Any = "") -> bool:
     return any(keyword in text for keyword in FUEL_KEYWORDS)
 
 
-def _extract_grade_number(text: str) -> str:
-    """从文本里取标号，返回 '92' / '-10' 这样的字符串，取不到返回空串。
-
-    优先取紧跟 ``#`` / ``号`` 的数字（``E10 92#`` 取 92），其次取不紧贴字母的裸数字。
-    """
-    for pattern in (_GRADE_TAGGED_RE, _GRADE_BARE_RE):
-        match = pattern.search(text)
-        if match:
-            return match.group(1)
+def _match_candidate_number(raw_num: str, valid_numbers: Mapping[str, Any] | set[str] | None) -> str:
+    num = "0" if raw_num == "-0" else raw_num
+    if not valid_numbers:
+        return num
+    if num in valid_numbers:
+        return num
+    if num.startswith("-") and num[1:] in valid_numbers:
+        return num[1:]
     return ""
 
 
-def normalize_grade_key(value: Any) -> str:
-    """把配置里录入的油号归一成可比较的键：``92号``/``９２＃``/``-10`` -> ``92``/``-10``。"""
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    text = text.translate(
-        str.maketrans(
-            "０１２３４５６７８９＃－（）　",
-            "0123456789#-() ",
-        )
-    )
-    text = text.replace("负", "-").replace(" ", "").strip().upper()
-    extracted = _extract_grade_number(text)
-    if extracted:
-        return extracted
-    return text.replace("号", "").replace("#", "")
+def _extract_grade_number(
+    text: str,
+    valid_numbers: Mapping[str, Any] | set[str] | None = None,
+) -> str:
+    """从文本里取标号，返回 '92' / '-10' 这样的字符串，取不到返回空串。
+
+    跳过如 E10（乙醇比例前缀）等字母前缀编码，优先匹配带 ``#``/``号`` 的油号，
+    并在提供 ``valid_numbers`` 时优先返回合法油号。
+    """
+    first_explicit = ""
+    for match in _EXPLICIT_GRADE_RE.finditer(text):
+        raw_num = match.group(1)
+        if not first_explicit:
+            first_explicit = "0" if raw_num == "-0" else raw_num
+        matched = _match_candidate_number(raw_num, valid_numbers)
+        if matched:
+            return matched
+    if first_explicit and not valid_numbers:
+        return first_explicit
+
+    first_any = ""
+    for match in _ANY_GRADE_RE.finditer(text):
+        raw_num = match.group(1)
+        if not first_any:
+            first_any = "0" if raw_num == "-0" else raw_num
+        matched = _match_candidate_number(raw_num, valid_numbers)
+        if matched:
+            return matched
+    return first_explicit or first_any
 
 
 def resolve_fuel_grade(item_name: Any = "", spec_model: Any = "") -> str:
@@ -145,8 +154,8 @@ def resolve_fuel_grade(item_name: Any = "", spec_model: Any = "") -> str:
     if not fuel_type:
         return ""
     # 规格列通常只写标号（如 95#），优先在规格里取；取不到再看品名
-    number = _extract_grade_number(spec_text) or _extract_grade_number(name_text)
     table = _CANONICAL_GRADES[fuel_type]
+    number = _extract_grade_number(spec_text, table) or _extract_grade_number(name_text, table)
     if number in table:
         return table[number]
     if fuel_type == "柴油":
@@ -263,3 +272,28 @@ def normalize_fuel_mapping(row: Mapping[str, Any]) -> dict[str, Any] | None:
         tax_amount=row.get("tax_amount"),
         line_total=row.get("line_total"),
     )
+
+
+def parse_tax_rate_percent(tax_rate_text: Any = "", fallback_rate: Any = None) -> float | None:
+    """Parse VAT rate text like '13%' or '免税' into a percentage float, or None if missing."""
+    if fallback_rate not in (None, ""):
+        num = _to_float(fallback_rate)
+        if num > 0:
+            return round(num, 2)
+    raw = str(tax_rate_text or "").strip()
+    if not raw:
+        return None
+    if raw in ("免税", "不征税", "0", "0%"):
+        return 0.0
+    cleaned = raw.rstrip("%").strip()
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    return round(val, 2) if val >= 0 else None
+
+from ashan_cn_procurement.reimbursement.consolidation import (  # noqa: E402, F401
+    consolidate_fuel_invoice_items,
+    consolidate_tax_invoice_items,
+    strip_tax_category_prefix,
+)
