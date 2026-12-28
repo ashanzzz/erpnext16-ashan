@@ -44,7 +44,7 @@ PAGE_READ_DOCTYPES = {
         "Purchase Invoice",
     ),
     "material-receipt-workbench": ("Purchase Order", "Purchase Receipt"),
-    "contract-workbench": ("Purchase Order",),
+    "contract-workbench": ("Procurement Contract",),
     "monthly-settlement-picker": (
         "Purchase Order",
         "Purchase Receipt",
@@ -52,6 +52,7 @@ PAGE_READ_DOCTYPES = {
     ),
     "wire-transfer-picker": ("Purchase Invoice", "Payment Entry"),
     "reimbursement-picker": ("Reimbursement Request",),
+    "purchase-invoice-center": ("Purchase Invoice",),
     "stock-issue-workbench": ("Stock Entry",),
     "stock-ledger-workbench": ("Stock Entry",),
     "qifu-billing-workbench": ("Purchase Invoice", "Reimbursement Request", "Payment Entry"),
@@ -60,7 +61,7 @@ PAGE_READ_DOCTYPES = {
 
 PAGE_MODULE_POLICY = {
     "tax-invoice-center": ("tax_invoice", ("Tax Invoice",)),
-    "meal-settlement-workbench": ("payroll", ("Ashan Monthly Meal Settlement", "Purchase Invoice")),
+    "meal-settlement-workbench": ("payroll", ("Ashan Monthly Meal Settlement",)),
     "qifu-hr-salary-workbench": ("payroll", ()),
     "jizhong-hr-salary-workbench": ("payroll", ()),
     "property-settlement-workbench": ("property", ("Property Monthly Settlement",)),
@@ -70,6 +71,23 @@ PAGE_MODULE_POLICY = {
     "environmental-management": ("compliance", ("Environmental Compliance Item",)),
     "special-equipment-center": ("compliance", ("Special Equipment",)),
 }
+
+COMPANY_SPECIFIC_PAGES = {
+    "qifu-billing-workbench": "天津祺富机械加工有限公司",
+    "qifu-hr-salary-workbench": "天津祺富机械加工有限公司",
+    "jizhong-billing-workbench": "天津吉众科技有限公司",
+    "jizhong-hr-salary-workbench": "天津吉众科技有限公司",
+}
+
+
+def _is_company_allowed_for_item(user: str, target_company: str) -> bool:
+    """Ensure company-bound sidebar entries stay hidden when user lacks that company scope."""
+    from ashan_cn_procurement.services.authorization_service import get_allowed_companies
+
+    allowed = get_allowed_companies(user)
+    if allowed is None:
+        return True
+    return target_company in allowed
 
 
 def _can_read_any(doctypes: tuple[str, ...]) -> bool:
@@ -104,15 +122,19 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
 
         if link_to and not can_access_page(link_to, "read", user=user):
             return False
+        if link_to in COMPANY_SPECIFIC_PAGES and not _is_company_allowed_for_item(
+            user, COMPANY_SPECIFIC_PAGES[link_to]
+        ):
+            return False
         if link_to in PAGE_READ_DOCTYPES:
             return _can_read_any(PAGE_READ_DOCTYPES[link_to])
         if link_to == "monthly-closing-center":
             return (
                 any(
                     can_module_access(mod, "read", user=user)
-                    for mod in ("payroll", "oil_card", "property", "tax_invoice")
+                    for mod in ("payroll", "oil_card", "property", "tax_invoice", "compliance")
                 )
-                or _can_read_any(("Purchase Invoice",))
+                or _can_read_any(("Monthly Invoice Closing", "Ashan Monthly Meal Settlement"))
             )
         if link_to in PAGE_MODULE_POLICY:
             module_key, fallback_doctypes = PAGE_MODULE_POLICY[link_to]
@@ -122,7 +144,14 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
         return True
 
     if link_type == "DocType" and link_to:
-        return bool(frappe.db.exists("DocType", link_to) and frappe.has_permission(link_to, "read"))
+        if not (frappe.db.exists("DocType", link_to) and frappe.has_permission(link_to, "read")):
+            return False
+        filters_text = str(item.get("filters") or "")
+        if "%祺富%" in filters_text and not _is_company_allowed_for_item(user, "天津祺富机械加工有限公司"):
+            return False
+        if "%吉众%" in filters_text and not _is_company_allowed_for_item(user, "天津吉众科技有限公司"):
+            return False
+        return True
 
     if link_type == "Report" and link_to:
         ref_doctype = frappe.db.get_value("Report", link_to, "ref_doctype")
@@ -182,6 +211,89 @@ def get_website_user_home_page(user):
     return resolve_login_home_route(roles, user=user).lstrip("/")
 
 
+def _process_business_sidebar(
+    sidebar_name: str,
+    sidebar: dict,
+    *,
+    user: str,
+    is_system_manager: bool,
+    home_route: str,
+) -> bool:
+    """Filter and normalize one business sidebar payload in place."""
+    is_business_sidebar = (
+        sidebar_name.lower() in BUSINESS_SIDEBAR_NAMES
+        or str(sidebar.get("module") or "").lower() == "ashan cn procurement"
+    )
+    if is_business_sidebar:
+        sidebar["title"] = "我的业务"
+        sidebar["label"] = "我的业务"
+
+    items = sidebar.get("items", [])
+    new_items = []
+    has_lease_bench = any(
+        "lease-settlement-workbench" in str(item.get("link_to", ""))
+        or "lease-settlement-workbench" in str(item.get("url", ""))
+        for item in items
+    )
+
+    for item in items:
+        link_to = str(item.get("link_to", ""))
+        url = str(item.get("url", ""))
+
+        # Property Charge Rate was merged into Property Lease.
+        if (
+            link_to == "Property Charge Rate"
+            or "property-charge-rate" in url
+            or item.get("label") == "收费标准版本"
+        ):
+            continue
+
+        # Underlying Tax Invoice DocTypes are consolidated inside tax-invoice-center.
+        if (
+            link_to in {"Tax Invoice", "Tax Invoice Import Batch", "Tax Invoice Settings"}
+            or item.get("label") in {"税局发票档案", "发票导入批次", "发票匹配设置"}
+        ):
+            continue
+
+        if not is_system_manager and is_business_sidebar:
+            if item.get("label") == SYSTEM_MANAGEMENT_LABEL or url in SYSTEM_MANAGEMENT_URLS:
+                continue
+
+        if is_business_sidebar and not _can_view_sidebar_item(
+            item, user=user, is_system_manager=is_system_manager, home_route=home_route
+        ):
+            continue
+
+        if is_business_sidebar and item.get("type") == "Section Break":
+            # Keep native section icons visible in both expanded mode and collapsed rail.
+            item["show_arrow"] = 0
+            if item.get("label") == "销售与收款" and item.get("icon") == "shopping-cart":
+                item["icon"] = "trending-up"
+
+        if "property-settlement-workbench" in link_to or "property-settlement-workbench" in url:
+            item["label"] = "水电费月结工作台"
+            new_items.append(item)
+            if not has_lease_bench:
+                new_items.append({
+                    "label": "房租与物业费工作台",
+                    "link_type": "Page",
+                    "type": "Link",
+                    "link_to": "lease-settlement-workbench",
+                    "url": "/desk/lease-settlement-workbench",
+                    "child": 1,
+                    "collapsible": 0,
+                    "indent": 0,
+                    "keep_closed": 0,
+                    "show_arrow": 0,
+                    "doctype": "Workspace Sidebar Item",
+                })
+        else:
+            new_items.append(item)
+
+    sidebar["items"] = _prune_empty_sections(new_items) if is_business_sidebar else new_items
+    return is_business_sidebar
+
+
 def boot_session(bootinfo):
     """Inject work context and permission-filtered business navigation metadata."""
     user = frappe.session.user
@@ -204,75 +316,30 @@ def boot_session(bootinfo):
     # client routing adapter in ashan_cn_sidebar_v2.js.
     bootinfo.home_page = "oil-card-ledger" if home_route == "/desk/oil-card-ledger" else "desktop"
 
+    # Frappe 16.62+ serves sidebars via bootinfo.module_sidebars.
+    module_sidebars = bootinfo.get("module_sidebars") or {}
+    for sidebar_name, sidebar in list(module_sidebars.items()):
+        if not isinstance(sidebar, dict) or "items" not in sidebar:
+            continue
+        is_business_sidebar = _process_business_sidebar(
+            sidebar_name,
+            sidebar,
+            user=user,
+            is_system_manager=is_system_manager,
+            home_route=home_route,
+        )
+        if is_business_sidebar and not any(
+            item.get("type") == "Link" for item in (sidebar.get("items") or [])
+        ):
+            module_sidebars.pop(sidebar_name, None)
+
     for sidebar_name, sidebar in (bootinfo.get("workspace_sidebar_item") or {}).items():
         if not isinstance(sidebar, dict) or "items" not in sidebar:
             continue
-
-        is_business_sidebar = sidebar_name.lower() in BUSINESS_SIDEBAR_NAMES
-        if is_business_sidebar:
-            sidebar["title"] = "我的业务"
-            sidebar["label"] = "我的业务"
-
-        items = sidebar.get("items", [])
-        new_items = []
-        has_lease_bench = any(
-            "lease-settlement-workbench" in str(item.get("link_to", ""))
-            or "lease-settlement-workbench" in str(item.get("url", ""))
-            for item in items
+        _process_business_sidebar(
+            sidebar_name,
+            sidebar,
+            user=user,
+            is_system_manager=is_system_manager,
+            home_route=home_route,
         )
-
-        for item in items:
-            link_to = str(item.get("link_to", ""))
-            url = str(item.get("url", ""))
-
-            # Property Charge Rate was merged into Property Lease.
-            if (
-                link_to == "Property Charge Rate"
-                or "property-charge-rate" in url
-                or item.get("label") == "收费标准版本"
-            ):
-                continue
-
-            # Underlying Tax Invoice DocTypes are consolidated inside tax-invoice-center.
-            if (
-                link_to in {"Tax Invoice", "Tax Invoice Import Batch", "Tax Invoice Settings"}
-                or item.get("label") in {"税局发票档案", "发票导入批次", "发票匹配设置"}
-            ):
-                continue
-
-            if not is_system_manager and is_business_sidebar:
-                if item.get("label") == SYSTEM_MANAGEMENT_LABEL or url in SYSTEM_MANAGEMENT_URLS:
-                    continue
-
-            if is_business_sidebar and not _can_view_sidebar_item(
-                item, user=user, is_system_manager=is_system_manager, home_route=home_route
-            ):
-                continue
-
-            if is_business_sidebar and item.get("type") == "Section Break":
-                # Keep native section icons visible in both expanded mode and collapsed rail.
-                item["show_arrow"] = 0
-                if item.get("label") == "销售与收款" and item.get("icon") == "shopping-cart":
-                    item["icon"] = "trending-up"
-
-            if "property-settlement-workbench" in link_to or "property-settlement-workbench" in url:
-                item["label"] = "水电费月结工作台"
-                new_items.append(item)
-                if not has_lease_bench:
-                    new_items.append({
-                        "label": "房租与物业费工作台",
-                        "link_type": "Page",
-                        "type": "Link",
-                        "link_to": "lease-settlement-workbench",
-                        "url": "/desk/lease-settlement-workbench",
-                        "child": 1,
-                        "collapsible": 0,
-                        "indent": 0,
-                        "keep_closed": 0,
-                        "show_arrow": 0,
-                        "doctype": "Workspace Sidebar Item",
-                    })
-            else:
-                new_items.append(item)
-
-        sidebar["items"] = _prune_empty_sections(new_items) if is_business_sidebar else new_items
