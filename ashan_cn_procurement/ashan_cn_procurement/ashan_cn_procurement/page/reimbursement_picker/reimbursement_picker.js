@@ -50,6 +50,28 @@ function format_currency(val) {
     return `¥ ${flt(val || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function format_rate_value(val, maxDecimals = 9) {
+    if (window.AshanUI && typeof AshanUI.formatRateValue === "function") {
+        return AshanUI.formatRateValue(val, maxDecimals);
+    }
+    const num = parseFloat(val);
+    if (isNaN(num) || Math.abs(num) < 1e-12) return "0.00";
+    let s = num.toFixed(maxDecimals);
+    s = s.replace(/0+$/, "");
+    const parts = s.split(".");
+    return `${parts[0]}.${(parts[1] || "").padEnd(2, "0")}`;
+}
+
+function format_rate_display(val, maxDecimals = 9) {
+    if (window.AshanUI && typeof AshanUI.formatRate === "function") {
+        return AshanUI.formatRate(val, true, maxDecimals);
+    }
+    const raw = format_rate_value(val, maxDecimals);
+    const parts = raw.split(".");
+    const grouped = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return `¥ ${grouped}.${parts[1] || "00"}`;
+}
+
 function flash_field_error($el, msg) {
     if (!$el || !$el.length) return;
     $el.addClass("reim-field-flash-error");
@@ -217,9 +239,58 @@ class ReimbursementPicker {
             }
         } catch (err) {
             console.error("Failed to consume incoming settlement route options:", err);
-            frappe.msgprint(err?.message || __("预加载整算数据失败"));
+            this.show_tax_resolve_error(err, __("预加载整算数据失败"));
         } finally {
             this._consuming_incoming_route = false;
+        }
+    }
+
+    extract_server_error_message(err) {
+        if (err && err.message) return String(err.message);
+        const raw = (err && err._server_messages) || (err && err.responseJSON && err.responseJSON._server_messages);
+        if (!raw) return "";
+        try {
+            const arr = typeof raw === "string" ? JSON.parse(raw) : raw;
+            if (!Array.isArray(arr)) return String(raw);
+            return arr
+                .map((item) => {
+                    try {
+                        const obj = typeof item === "string" ? JSON.parse(item) : item;
+                        return (obj && obj.message) ? obj.message : String(item);
+                    } catch (e) {
+                        return String(item);
+                    }
+                })
+                .filter(Boolean)
+                .join("\n");
+        } catch (e) {
+            return String(raw);
+        }
+    }
+
+    show_tax_resolve_error(err, fallbackMsg) {
+        const msgText = this.extract_server_error_message(err) || fallbackMsg;
+        if (/整算设置|油号|物料映射|Tax Invoice Settings/.test(msgText)) {
+            frappe.msgprint({
+                title: __("缺少成品油物料映射"),
+                indicator: "orange",
+                message: msgText,
+                primary_action_label: __("前往油号物料设置"),
+                primary_action: () => {
+                    if (frappe.msg_dialog) frappe.msg_dialog.hide();
+                    if (window.AshanUI?.workspaceDrawer?.isOpen?.()) {
+                        window.AshanUI.workspaceDrawer.close();
+                    }
+                    frappe.set_route("Form", "Tax Invoice Settings");
+                },
+            });
+            return;
+        }
+        const hasServerMsgs = Boolean(
+            (err && err._server_messages) || (err && err.responseJSON && err.responseJSON._server_messages)
+        );
+        if (!hasServerMsgs) {
+            frappe.msgprint(msgText);
         }
     }
 
@@ -259,7 +330,7 @@ class ReimbursementPicker {
     async preload_master_data() {
         try {
             const [itemRes, suppRes, payeeRes] = await Promise.all([
-                frappe.call({ method: REIM_API.search_items, args: { txt: "", limit: 100 } }),
+                frappe.call({ method: REIM_API.search_items, args: { txt: "", limit: 1000 } }),
                 frappe.call({ method: REIM_API.search_suppliers, args: { txt: "", limit: 500 } }),
                 frappe.call({ method: REIM_API.get_payees, args: { txt: "", limit: 200 } }),
             ]);
@@ -381,6 +452,7 @@ class ReimbursementPicker {
                         <button type="button" class="picker-btn-secondary reim-v2-hidden" id="reim-batch-delete-btn">
                             <span>批量删除</span>
                         </button>
+                        <button type="button" class="picker-btn-secondary" id="reim-fuel-settings-btn">油号物料设置</button>
                         <button type="button" class="picker-btn-secondary" id="reim-manage-payees-btn">报销人管理</button>
                         <button type="button" class="picker-btn-secondary" id="reim-refresh-btn">刷新</button>
                         <button type="button" class="picker-btn-primary" id="reim-open-create-modal-btn">
@@ -514,6 +586,10 @@ class ReimbursementPicker {
             me.sync_status_btn_ui();
             me.clear_selection();
             me.load_rows();
+        });
+
+        $("#reim-fuel-settings-btn").on("click", () => {
+            frappe.set_route("Form", "Tax Invoice Settings");
         });
 
         $("#reim-manage-payees-btn").on("click", () => {
@@ -1190,7 +1266,7 @@ class ReimbursementPicker {
                 <td class="picker-col-spec col-w-spec">${esc(r.spec || "-")}</td>
                 <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.qty).toFixed(2)}</strong></td>
                 <td class="picker-col-uom ashan-cell-center">${esc(r.uom || "个")}</td>
-                <td class="picker-col-rate picker-money-cell">${format_currency(r.rate)}</td>
+                <td class="picker-col-rate picker-money-cell">${format_rate_display(r.rate)}</td>
                 <td class="picker-col-status ashan-cell-center">${flt(r.tax_rate)}%</td>
                 <td class="picker-col-money picker-money-cell">${format_currency(r.tax_amount)}</td>
                 <td class="picker-col-money picker-money-cell"><strong>${format_currency(r.total_amount || r.amount)}</strong></td>
@@ -1434,7 +1510,7 @@ class ReimbursementPicker {
                     <td>${esc(item.spec || "-")}</td>
                     <td class="ashan-cell-center">${esc(item.uom || "-")}</td>
                     <td class="ashan-cell-right">${flt(item.qty).toFixed(2)}</td>
-                    <td class="ashan-cell-right">${format_currency(item.rate)}</td>
+                    <td class="ashan-cell-right">${format_rate_display(item.rate)}</td>
                     <td class="ashan-cell-center">${flt(item.tax_rate).toFixed(2)}%</td>
                     <td class="ashan-cell-right">${format_currency(item.amount)}</td>
                     <td class="ashan-cell-right">${format_currency(item.tax_amount)}</td>
@@ -1446,6 +1522,16 @@ class ReimbursementPicker {
             const suppDisplay = invoice.supplier === "其他供应商" && invoice.tax_seller_name
                 ? `${invoice.supplier}（原票销方：${invoice.tax_seller_name}）`
                 : (invoice.supplier || "-");
+            const isNoInvCard = Boolean(invoice.is_no_invoice || invoice.invoice_type === "无发票");
+            let invPdfControlHtml = "";
+            if (!isNoInvCard) {
+                if (invoice.has_pdf && invoice.tax_invoice_pdf) {
+                    invPdfControlHtml = `<button type="button" class="reim-btn-inline-pdf reim-detail-view-pdf" data-pdf="${esc(invoice.tax_invoice_pdf)}" data-inv="${esc(invoice.invoice_no || "")}" title="点击预览税局原始发票 PDF">查看原票</button>`;
+                } else {
+                    const missHint = invoice.pdf_missing_reason || "缺少发票 PDF 原件";
+                    invPdfControlHtml = `<span class="reim-inv-pdf-missing-tag" title="${esc(missHint)}">缺原票PDF</span>`;
+                }
+            }
 
             return `
                 <div class="reim-inv-card">
@@ -1454,7 +1540,10 @@ class ReimbursementPicker {
                             <span class="reim-inv-badge">发票 #${invoiceIndex + 1}</span>
                             <span class="font-bold text-slate-800 text-sm">${esc(invoice.invoice_no || "无发票")}</span>
                         </div>
-                        <span class="ashan-reim-inv-header-total">小计 ${format_currency(invoiceSubtotal)}</span>
+                        <div class="reim-inv-card-header-right">
+                            ${invPdfControlHtml}
+                            <span class="ashan-reim-inv-header-total">小计 ${format_currency(invoiceSubtotal)}</span>
+                        </div>
                     </div>
                     <div class="ashan-reim-inv-meta-strip">
                         <span class="ashan-reim-inv-meta-pair">
@@ -1563,6 +1652,25 @@ class ReimbursementPicker {
             `;
         }
 
+        const bundle = data.invoice_print_bundle || {};
+        const hasRealInvoices = Boolean(bundle.has_real_invoices);
+        const canPrintWithInvoices = Boolean(canPrint && hasRealInvoices && bundle.can_print_with_invoices);
+        let bundleHeaderStatusHtml = "";
+        let bundleAlertHtml = "";
+        if (hasRealInvoices) {
+            if (bundle.can_print_with_invoices) {
+                const noInvSuffix = Number(bundle.no_invoice_count || 0) > 0
+                    ? `（另有 ${bundle.no_invoice_count} 项无发票明细）`
+                    : "";
+                bundleHeaderStatusHtml = `<span class="reim-inv-bundle-status is-ready">原票已齐备：${bundle.unique_pdf_count || bundle.ready_invoice_count || 0} 张 PDF 可连同打印${esc(noInvSuffix)}</span>`;
+            } else {
+                const missCnt = Number(bundle.missing_invoice_count || 0);
+                const statusLabel = bundle.permission_denied ? "缺少税局发票权限（禁止连同打印）" : `缺 ${missCnt} 张原票（禁止连同打印）`;
+                bundleHeaderStatusHtml = `<span class="reim-inv-bundle-status is-missing">${esc(statusLabel)}</span>`;
+                bundleAlertHtml = `<div class="reim-inv-bundle-alert" role="alert">${esc(bundle.blocked_reason || "缺少发票原件，禁止连同发票打印。")}</div>`;
+            }
+        }
+
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
             title: __("整算申请明细 · {0}", [data.rr_name]),
             badgesHtml: statusBadge,
@@ -1667,7 +1775,9 @@ class ReimbursementPicker {
                                 <div class="reim-invoice-section-title">
                                     <strong>发票明细（共 ${(data.invoices || []).length} 张）</strong>
                                 </div>
+                                ${bundleHeaderStatusHtml}
                             </div>
+                            ${bundleAlertHtml}
                             <div class="reim-inv-flow-container">
                                 ${invoiceHtml}
                             </div>
@@ -1714,6 +1824,10 @@ class ReimbursementPicker {
             ${canPrint ? `
                 <button type="button" class="ashan-btn ${printBtnVariant}" id="btn-detail-print">打印单据</button>
             ` : ""}
+            ${(canPrint && hasRealInvoices) ? `
+                <button type="button" class="ashan-btn ashan-btn-secondary" id="btn-detail-print-with-invoices" title="${esc(canPrintWithInvoices ? `合并打印整算单与 ${bundle.unique_pdf_count || bundle.ready_invoice_count || 0} 张发票原件` : (bundle.blocked_reason || "缺少发票原件，禁止连同发票打印"))}" ${canPrintWithInvoices ? "" : "disabled"}>连同发票打印</button>
+                <button type="button" class="ashan-btn ashan-btn-secondary" id="btn-detail-print-invoices-only" title="${esc(canPrintWithInvoices ? `单独合并打印本单内 ${bundle.unique_pdf_count || bundle.ready_invoice_count || 0} 张发票原件（不计入整算单打印次数）` : (bundle.blocked_reason || "缺少发票原件，禁止打印发票合集"))}" ${canPrintWithInvoices ? "" : "disabled"}>仅打印发票</button>
+            ` : ""}
             ${canEdit ? `
                 <button type="button" class="ashan-btn ashan-btn-secondary" id="btn-detail-edit">${isDraft ? "编辑草稿" : "修改单据"}</button>
             ` : ""}
@@ -1725,19 +1839,34 @@ class ReimbursementPicker {
 
         d.footer.find("#btn-detail-close").on("click", () => d.hide());
         if (canPrint) {
+            const handlePrintedUpdate = (printRes) => {
+                const updatedBadge = AshanUI.formatPrintCountBadge(printRes.print_count, data.docstatus);
+                d.$wrapper.find(".ashan-detail-print-badge").html(updatedBadge);
+                d.$wrapper.find("#detail-strip-print-badge").html(updatedBadge);
+                d.$wrapper.find("#detail-strip-print-meta").text(buildPrintMetaText(printRes));
+                const cnt = Math.max(0, parseInt(printRes.print_count || 0, 10) || 0);
+                d.$wrapper.find("#detail-overview-print-val").text(cnt > 0 ? `已打印 ${cnt} 次` : "未打印");
+                self.refresh_all({ syncSidebar: false });
+            };
             d.footer.find("#btn-detail-print").on("click", () => {
                 AshanUI.openReimbursementPrintPreview(data, {
-                    onPrinted: (printRes) => {
-                        const updatedBadge = AshanUI.formatPrintCountBadge(printRes.print_count, data.docstatus);
-                        d.$wrapper.find(".ashan-detail-print-badge").html(updatedBadge);
-                        d.$wrapper.find("#detail-strip-print-badge").html(updatedBadge);
-                        d.$wrapper.find("#detail-strip-print-meta").text(buildPrintMetaText(printRes));
-                        const cnt = Math.max(0, parseInt(printRes.print_count || 0, 10) || 0);
-                        d.$wrapper.find("#detail-overview-print-val").text(cnt > 0 ? `已打印 ${cnt} 次` : "未打印");
-                        self.refresh_all({ syncSidebar: false });
-                    },
+                    onPrinted: handlePrintedUpdate,
                 });
             });
+            if (canPrintWithInvoices) {
+                d.footer.find("#btn-detail-print-with-invoices").on("click", () => {
+                    AshanUI.openReimbursementPrintPreview(data, {
+                        includeInvoices: true,
+                        onPrinted: handlePrintedUpdate,
+                    });
+                });
+                d.footer.find("#btn-detail-print-invoices-only").on("click", () => {
+                    AshanUI.openReimbursementPrintPreview(data, {
+                        invoicesOnly: true,
+                        onPrinted: handlePrintedUpdate,
+                    });
+                });
+            }
         }
         if (canEdit) {
             d.footer.find("#btn-detail-edit").on("click", () => {
@@ -1760,6 +1889,13 @@ class ReimbursementPicker {
 
         const $drawer = d.$wrapper;
         AshanUI.bindHoverTooltip($drawer);
+        $drawer.on("click.wsContent", ".reim-detail-view-pdf", function () {
+            const pdfUrl = $(this).attr("data-pdf") || "";
+            const invNo = $(this).attr("data-inv") || "";
+            if (pdfUrl && window.AshanUI && typeof AshanUI.openPdfPreviewDialog === "function") {
+                AshanUI.openPdfPreviewDialog(pdfUrl, `发票原件 · ${invNo || "PDF"}`);
+            }
+        });
         $drawer.on("change.wsContent", "#detail-reim-collapse-in-bill", function () {
             const $chk = $(this);
             const nextVal = $chk.is(":checked") ? 1 : 0;
@@ -2438,13 +2574,14 @@ class ReimbursementPicker {
                             <span class="reim-batch-label">统一物料</span>
                             <span class="reim-batch-code-pill is-empty" id="reim-batch-item-code-display">未选</span>
                             <div class="picker-suggest-wrapper reim-batch-item-wrap">
-                                <input type="text" id="reim-batch-item-input" class="reim-v2-input-control reim-batch-item-input" placeholder="输入或选择统一物料..." autocomplete="off" />
+                                <input type="text" id="reim-batch-item-input" class="reim-v2-input-control reim-batch-item-input" placeholder="输入物料编号、名称或规格..." autocomplete="off" />
                                 <div class="picker-suggest-dropdown" id="reim-batch-item-dd"></div>
                                 <input type="hidden" id="reim-batch-item-code" />
                                 <input type="hidden" id="reim-batch-item-name" />
                                 <input type="hidden" id="reim-batch-item-spec" />
                                 <input type="hidden" id="reim-batch-item-uom" />
                             </div>
+                            <span class="reim-batch-spec-hint is-hidden" id="reim-batch-item-spec-hint"></span>
                             <button type="button" class="reim-btn-secondary-inline" id="reim-btn-batch-fill-empty-item" title="仅填入当前尚未选择物料的无采购流程明细行">填入未选物料行</button>
                             <button type="button" class="reim-btn-secondary-inline" id="reim-btn-batch-overwrite-item" title="将全部无采购流程明细行替换为所选物料（已关联采购发票明细保持锁定）">覆盖全部无流程行</button>
                         </div>
@@ -2562,33 +2699,16 @@ class ReimbursementPicker {
             const $card = $(this).closest(".reim-inv-card");
             const wasUnmatched = $card.attr("data-tax-seller-matched") === "0";
             const wasAddChecked = $card.find(".reim-add-tax-supp-check").is(":checked");
-            const fuelRows = $card.find("tr[data-fuel-locked='1']").length;
-            const doUnlink = () => {
-                me.set_card_tax_lock_state($card, false);
-                // 解除关联后该行不再是税票派生行：来源标识与锁定态一并清除，避免 UI/落库状态不一致
-                $card.find("tr").removeAttr("data-source-tax-invoice data-source-tax-item data-fuel-locked");
-                $card.find("tr").each(function () {
-                    $(this).find(".modal-row-item, .modal-row-spec, .modal-row-uom, .modal-row-qty, .modal-row-rate, .modal-row-tax-rate, .modal-row-amount-input, .modal-row-tax-amount-input, .modal-row-line-total-input, .modal-row-remark")
-                        .prop("disabled", false).prop("readonly", false);
-                });
-                if (wasUnmatched && wasAddChecked) {
-                    $card.find(".modal-inv-supplier-input").val("其他供应商");
-                }
-                me.recalculate_all();
-                me.mark_creation_dirty();
-                frappe.show_alert({
-                    message: __("已解除税局发票关联，可手动调整或重新匹配尾号。"),
-                    indicator: "blue",
-                }, 4);
-            };
-            if (fuelRows) {
-                frappe.confirm(
-                    __("该发票含 {0} 行税局成品油明细。解除关联后这些明细将变为可手工编辑，且不再校验税票 1:1。确认解除？", [fuelRows]),
-                    doUnlink
-                );
-                return;
+            me.set_card_tax_lock_state($card, false);
+            if (wasUnmatched && wasAddChecked) {
+                $card.find(".modal-inv-supplier-input").val("其他供应商");
             }
-            doUnlink();
+            me.recalculate_all();
+            me.mark_creation_dirty();
+            frappe.show_alert({
+                message: __("已解除税局发票关联，可手动调整或重新匹配尾号。"),
+                indicator: "blue",
+            }, 4);
         });
 
         $wrapper.on("change", ".reim-add-tax-supp-check", function () {
@@ -2917,7 +3037,7 @@ class ReimbursementPicker {
                 $noInput.val("").prop("placeholder", "无发票 (系统自动编号)").prop("disabled", true);
                 $noReq.addClass("reim-v2-hidden");
                 $card.find(".modal-inv-tbody tr").each(function () {
-                    if (!me.is_row_fuel_locked($(this))) {
+                    if (!me.is_row_fuel_locked($(this)) && $(this).attr("data-is-free-item") !== "1") {
                         $(this).find(".modal-row-tax-rate").val("0").prop("disabled", true);
                     }
                 });
@@ -2926,7 +3046,7 @@ class ReimbursementPicker {
                 $noReq.removeClass("reim-v2-hidden");
                 // 普通发票允许填写税率，默认设为 1%
                 $card.find(".modal-inv-tbody tr").each(function () {
-                    if (me.is_row_fuel_locked($(this))) return;
+                    if (me.is_row_fuel_locked($(this)) || $(this).attr("data-is-free-item") === "1") return;
                     const $trInput = $(this).find(".modal-row-tax-rate").prop("disabled", false);
                     if ($trInput.val() === "0" || $trInput.val() === "13" || !$trInput.val()) {
                         $trInput.val("1");
@@ -2937,7 +3057,7 @@ class ReimbursementPicker {
                 $noReq.removeClass("reim-v2-hidden");
                 // 专用发票默认 13%
                 $card.find(".modal-inv-tbody tr").each(function () {
-                    if (me.is_row_fuel_locked($(this))) return;
+                    if (me.is_row_fuel_locked($(this)) || $(this).attr("data-is-free-item") === "1") return;
                     const $trInput = $(this).find(".modal-row-tax-rate").prop("disabled", false);
                     if ($trInput.val() === "0" || $trInput.val() === "1" || !$trInput.val()) {
                         $trInput.val("13");
@@ -2946,7 +3066,7 @@ class ReimbursementPicker {
             }
 
             $card.find(".modal-inv-tbody tr").each(function () {
-                if (!me.is_row_fuel_locked($(this))) {
+                if (!me.is_row_fuel_locked($(this)) && $(this).attr("data-is-free-item") !== "1") {
                     me.handle_row_calc("tax_rate", $(this), invId);
                 }
             });
@@ -3035,21 +3155,32 @@ class ReimbursementPicker {
 
             const renderItemDropdown = (list) => {
                 let ddHtml = "";
-                (list || []).slice(0, 15).forEach((it) => {
-                    ddHtml += `
-                        <div class="picker-suggest-item reim-suggest-item-entry"
-                             data-code="${frappe.utils.escape_html(it.item_code)}"
-                             data-name="${frappe.utils.escape_html(it.item_name)}"
-                             data-spec="${frappe.utils.escape_html(it.spec || '')}"
-                             data-uom="${frappe.utils.escape_html(it.uom || '个')}"
-                             data-rate="${it.rate || 0}">
-                            <div class="picker-suggest-main">
-                                <span class="picker-suggest-code">${frappe.utils.escape_html(it.item_code)}</span>
-                                <span class="picker-suggest-name">${frappe.utils.escape_html(it.item_name)} (${it.uom || '个'})</span>
+                (list || []).slice(0, 25).forEach((it) => {
+                    ddHtml += window.AshanUI?.renderItemSuggestEntry
+                        ? window.AshanUI.renderItemSuggestEntry(it, {
+                            entryClass: "reim-suggest-item-entry",
+                            formatRate: format_rate_display,
+                        })
+                        : `
+                            <div class="picker-suggest-item reim-suggest-item-entry"
+                                 data-code="${frappe.utils.escape_html(it.item_code)}"
+                                 data-name="${frappe.utils.escape_html(it.item_name)}"
+                                 data-spec="${frappe.utils.escape_html(it.spec || '')}"
+                                 data-uom="${frappe.utils.escape_html(it.uom || '个')}"
+                                 data-rate="${it.rate || 0}">
+                                <div class="picker-suggest-main">
+                                    <div class="picker-suggest-main-row">
+                                        <span class="picker-suggest-code">${frappe.utils.escape_html(it.item_code)}</span>
+                                        <span class="picker-suggest-name">${frappe.utils.escape_html(it.item_name)} (${frappe.utils.escape_html(it.uom || '个')})</span>
+                                    </div>
+                                    <div class="picker-suggest-spec-row">
+                                        <span class="picker-suggest-spec-label">规格：</span>
+                                        <span class="picker-suggest-spec-val">${frappe.utils.escape_html(it.spec || '未维护规格')}</span>
+                                    </div>
+                                </div>
+                                <div class="picker-suggest-price">${format_rate_display(it.rate || 0)}</div>
                             </div>
-                            <div class="picker-suggest-price">¥ ${flt(it.rate || 0).toFixed(2)}</div>
-                        </div>
-                    `;
+                        `;
                 });
 
                 ddHtml += `
@@ -3058,33 +3189,79 @@ class ReimbursementPicker {
                     </div>
                 `;
 
-                $dd.html(ddHtml).addClass("is-open");
+                $dd.addClass("is-item-suggest").html(ddHtml).addClass("is-open");
 
-                const rect = $input[0].getBoundingClientRect();
-                $dd.css({
-                    top: (rect.bottom + 2) + "px",
-                    left: rect.left + "px",
-                    width: Math.max(rect.width, 360) + "px",
-                });
+                if (window.AshanUI?.positionFloatingDropdown) {
+                    window.AshanUI.positionFloatingDropdown($input, $dd, { minWidth: 460, maxWidth: 640, preferredMaxHeight: 260 });
+                } else {
+                    const rect = $input[0].getBoundingClientRect();
+                    const desiredWidth = Math.max(rect.width, 460);
+                    const maxLeft = Math.max(8, window.innerWidth - desiredWidth - 12);
+                    const spaceBelow = window.innerHeight - rect.bottom - 12;
+                    const spaceAbove = rect.top - 12;
+                    if (spaceBelow < 180 && spaceAbove > spaceBelow) {
+                        $dd.css({
+                            top: "auto",
+                            bottom: (window.innerHeight - rect.top + 2) + "px",
+                            left: Math.min(rect.left, maxLeft) + "px",
+                            width: desiredWidth + "px",
+                            maxHeight: Math.max(120, Math.min(260, spaceAbove - 4)) + "px",
+                        });
+                    } else {
+                        $dd.css({
+                            top: (rect.bottom + 2) + "px",
+                            bottom: "auto",
+                            left: Math.min(rect.left, maxLeft) + "px",
+                            width: desiredWidth + "px",
+                            maxHeight: Math.max(120, Math.min(260, spaceBelow - 4)) + "px",
+                        });
+                    }
+                }
+            };
+
+            const scoreCatalogItem = (it, queryLower) => {
+                if (!it) return 0;
+                const code = String(it.item_code || "").toLowerCase();
+                const name = String(it.item_name || "").toLowerCase();
+                const spec = String(it.spec || "").toLowerCase();
+                const combined = `${code} ${name} ${spec}`.replace(/[\s()（）\-_·]+/g, "");
+                if (!queryLower) return 1;
+                if (code === queryLower) return 120;
+                if (code.includes(queryLower)) return 90;
+                if (name.includes(queryLower)) return 75;
+                if (spec.includes(queryLower)) return 70;
+                const cleanQuery = queryLower.replace(/[\s()（）\-_·]+/g, "");
+                if (cleanQuery && combined.includes(cleanQuery)) return 65;
+                // Tokenize across CJK runs and ASCII/digit model words (e.g. "浸渗剂（含固化剂）95-2000RS")
+                const tokens = queryLower.match(/[a-z0-9]+(?:-[a-z0-9]+)*|[\u4e00-\u9fa5]{2,}/g) || [];
+                if (!tokens.length) return 0;
+                let hits = 0;
+                for (const tk of tokens) {
+                    if (code.includes(tk) || name.includes(tk) || spec.includes(tk)) {
+                        hits += 1;
+                    }
+                }
+                return hits > 0 ? (hits === tokens.length ? 60 : hits * 20) : 0;
             };
 
             clearTimeout(itemSuggestTimer);
             itemSuggestTimer = setTimeout(async () => {
-                const localMatched = me.cached_items.filter((it) => {
-                    if (!val) return true;
-                    return (it.item_code && it.item_code.toLowerCase().includes(val)) ||
-                           (it.item_name && it.item_name.toLowerCase().includes(val)) ||
-                           (it.spec && it.spec.toLowerCase().includes(val));
+                const scoredLocal = [];
+                (me.cached_items || []).forEach((it) => {
+                    const s = scoreCatalogItem(it, val);
+                    if (s > 0) scoredLocal.push({ it, score: s });
                 });
+                scoredLocal.sort((a, b) => b.score - a.score || String(a.it.item_code || "").localeCompare(String(b.it.item_code || "")));
+                const localMatched = scoredLocal.map((x) => x.it);
 
                 if (rawVal && localMatched.length < 5) {
                     try {
                         const res = await frappe.call({
                             method: REIM_API.search_items,
-                            args: { txt: rawVal, limit: 20 },
+                            args: { txt: rawVal, limit: 25 },
                         });
                         if ($input.val().trim() !== rawVal) return;
-                        if (res && Array.isArray(res.message)) {
+                        if (res && Array.isArray(res.message) && res.message.length) {
                             res.message.forEach((it) => {
                                 if (!me.cached_items.some((c) => c.item_code === it.item_code)) {
                                     me.cached_items.push(it);
@@ -3188,12 +3365,17 @@ class ReimbursementPicker {
 
                 $dd.html(ddHtml).addClass("is-open");
 
-                const rect = $input[0].getBoundingClientRect();
-                $dd.css({
-                    top: (rect.bottom + 2) + "px",
-                    left: rect.left + "px",
-                    width: Math.max(rect.width, 360) + "px",
-                });
+                if (window.AshanUI?.positionFloatingDropdown) {
+                    window.AshanUI.positionFloatingDropdown($input, $dd, { minWidth: 360, maxWidth: 520, preferredMaxHeight: 240 });
+                } else {
+                    const rect = $input[0].getBoundingClientRect();
+                    $dd.css({
+                        top: (rect.bottom + 2) + "px",
+                        bottom: "auto",
+                        left: rect.left + "px",
+                        width: Math.max(rect.width, 360) + "px",
+                    });
+                }
             };
 
             clearTimeout(suppSuggestTimer);
@@ -3263,6 +3445,9 @@ class ReimbursementPicker {
             const $row = $(this).closest("tr");
             if (me.is_row_fuel_locked($row) || $row.find(".modal-row-item-input").prop("disabled")) {
                 frappe.show_alert({ message: __("税局成品油发票明细已锁定，不能修改。"), indicator: "orange" });
+                return;
+            }
+            if ($row.attr("data-is-free-item") === "1" && !$(this).hasClass("modal-row-qty")) {
                 return;
             }
             const invId = $(this).closest(".reim-inv-card").data("inv-id");
@@ -3382,6 +3567,15 @@ class ReimbursementPicker {
     }
 
     handle_row_calc(triggerField, $row, invId) {
+        if ($row.attr("data-is-free-item") === "1") {
+            $row.find(".modal-row-rate").val("0");
+            $row.find(".modal-row-tax-rate").val("0");
+            $row.find(".modal-row-amount-input").val("0.00");
+            $row.find(".modal-row-tax-amount-input").val("0.00");
+            $row.find(".modal-row-line-total-input").val("0.00");
+            this.recalculate_invoice(invId);
+            return;
+        }
         let qty = flt($row.find(".modal-row-qty").val() || 0);
         let rate = flt($row.find(".modal-row-rate").val() || 0);
         let taxRate = flt($row.find(".modal-row-tax-rate").val() || 0);
@@ -3397,7 +3591,7 @@ class ReimbursementPicker {
             taxAmount = flt(amount * (taxRate / 100.0), 2);
             lineTotal = flt(amount + taxAmount, 2);
         } else if (triggerField === "amount") {
-            if (qty > 0) rate = flt(amount / qty, 4);
+            if (qty > 0) rate = flt(amount / qty, 9);
             taxAmount = flt(amount * (taxRate / 100.0), 2);
             lineTotal = flt(amount + taxAmount, 2);
         } else if (triggerField === "tax_amount") {
@@ -3406,11 +3600,11 @@ class ReimbursementPicker {
         } else if (triggerField === "line_total") {
             amount = flt(lineTotal / (1 + (taxRate / 100.0)), 2);
             taxAmount = flt(lineTotal - amount, 2);
-            if (qty > 0) rate = flt(amount / qty, 4);
+            if (qty > 0) rate = flt(amount / qty, 9);
         }
 
         if (triggerField !== "qty") $row.find(".modal-row-qty").val(qty ? qty : "");
-        if (triggerField !== "rate") $row.find(".modal-row-rate").val(rate ? rate.toFixed(2) : "");
+        if (triggerField !== "rate") $row.find(".modal-row-rate").val(rate > 0 ? format_rate_value(rate) : "");
         if (triggerField !== "tax_rate") $row.find(".modal-row-tax-rate").val(taxRate);
         if (triggerField !== "amount") $row.find(".modal-row-amount-input").val(amount ? amount.toFixed(2) : "");
         if (triggerField !== "tax_amount") $row.find(".modal-row-tax-amount-input").val(taxAmount ? taxAmount.toFixed(2) : "");
@@ -3477,25 +3671,6 @@ class ReimbursementPicker {
 
     handle_mode_switch(targetMode) {
         if (this.creation.mode === targetMode) return;
-        const $modeWrap = this.creation.$wrapper;
-        if ($modeWrap && !this._mode_switch_confirmed) {
-            const fuelRows = $modeWrap.find(".reim-inv-card[data-tax-invoice] tr[data-fuel-locked='1']").length;
-            if (fuelRows) {
-                const meConfirm = this;
-                frappe.confirm(
-                    __("切换模式会解除当前税局发票关联，其中 {0} 行成品油明细将脱离税票校验。确认切换？", [fuelRows]),
-                    function () {
-                        meConfirm._mode_switch_confirmed = true;
-                        try {
-                            meConfirm.handle_mode_switch(targetMode);
-                        } finally {
-                            meConfirm._mode_switch_confirmed = false;
-                        }
-                    }
-                );
-                return;
-            }
-        }
         this.creation.mode = targetMode;
 
         const $wrapper = this.creation.$wrapper;
@@ -3544,13 +3719,7 @@ class ReimbursementPicker {
                 $cardTitle.text("支出信息与明细");
                 $cardBadge.text(`支出 #${invId}`);
                 $delBtn.text("移除明细").attr("title", "移除该项明细");
-                $card.find(".modal-row-tax-rate").each(function () {
-                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
-                        $(this).prop("disabled", true).prop("readonly", true);
-                        return;
-                    }
-                    $(this).val("0").prop("disabled", true);
-                });
+                $card.find(".modal-row-tax-rate").val("0").prop("disabled", true);
             } else {
                 // 切换为有发票模式
                 $typeVal.val("专用发票");
@@ -3565,17 +3734,10 @@ class ReimbursementPicker {
                 $cardTitle.text("发票信息与采购明细");
                 $cardBadge.text(`发票 #${invId}`);
                 $delBtn.text("移除发票").attr("title", "移除该张发票");
-                $card.find(".modal-row-tax-rate").each(function () {
-                    if ($(this).closest("tr").attr("data-fuel-locked") === "1") {
-                        $(this).prop("disabled", true).prop("readonly", true);
-                        return;
-                    }
-                    $(this).val("13").prop("disabled", false);
-                });
+                $card.find(".modal-row-tax-rate").val("13").prop("disabled", false);
             }
 
             $card.find(".modal-inv-tbody tr").each(function () {
-                if ($(this).attr("data-fuel-locked") === "1") return;
                 me.handle_row_calc("tax_rate", $(this), invId);
             });
             me.recalculate_invoice(invId);
@@ -3636,6 +3798,11 @@ class ReimbursementPicker {
             .text(code || "待选")
             .attr("title", code || "待选")
             .toggleClass("is-empty", !code);
+        const hasSpec = Boolean(code && spec && spec !== "-");
+        $row.find(".reim-row-item-spec-hint")
+            .text(hasSpec ? `规格：${spec}` : "")
+            .attr("title", hasSpec ? spec : "")
+            .toggleClass("is-hidden", !hasSpec);
         $row.find(".modal-row-spec").val(spec);
         $row.find(".modal-row-uom").val(uom);
     }
@@ -3645,6 +3812,7 @@ class ReimbursementPicker {
         $row.find(".modal-row-item-code").val("");
         $row.find(".modal-row-item-name").val("");
         $row.find(".modal-row-item-code-display").text("待选").attr("title", "待选").addClass("is-empty");
+        $row.find(".reim-row-item-spec-hint").text("").attr("title", "").addClass("is-hidden");
     }
 
     set_batch_selected_item(item) {
@@ -3664,6 +3832,11 @@ class ReimbursementPicker {
             .text(code || "未选")
             .attr("title", code || "未选")
             .toggleClass("is-empty", !code);
+        const hasSpec = Boolean(code && spec && spec !== "-");
+        $wrap.find("#reim-batch-item-spec-hint")
+            .text(hasSpec ? `规格：${spec}` : "")
+            .attr("title", hasSpec ? `规格：${spec}` : "")
+            .toggleClass("is-hidden", !hasSpec);
     }
 
     clear_batch_selected_item() {
@@ -3674,6 +3847,7 @@ class ReimbursementPicker {
         $wrap.find("#reim-batch-item-spec").val("");
         $wrap.find("#reim-batch-item-uom").val("");
         $wrap.find("#reim-batch-item-code-display").text("未选").attr("title", "未选").addClass("is-empty");
+        $wrap.find("#reim-batch-item-spec-hint").text("").attr("title", "").addClass("is-hidden");
     }
 
     resolve_batch_selected_item() {
@@ -3688,12 +3862,19 @@ class ReimbursementPicker {
         if (codeVal && (!inputVal || inputVal === nameVal || inputVal === codeVal)) {
             return { item_code: codeVal, item_name: nameVal || codeVal, spec: specVal, uom: uomVal };
         }
-        const matched = (this.cached_items || []).find(
-            (it) => it && (String(it.item_code || "").trim() === inputVal || String(it.item_name || "").trim() === inputVal)
+        const byCode = (this.cached_items || []).find(
+            (it) => it && String(it.item_code || "").trim() === inputVal
         );
-        if (matched) {
-            this.set_batch_selected_item(matched);
-            return matched;
+        if (byCode) {
+            this.set_batch_selected_item(byCode);
+            return byCode;
+        }
+        const nameMatches = (this.cached_items || []).filter(
+            (it) => it && String(it.item_name || "").trim() === inputVal
+        );
+        if (nameMatches.length === 1) {
+            this.set_batch_selected_item(nameMatches[0]);
+            return nameMatches[0];
         }
         return null;
     }
@@ -3716,7 +3897,7 @@ class ReimbursementPicker {
             const $row = $(this);
             const $remarks = $row.find(".modal-row-remarks");
             if (!$remarks.length) return;
-            if (me.is_row_po_locked($row) || me.is_row_fuel_locked($row) || $remarks.prop("readonly") || $remarks.prop("disabled")) {
+            if (me.is_row_po_locked($row) || $remarks.prop("readonly") || $remarks.prop("disabled")) {
                 skippedPoCount++;
                 return;
             }
@@ -4039,6 +4220,7 @@ class ReimbursementPicker {
                 seller_tax_id: initTaxSellerTaxId,
                 seller_matched: Boolean(initTaxMatchedSupp),
                 can_create_supplier: this.creation.can_create_supplier !== false,
+                discount_notice: initData ? (initData.discount_notice || "") : "",
             });
             if (initSourcePi && initNo) {
                 this.check_card_existing_bill_no($addedCard, initNo);
@@ -4121,41 +4303,51 @@ class ReimbursementPicker {
         const rowSourcePi = ((initItem && initItem.source_pi) || cardSourcePi || "").trim();
         const rowSourcePiItem = ((initItem && initItem.source_pi_item) || "").trim();
         const fuelLocked = Boolean(initItem && initItem.fuel_locked);
-        const isRemarkLocked = Boolean(fuelLocked || rowSourcePi || rowSourcePiItem || (initItem && initItem.remark_locked));
+        const isFreeItem = Boolean(initItem && initItem.is_free_item);
+        const isRemarkLocked = Boolean(rowSourcePi || rowSourcePiItem || (initItem && initItem.remark_locked));
         const lockClass = fuelLocked ? " fuel-line-locked" : "";
+        const freeReadonlyAttr = isFreeItem ? " readonly" : "";
 
         const nameVal = initItem ? (initItem.item_name || "") : "";
         const codeVal = initItem ? (initItem.item_code || "") : "";
         const specVal = initItem ? (initItem.spec || "-") : "自动带出";
         const uomVal = initItem ? (initItem.uom || "个") : "个";
         const qtyVal = initItem ? (fuelLocked ? flt(initItem.qty, 4) : initItem.qty) : 1;
-        const rateVal = initItem ? (fuelLocked ? String(flt(initItem.rate, 6)) : flt(initItem.rate).toFixed(2)) : "";
-        const taxRateVal = initItem ? initItem.tax_rate : defaultTaxRate;
-        const amtVal = initItem ? (flt(initItem.amount).toFixed(2)) : "";
-        const taxAmtVal = initItem ? (flt(initItem.tax_amount).toFixed(2)) : "";
-        const lineTotalVal = initItem ? (flt(initItem.line_total).toFixed(2)) : "";
+        const rawRate = isFreeItem ? 0 : (initItem ? flt(initItem.rate, 9) : 0);
+        const rateVal = isFreeItem
+            ? "0"
+            : (initItem ? (fuelLocked ? String(flt(rawRate, 6)) : format_rate_value(rawRate)) : "");
+        const taxRateVal = isFreeItem ? "0" : (initItem ? initItem.tax_rate : defaultTaxRate);
+        const amtVal = isFreeItem ? "0.00" : (initItem ? (flt(initItem.amount).toFixed(2)) : "");
+        const taxAmtVal = isFreeItem ? "0.00" : (initItem ? (flt(initItem.tax_amount).toFixed(2)) : "");
+        const lineTotalVal = isFreeItem ? "0.00" : (initItem ? (flt(initItem.line_total).toFixed(2)) : "");
         const curTitle = this.get_current_title_value();
         const rawRemarksVal = initItem ? (initItem.remarks || "") : "";
         const isDefaultOrEmptyRemark = !initItem || Boolean(initItem.remark_is_default) || !rawRemarksVal.trim() || (curTitle && rawRemarksVal.trim() === curTitle);
         const remarksVal = isRemarkLocked
             ? rawRemarksVal
-            : ((curTitle && (!initItem || initItem.remark_is_default || !rawRemarksVal.trim())) ? curTitle : rawRemarksVal);
-        const remarkAutoAttr = (!isRemarkLocked && isDefaultOrEmptyRemark) ? "1" : "0";
-        const lockTitle = fuelLocked ? "源自税局成品油发票，已锁定不可修改" : "源自关联采购发票明细，备注已锁定不可修改";
+            : (isFreeItem
+                ? (rawRemarksVal.trim() || "随单赠品（全额折让）")
+                : ((curTitle && (!initItem || initItem.remark_is_default || !rawRemarksVal.trim())) ? curTitle : rawRemarksVal));
+        const remarkAutoAttr = (!isRemarkLocked && !isFreeItem && isDefaultOrEmptyRemark) ? "1" : "0";
+        const lockTitle = "源自关联采购发票明细，备注已锁定不可修改";
+        const hasSelectedSpecHint = Boolean(codeVal && specVal && specVal !== "-");
 
         const rowHtml = `
-            <tr data-row-idx="${rowIdx}" data-source-pi="${esc(rowSourcePi)}" data-source-pi-item="${esc(rowSourcePiItem)}" data-fuel-locked="${fuelLocked ? "1" : "0"}" data-discount-amount="${esc(String((initItem && initItem.discount_amount) || 0))}" data-source-tax-invoice="${esc((initItem && initItem.source_tax_invoice) || "")}" data-source-tax-item="${esc((initItem && initItem.source_tax_item) || "")}">
+            <tr data-row-idx="${rowIdx}" data-source-pi="${esc(rowSourcePi)}" data-source-pi-item="${esc(rowSourcePiItem)}" data-fuel-locked="${fuelLocked ? "1" : "0"}" data-is-free-item="${isFreeItem ? "1" : "0"}" data-source-tax-invoice="${esc((initItem && initItem.source_tax_invoice) || "")}" data-source-tax-item="${esc((initItem && initItem.source_tax_item) || "")}">
                 <td class="text-center font-bold text-muted reim-row-seq-td">${rowIdx}</td>
                 <td class="ashan-cell-center reim-col-item-code-td">
                     <span class="modal-row-item-code-display${codeVal ? '' : ' is-empty'}" title="${esc(codeVal || '待选')}">${esc(codeVal || "待选")}</span>
+                    <div class="ashan-free-gift-badge${isFreeItem ? '' : ' is-hidden'}">赠品</div>
                 </td>
                 <td>
                     <div class="picker-suggest-wrapper">
-                        <input type="text" class="reim-cell-input modal-row-item-input${lockClass}" placeholder="输入或选择物料..." value="${esc(nameVal)}"${fuelLocked ? " disabled readonly" : ""} />
+                        <input type="text" class="reim-cell-input modal-row-item-input${lockClass}" placeholder="输入编码、名称或规格..." value="${esc(nameVal)}"${fuelLocked ? ` disabled readonly title="${esc(nameVal)}"` : ""} />
                         <div class="picker-suggest-dropdown" id="reim-item-dd-${invId}-${rowIdx}"></div>
                         <input type="hidden" class="modal-row-item-code" value="${esc(codeVal)}" />
                         <input type="hidden" class="modal-row-item-name" value="${esc(nameVal)}" />
                     </div>
+                    <div class="reim-row-item-spec-hint${hasSelectedSpecHint ? '' : ' is-hidden'}" title="${esc(hasSelectedSpecHint ? specVal : '')}">${hasSelectedSpecHint ? `规格：${esc(specVal)}` : ""}</div>
                 </td>
                 <td>
                     <input type="text" class="reim-cell-input readonly modal-row-spec${lockClass}" placeholder="自动带出" value="${esc(specVal)}" readonly${fuelLocked ? " disabled" : ""} />
@@ -4164,22 +4356,22 @@ class ReimbursementPicker {
                     <input type="text" class="reim-cell-input text-center readonly modal-row-uom${lockClass}" value="${esc(uomVal)}" readonly${fuelLocked ? " disabled" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" min="0.0001" class="reim-cell-input number modal-row-qty" value="${qtyVal}"${fuelLocked ? " disabled readonly" : ""} />
+                    <input type="number" step="any" min="0.0001" class="reim-cell-input number ashan-no-spin modal-row-qty" value="${qtyVal}"${fuelLocked ? " disabled readonly" : ""} />
                 </td>
                 <td>
-                    <input type="number" step="any" min="0.01" class="reim-cell-input number modal-row-rate" placeholder="0.00" value="${rateVal}"${fuelLocked ? " disabled readonly" : ""} />
+                    <input type="number" step="any" min="0" class="reim-cell-input number ashan-no-spin modal-row-rate" placeholder="0.00" value="${rateVal}"${fuelLocked ? " disabled readonly" : freeReadonlyAttr} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number modal-row-tax-rate" value="${taxRateVal}" ${isTaxDisabled}${fuelLocked ? " disabled readonly" : ""} />
+                    <input type="number" step="any" class="reim-cell-input number ashan-no-spin modal-row-tax-rate" value="${taxRateVal}" ${isTaxDisabled}${fuelLocked ? " disabled readonly" : freeReadonlyAttr} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number modal-row-amount-input" placeholder="0.00" value="${amtVal}"${fuelLocked ? " disabled readonly" : ""} />
+                    <input type="number" step="any" class="reim-cell-input number ashan-no-spin modal-row-amount-input" placeholder="0.00" value="${amtVal}"${fuelLocked ? " disabled readonly" : freeReadonlyAttr} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number modal-row-tax-amount-input" placeholder="0.00" value="${taxAmtVal}"${fuelLocked ? " disabled readonly" : ""} />
+                    <input type="number" step="any" class="reim-cell-input number ashan-no-spin modal-row-tax-amount-input" placeholder="0.00" value="${taxAmtVal}"${fuelLocked ? " disabled readonly" : freeReadonlyAttr} />
                 </td>
                 <td>
-                    <input type="number" step="any" class="reim-cell-input number font-bold text-primary modal-row-line-total-input" placeholder="0.00" value="${lineTotalVal}"${fuelLocked ? " disabled readonly" : ""} />
+                    <input type="number" step="any" class="reim-cell-input number ashan-no-spin font-bold text-primary modal-row-line-total-input" placeholder="0.00" value="${lineTotalVal}"${fuelLocked ? " disabled readonly" : freeReadonlyAttr} />
                 </td>
                 <td>
                     <input type="text" class="reim-cell-input modal-row-remarks${isRemarkLocked ? ' ashan-po-input-readonly' : ''}" data-remark-auto="${remarkAutoAttr}" placeholder="必填用途/说明..." value="${esc(remarksVal)}" ${isRemarkLocked ? `readonly tabindex="-1" title="${esc(lockTitle)}"` : ''} />
@@ -4390,9 +4582,14 @@ class ReimbursementPicker {
     }
 
     position_tax_dropdown($input, $taxDd) {
+        if (window.AshanUI?.positionFloatingDropdown) {
+            window.AshanUI.positionFloatingDropdown($input, $taxDd, { minWidth: 470, maxWidth: 640, preferredMaxHeight: 260 });
+            return;
+        }
         const rect = $input[0].getBoundingClientRect();
         $taxDd.css({
             top: (rect.bottom + 2) + "px",
+            bottom: "auto",
             left: rect.left + "px",
             width: Math.max(rect.width, 470) + "px",
         });
@@ -4695,7 +4892,7 @@ class ReimbursementPicker {
             return;
         } catch (err) {
             console.error("Failed to fetch tax invoice detail:", err);
-            frappe.msgprint((err && err.message) || __("读取税局发票详情失败"));
+            this.show_tax_resolve_error(err, __("读取税局发票详情失败"));
         }
     }
 
@@ -4744,6 +4941,7 @@ class ReimbursementPicker {
                 seller_tax_id: cardData.tax_seller_tax_id || "",
                 seller_matched: Boolean(cardData.tax_matched_supplier || cardData.supplier),
                 can_create_supplier: this.creation.can_create_supplier !== false,
+                discount_notice: cardData.discount_notice || "",
             });
         } else {
             this.set_card_tax_lock_state($card, false);
@@ -5348,7 +5546,7 @@ class ReimbursementPicker {
             this.close_invoice_picker_view();
             frappe.show_alert({ message: __("已导入 {0} 张发票至整算明细", [uniqueCards.length]), indicator: "green" }, 4);
         } catch (err) {
-            frappe.msgprint(err?.message || __("导入选中发票失败"));
+            this.show_tax_resolve_error(err, __("导入选中发票失败"));
         } finally {
             if ($confirmBtn && $confirmBtn.length) $confirmBtn.prop("disabled", false);
         }
@@ -5440,57 +5638,64 @@ class ReimbursementPicker {
         const $tbody = $card.find(".modal-inv-tbody");
         $tbody.empty();
 
-        const taxItems = Array.isArray(taxDoc.items) && taxDoc.items.length
-            ? taxDoc.items
-            : [{
-                spec_model: "-",
-                unit: "个",
-                quantity: 1,
-                unit_price: flt(taxDoc.amount_without_tax || 0, 2),
-                amount: flt(taxDoc.amount_without_tax || 0, 2),
-                tax_rate_text: "0%",
-                tax_amount: flt(taxDoc.tax_amount || 0, 2),
-                line_total: flt(taxDoc.payable_total != null ? taxDoc.payable_total : taxDoc.invoice_grand_total, 2),
-            }];
-
-        taxItems.forEach((it) => {
-            const fuel = this.recognize_fuel_item(it);
-            const amount = flt(it.amount, 2);
-            const taxAmt = flt(it.tax_amount, 2);
-            const lineTotal = flt(it.line_total != null ? it.line_total : (amount + taxAmt), 2);
-            const sourceQty = flt(it.quantity);
-            const sourceUnit = String(it.unit || "").trim();
-            const literUnits = ["升", "公升", "l", "lt", "liter", "litre", "litter"];
-            const sourceUnitNormalized = sourceUnit.toLowerCase();
-            const fuelUnitMismatch = fuel && sourceUnit && !literUnits.includes(sourceUnitNormalized);
-            const normalizedFuel = fuel && !fuelUnitMismatch ? fuel : null;
-            const qty = normalizedFuel
-                ? (sourceQty > 0 ? sourceQty : (amount > 0 && flt(it.unit_price) > 0
-                    ? flt(amount / flt(it.unit_price), 4) : sourceQty))
-                : (sourceQty > 0 ? sourceQty : 1);
-            const rate = flt(it.unit_price) > 0
-                ? flt(it.unit_price, 6)
-                : (qty > 0 ? flt(amount / qty, 6) : amount);
-            let taxRate = this.parse_tax_rate_num(it.tax_rate_text);
-            if (taxRate <= 0 && taxAmt > 0 && amount > 0) {
-                taxRate = flt((taxAmt / amount) * 100, 2);
-            }
-            this.add_item_row(invId, {
-                item_code: "",
-                item_name: normalizedFuel ? normalizedFuel.item_name : (String(it.item_name || "").trim()),
-                fuel_locked: Boolean(normalizedFuel),
-                spec: normalizedFuel ? normalizedFuel.spec : (String(it.spec_model || "").trim() || "-"),
-                uom: normalizedFuel ? normalizedFuel.uom : (sourceUnit || "个"),
-                qty: qty,
-                rate: rate,
-                tax_rate: taxRate,
-                amount: amount,
-                tax_amount: taxAmt,
-                line_total: lineTotal,
-                remarks: "",
-                remark_is_default: true,
+        if (Array.isArray(taxDoc.consolidated_items) && taxDoc.consolidated_items.length) {
+            taxDoc.consolidated_items.forEach((it) => {
+                this.add_item_row(invId, it);
             });
-        });
+        } else {
+            const taxItems = Array.isArray(taxDoc.items) && taxDoc.items.length
+                ? taxDoc.items
+                : [{
+                    spec_model: "-",
+                    unit: "个",
+                    quantity: 1,
+                    unit_price: flt(taxDoc.amount_without_tax || 0, 2),
+                    amount: flt(taxDoc.amount_without_tax || 0, 2),
+                    tax_rate_text: "0%",
+                    tax_amount: flt(taxDoc.tax_amount || 0, 2),
+                    line_total: flt(taxDoc.payable_total != null ? taxDoc.payable_total : taxDoc.invoice_grand_total, 2),
+                }];
+
+            taxItems.forEach((it) => {
+                const fuel = this.recognize_fuel_item(it);
+                const amount = flt(it.amount, 2);
+                const taxAmt = flt(it.tax_amount, 2);
+                const lineTotal = flt(it.line_total != null ? it.line_total : (amount + taxAmt), 2);
+                const sourceQty = flt(it.quantity);
+                const sourceUnit = String(it.unit || "").trim();
+                const literUnits = ["升", "公升", "l", "lt", "liter", "litre", "litter"];
+                const sourceUnitNormalized = sourceUnit.toLowerCase();
+                const fuelUnitMismatch = fuel && sourceUnit && !literUnits.includes(sourceUnitNormalized);
+                const normalizedFuel = fuel && !fuelUnitMismatch ? fuel : null;
+                const qty = normalizedFuel
+                    ? (sourceQty > 0 ? sourceQty : (amount > 0 && flt(it.unit_price) > 0
+                        ? flt(amount / flt(it.unit_price), 4) : sourceQty))
+                    : (sourceQty > 0 ? sourceQty : 1);
+                const rawUnitPrice = flt(it.unit_price, 9);
+                const rate = rawUnitPrice > 0 && (qty <= 0 || amount <= 0 || Math.abs((qty * rawUnitPrice) - amount) < 0.02)
+                    ? rawUnitPrice
+                    : (qty > 0 ? flt(amount / qty, 9) : flt(amount, 9));
+                let taxRate = this.parse_tax_rate_num(it.tax_rate_text);
+                if (taxRate <= 0 && taxAmt > 0 && amount > 0) {
+                    taxRate = flt((taxAmt / amount) * 100, 2);
+                }
+                this.add_item_row(invId, {
+                    item_code: "",
+                    item_name: normalizedFuel ? normalizedFuel.item_name : (String(it.item_name || "").trim()),
+                    fuel_locked: Boolean(normalizedFuel),
+                    spec: normalizedFuel ? normalizedFuel.spec : (String(it.spec_model || "").trim() || "-"),
+                    uom: normalizedFuel ? normalizedFuel.uom : (sourceUnit || "个"),
+                    qty: qty,
+                    rate: rate,
+                    tax_rate: taxRate,
+                    amount: amount,
+                    tax_amount: taxAmt,
+                    line_total: lineTotal,
+                    remarks: "",
+                    remark_is_default: true,
+                });
+            });
+        }
 
         const taxTotal = flt(taxDoc.payable_total != null ? taxDoc.payable_total : taxDoc.invoice_grand_total, 2);
         const taxAmtTotal = flt(taxDoc.tax_amount != null ? taxDoc.tax_amount : 0, 2);
@@ -5503,6 +5708,7 @@ class ReimbursementPicker {
             seller_tax_id: (taxDoc.seller_tax_id || "").trim(),
             seller_matched: isMatched,
             can_create_supplier: taxDoc.can_create_supplier !== false,
+            discount_notice: taxDoc.discount_notice || "",
         });
 
         this.recalculate_invoice(invId);
@@ -5573,6 +5779,10 @@ class ReimbursementPicker {
         const pdfLinkHtml = taxPdf
             ? `<a class="reim-tax-pdf-link" href="${esc(taxPdf)}" target="_blank" rel="noopener">原票 PDF</a>`
             : "";
+        const discountNotice = ($card.attr("data-discount-notice") || "").trim();
+        const discountPartHtml = discountNotice
+            ? `<span class="reim-tax-lock-sep">|</span><span class="reim-tax-discount-note">${esc(discountNotice)}</span>`
+            : "";
         $banner.html(`
             <div class="reim-tax-lock-info">
                 <strong>税票</strong>
@@ -5581,6 +5791,7 @@ class ReimbursementPicker {
                 <span>${sellerPart}</span>
                 <span class="reim-tax-lock-sep">|</span>
                 <span>${amtRuleText}</span>
+                ${discountPartHtml}
             </div>
             <div class="reim-tax-lock-actions">
                 ${pdfLinkHtml}
@@ -5598,7 +5809,7 @@ class ReimbursementPicker {
         const $no = $card.find(".modal-inv-no-input");
         const $date = $card.find(".modal-inv-date-input");
         const $addRowBtn = $card.find(".reim-btn-add-item-row");
-        const $numInputs = $card.find(".modal-row-qty, .modal-row-rate, .modal-row-tax-rate, .modal-row-amount-input, .modal-row-tax-amount-input, .modal-row-line-total-input");
+        const $unlockedNumInputs = $card.find(".modal-inv-tbody tr:not([data-is-free-item='1']):not([data-fuel-locked='1'])").find(".modal-row-qty, .modal-row-rate, .modal-row-tax-rate, .modal-row-amount-input, .modal-row-tax-amount-input, .modal-row-line-total-input");
         const $delRowBtns = $card.find(".reim-btn-delete-row");
 
         if (locked && taxMeta && taxMeta.invoice_no) {
@@ -5617,6 +5828,9 @@ class ReimbursementPicker {
             $card.attr("data-tax-seller-name", sellerName);
             $card.attr("data-tax-seller-tax-id", sellerTaxId);
             $card.attr("data-tax-seller-matched", sellerMatched ? "1" : "0");
+            if (taxMeta.discount_notice != null) {
+                $card.attr("data-discount-notice", String(taxMeta.discount_notice || ""));
+            }
 
             $segBtns.addClass("is-locked");
             if (sellerMatched) {
@@ -5638,14 +5852,14 @@ class ReimbursementPicker {
 
             $no.prop("readonly", true).addClass("is-tax-locked");
             $date.prop("readonly", true).addClass("is-tax-locked");
-            // 仅锁定发票抬头与总税额/价税合计，放开明细行数量/单价/税率/税额与增删行，支持同票多税率及明细拆分
-            $numInputs.prop("readonly", false).removeClass("is-tax-locked");
+            // 仅锁定发票抬头与总税额/价税合计，放开非赠品/非锁油明细行数量/单价/税率/税额与增删行
+            $unlockedNumInputs.prop("readonly", false).removeClass("is-tax-locked");
             $addRowBtn.removeClass("is-hidden");
             $delRowBtns.removeClass("reim-v2-hidden");
             this.refresh_card_tax_lock_banner($card);
         } else {
             $card.removeClass("is-tax-locked");
-            $card.removeAttr("data-tax-invoice data-tax-total data-tax-amount data-tax-pdf data-tax-seller-name data-tax-seller-tax-id data-tax-seller-matched");
+            $card.removeAttr("data-tax-invoice data-tax-total data-tax-amount data-tax-pdf data-tax-seller-name data-tax-seller-tax-id data-tax-seller-matched data-discount-notice");
             $segBtns.removeClass("is-locked");
             $addChk.prop("checked", false);
             $addWrap.addClass("is-hidden").removeClass("is-checked");
@@ -5653,10 +5867,10 @@ class ReimbursementPicker {
             if (!isNoInv) {
                 $supp.prop("readonly", false).removeClass("is-tax-locked");
                 $no.prop("readonly", false).removeClass("is-tax-locked");
-                $card.find(".modal-row-tax-rate").prop("readonly", false).removeClass("is-tax-locked");
+                $card.find(".modal-inv-tbody tr:not([data-is-free-item='1']):not([data-fuel-locked='1']) .modal-row-tax-rate").prop("readonly", false).removeClass("is-tax-locked");
             }
             $date.prop("readonly", false).removeClass("is-tax-locked");
-            $numInputs.prop("readonly", false).removeClass("is-tax-locked");
+            $unlockedNumInputs.prop("readonly", false).removeClass("is-tax-locked");
             $addRowBtn.removeClass("is-hidden");
             $delRowBtns.removeClass("reim-v2-hidden");
             $banner.empty();
@@ -5674,12 +5888,22 @@ class ReimbursementPicker {
         if (codeVal && (!inputVal || inputVal === nameVal || inputVal === codeVal)) {
             return { valid: true, item_code: codeVal, item_name: nameVal || codeVal };
         }
-        const matched = (this.cached_items || []).find(
-            (it) => it && (String(it.item_code || "").trim() === inputVal || String(it.item_name || "").trim() === inputVal)
+        const byCode = (this.cached_items || []).find(
+            (it) => it && String(it.item_code || "").trim() === inputVal
         );
-        if (matched) {
-            this.apply_catalog_item_to_row($row, matched);
-            return { valid: true, item_code: matched.item_code, item_name: matched.item_name };
+        if (byCode) {
+            this.apply_catalog_item_to_row($row, byCode);
+            return { valid: true, item_code: byCode.item_code, item_name: byCode.item_name };
+        }
+        const nameMatches = (this.cached_items || []).filter(
+            (it) => it && String(it.item_name || "").trim() === inputVal
+        );
+        if (nameMatches.length === 1) {
+            this.apply_catalog_item_to_row($row, nameMatches[0]);
+            return { valid: true, item_code: nameMatches[0].item_code, item_name: nameMatches[0].item_name };
+        }
+        if (nameMatches.length > 1) {
+            return { valid: false, empty: false, ambiguous: true, count: nameMatches.length, inputVal };
         }
         return { valid: false, empty: false, inputVal };
     }
@@ -5757,14 +5981,21 @@ class ReimbursementPicker {
             const $qtyInput = $row.find(".modal-row-qty");
             const qty = flt($qtyInput.val() || 0);
             const $rateInput = $row.find(".modal-row-rate");
-            const rate = flt($rateInput.val() || 0);
-            const amount = flt($row.find(".modal-row-amount-input").val() || (qty * rate));
-            const taxAmount = flt($row.find(".modal-row-tax-amount-input").val() || 0);
-            const lineTotal = flt($row.find(".modal-row-line-total-input").val() || (amount + taxAmount));
+            let rate = flt($rateInput.val() || 0, 9);
+            const amount = flt($row.find(".modal-row-amount-input").val() || (qty * rate), 2);
+            const taxAmount = flt($row.find(".modal-row-tax-amount-input").val() || 0, 2);
+            const lineTotal = flt($row.find(".modal-row-line-total-input").val() || (amount + taxAmount), 2);
+            const isFreeItem = $row.attr("data-is-free-item") === "1";
+            if (isFreeItem) {
+                rate = 0;
+            } else if (qty > 0 && rate <= 0 && (amount > 0 || lineTotal > 0)) {
+                rate = flt((amount > 0 ? amount : lineTotal) / qty, 9);
+                if (rate > 0) $rateInput.val(format_rate_value(rate));
+            }
             const $remarksInput = $row.find(".modal-row-remarks");
             const remarks = ($remarksInput.val() || "").trim();
 
-            if (me.is_row_effectively_empty($row)) {
+            if (!isFreeItem && me.is_row_effectively_empty($row)) {
                 return;
             }
             if (!inputVal) {
@@ -5776,12 +6007,21 @@ class ReimbursementPicker {
             }
             const resolvedItem = me.resolve_row_catalog_item($row);
             if (!resolvedItem.valid) {
-                flash_field_error($itemInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行物料【${inputVal}】不在物料库中，请从下拉列表选择或点击「新建物料」建档`);
+                const msg = resolvedItem.ambiguous
+                    ? `发票 #${cardIdx} 第 ${rowIdx + 1} 行存在 ${resolvedItem.count} 个同名不同规格的【${inputVal}】，请从下拉列表按规格点选具体物料`
+                    : `发票 #${cardIdx} 第 ${rowIdx + 1} 行物料【${inputVal}】不在物料库中，请从下拉列表选择或点击「新建物料」建档`;
+                flash_field_error($itemInput, msg);
                 rowErr = true;
                 return false;
             }
             const itemName = resolvedItem.item_name;
-            if (qty <= 0 || rate <= 0 || lineTotal <= 0) {
+            if (isFreeItem) {
+                if (qty <= 0) {
+                    flash_field_error($qtyInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行赠品【${itemName}】数量必须大于 0`);
+                    rowErr = true;
+                    return false;
+                }
+            } else if (qty <= 0 || rate <= 0 || lineTotal <= 0) {
                 flash_field_error($rateInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行【${itemName}】数量与单价必须大于 0`);
                 rowErr = true;
                 return false;
@@ -5792,8 +6032,8 @@ class ReimbursementPicker {
                 return false;
             }
             validRowCount++;
-            cardTax += taxAmount;
-            cardTotal += lineTotal;
+            cardTax += isFreeItem ? 0 : taxAmount;
+            cardTotal += isFreeItem ? 0 : lineTotal;
         });
 
         if (rowErr) return { valid: false };
@@ -5993,16 +6233,23 @@ class ReimbursementPicker {
                 const $qtyInput = $row.find(".modal-row-qty");
                 const qty = flt($qtyInput.val() || 0);
                 const $rateInput = $row.find(".modal-row-rate");
-                const rate = flt($rateInput.val() || 0);
-                const taxRate = flt($row.find(".modal-row-tax-rate").val() || 0);
-                const amount = flt($row.find(".modal-row-amount-input").val() || (qty * rate));
-                const taxAmount = flt($row.find(".modal-row-tax-amount-input").val() || (amount * taxRate / 100));
-                const lineTotal = flt($row.find(".modal-row-line-total-input").val() || (amount + taxAmount), 2);
+                let rate = flt($rateInput.val() || 0, 9);
+                const isFreeItem = $row.attr("data-is-free-item") === "1";
+                const taxRate = isFreeItem ? 0 : flt($row.find(".modal-row-tax-rate").val() || 0);
+                const amount = isFreeItem ? 0 : flt($row.find(".modal-row-amount-input").val() || (qty * rate), 2);
+                const taxAmount = isFreeItem ? 0 : flt($row.find(".modal-row-tax-amount-input").val() || (amount * taxRate / 100), 2);
+                const lineTotal = isFreeItem ? 0 : flt($row.find(".modal-row-line-total-input").val() || (amount + taxAmount), 2);
+                if (isFreeItem) {
+                    rate = 0;
+                } else if (qty > 0 && rate <= 0 && (amount > 0 || lineTotal > 0)) {
+                    rate = flt((amount > 0 ? amount : lineTotal) / qty, 9);
+                    if (rate > 0) $rateInput.val(format_rate_value(rate));
+                }
                 const $remarksInput = $row.find(".modal-row-remarks");
                 const remarks = $remarksInput.val().trim();
 
-                // 草稿：仅含自动同步标题的空行直接忽略，不做必填校验
-                if (me.is_row_effectively_empty($row)) {
+                // 草稿：仅含自动同步标题的空行直接忽略，不做必填校验（赠品行即使 0 金额也需保留）
+                if (!isFreeItem && me.is_row_effectively_empty($row)) {
                     return; // 跳过空行
                 }
 
@@ -6013,7 +6260,10 @@ class ReimbursementPicker {
                     if (!resolvedItem.valid) {
                         me.set_card_collapsed($card, false);
                         me.sync_toggle_all_cards_btn();
-                        flash_field_error($itemInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行物料【${inputVal}】不在物料库中，请从下拉列表选择或点击「新建物料」建档`);
+                        const msg = resolvedItem.ambiguous
+                            ? `发票 #${cardIdx} 第 ${rowIdx + 1} 行存在 ${resolvedItem.count} 个同名不同规格的【${inputVal}】，请从下拉列表按规格点选具体物料`
+                            : `发票 #${cardIdx} 第 ${rowIdx + 1} 行物料【${inputVal}】不在物料库中，请从下拉列表选择或点击「新建物料」建档`;
+                        flash_field_error($itemInput, msg);
                         hasErrors = true;
                         return false;
                     }
@@ -6029,7 +6279,15 @@ class ReimbursementPicker {
                         return false;
                     }
                     const itemName = resolvedItem.item_name;
-                    if (qty <= 0 || rate <= 0 || amount <= 0) {
+                    if (isFreeItem) {
+                        if (qty <= 0) {
+                            me.set_card_collapsed($card, false);
+                            me.sync_toggle_all_cards_btn();
+                            flash_field_error($qtyInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行赠品【${itemName}】数量必须大于 0`);
+                            hasErrors = true;
+                            return false;
+                        }
+                    } else if (qty <= 0 || rate <= 0 || amount <= 0) {
                         me.set_card_collapsed($card, false);
                         me.sync_toggle_all_cards_btn();
                         flash_field_error($rateInput, `发票 #${cardIdx} 第 ${rowIdx + 1} 行【${itemName}】数量与单价必须大于 0`);
@@ -6054,16 +6312,15 @@ class ReimbursementPicker {
                         uom: uom,
                         qty: qty,
                         rate: rate,
-                        amount: amount,
                         tax_rate: taxRate,
+                        amount: amount,
                         tax_amount: taxAmount,
                         line_total: lineTotal,
                         remarks: remarks,
+                        is_free_item: isFreeItem ? 1 : 0,
                         source_pi_item: ($row.attr("data-source-pi-item") || "").trim(),
                         source_tax_invoice: ($row.attr("data-source-tax-invoice") || "").trim(),
                         source_tax_item: ($row.attr("data-source-tax-item") || "").trim(),
-                        fuel_locked: $row.attr("data-fuel-locked") === "1",
-                        discount_amount: flt($row.attr("data-discount-amount") || 0, 2),
                     });
                 }
             });

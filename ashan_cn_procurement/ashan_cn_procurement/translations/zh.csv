@@ -538,3 +538,6 @@ Purchase Order,采购订单
 Purchase Receipt,采购入库单
 Purchase Invoice,采购发票
 Material Request,物料申请单
+Tax Invoice Settings,税局发票与整算油号设置
+Tax Invoice Fuel Mapping,汽油/柴油油号对应物料
+Tax Invoice Company Mapping,购买方公司识别规则

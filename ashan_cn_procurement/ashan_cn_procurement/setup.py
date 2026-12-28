@@ -27,6 +27,7 @@ def after_migrate():
 	setup_no_invoice_supplier_and_fields()
 	setup_procurement_line_remark_metadata()
 	setup_item_chinese_naming_series()
+	setup_rate_precision_property_setters()
 	backfill_all_document_details()
 	backfill_material_request_pending_cache()
 	setup_mode_of_payment_defaults()
@@ -1080,6 +1081,17 @@ def setup_procurement_line_remark_metadata():
 					"read_only_depends_on": "eval:doc.material_request || doc.material_request_item",
 				}
 			],
+			"Reimbursement Invoice Item": [
+				{
+					"fieldname": "is_free_item",
+					"label": "赠品",
+					"fieldtype": "Check",
+					"default": "0",
+					"insert_after": "amount",
+					"in_list_view": 0,
+					"read_only": 0,
+				}
+			],
 		}
 		create_custom_fields(custom_fields, update=True)
 
@@ -1158,6 +1170,41 @@ def setup_item_chinese_naming_series():
 		frappe.clear_cache(doctype="Item")
 	except Exception as e:
 		frappe.logger("setup").warning(f"Setup item chinese naming series failed: {e}")
+
+
+def setup_rate_precision_property_setters():
+	"""
+	确保所有采购与报销单据子表单价/汇率字段保留最高 9 位小数精度，避免低于 0.01 元单价被四舍五入清零
+	"""
+	try:
+		target_fields = [
+			("Reimbursement Invoice Item", "rate"),
+			("Tax Invoice Item", "unit_price"),
+			("Material Request Item", "rate"),
+			("Purchase Order Item", "rate"),
+			("Purchase Receipt Item", "rate"),
+			("Purchase Invoice Item", "rate"),
+			("Purchase Invoice Item", "net_rate"),
+		]
+		for doctype_name, fieldname in target_fields:
+			if not frappe.db.exists("DocType", doctype_name):
+				continue
+			meta = frappe.get_meta(doctype_name)
+			if not meta.has_field(fieldname):
+				continue
+			frappe.make_property_setter(
+				{
+					"doctype": doctype_name,
+					"fieldname": fieldname,
+					"property": "precision",
+					"value": "9",
+					"property_type": "Select",
+				},
+				validate_fields_for_doctype=False,
+			)
+			frappe.clear_cache(doctype=doctype_name)
+	except Exception as e:
+		frappe.logger("setup").warning(f"Setup rate precision property setters failed: {e}")
 
 
 def setup_default_print_templates():
