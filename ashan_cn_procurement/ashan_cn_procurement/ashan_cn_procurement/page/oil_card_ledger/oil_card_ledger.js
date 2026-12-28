@@ -9,6 +9,14 @@ function formatMoney(val) {
 		: frappe.format(Number(val || 0), { fieldtype: "Currency" });
 }
 
+const oilEsc = (v) => (
+	window.AshanUI && typeof window.AshanUI.escapeHtml === "function"
+		? window.AshanUI.escapeHtml(v)
+		: (window.frappe && frappe.utils && typeof frappe.utils.escape_html === "function"
+			? frappe.utils.escape_html(String(v == null ? "" : v))
+			: String(v == null ? "" : v))
+);
+
 frappe.pages["oil-card-ledger"].on_page_load = function (wrapper) {
 	var page = frappe.ui.make_app_page({
 		parent: wrapper,
@@ -17,11 +25,40 @@ frappe.pages["oil-card-ledger"].on_page_load = function (wrapper) {
 	});
 
 	wrapper.oil_card_console = new UnifiedOilCardLedgerConsole(page);
+	wrapper.oil_card_console._skipInitialShow = true;
 };
 
 frappe.pages["oil-card-ledger"].on_page_show = function (wrapper) {
-	if (wrapper.oil_card_console && typeof wrapper.oil_card_console.loadLedger === "function") {
-		wrapper.oil_card_console.loadLedger();
+	const consoleInst = wrapper.oil_card_console;
+	if (!consoleInst) return;
+	if (!consoleInst.periodSelector && typeof consoleInst.setupPeriodSelector === "function") {
+		consoleInst.setupPeriodSelector();
+	}
+	if (typeof consoleInst.bindDocumentDropdownEvents === "function") {
+		consoleInst.bindDocumentDropdownEvents();
+	}
+	if (consoleInst._skipInitialShow) {
+		consoleInst._skipInitialShow = false;
+		return;
+	}
+	if (typeof consoleInst.loadLedgerData === "function") {
+		consoleInst.loadLedgerData();
+	}
+};
+
+frappe.pages["oil-card-ledger"].on_page_hide = function (wrapper) {
+	const consoleInst = wrapper.oil_card_console;
+	if (consoleInst) {
+		consoleInst._skipInitialShow = false;
+		if (consoleInst.periodSelector && typeof consoleInst.periodSelector.destroy === "function") {
+			consoleInst.periodSelector.destroy();
+			consoleInst.periodSelector = null;
+		}
+	}
+	$(document).off(".vehDropdown .vehItem .vehQuickAdd .gradeDropdown .gradeItem .comboboxDropdown");
+	$("#vehicle-autocomplete-dropdown, #grade-autocomplete-dropdown").hide();
+	if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === "function") {
+		window.AshanUI.cleanupScopedListeners(wrapper, "oilCardScope");
 	}
 };
 
@@ -39,6 +76,9 @@ class UnifiedOilCardLedgerConsole {
 		this.isManager = false;
 		this.isLocked = false;
 		this.currentEndingBalance = 0;
+		this._isLoadingLedger = false;
+		this._isSavingInline = false;
+		this._skipInitialShow = false;
 
 		this.initLayout();
 		this.bindEvents();
@@ -167,10 +207,16 @@ class UnifiedOilCardLedgerConsole {
 	setupPeriodSelector() {
 		try {
 			const self = this;
+			if (this.periodSelector && typeof this.periodSelector.destroy === "function") {
+				this.periodSelector.destroy();
+				this.periodSelector = null;
+			}
 			if (window.AshanUI && typeof window.AshanUI.renderPeriodSelector === "function") {
 				const $actionContainer = $(this.page.page_actions || this.page.main.find(".page-actions"));
 				if ($actionContainer.length) {
-					$actionContainer.empty();
+					if (typeof $actionContainer.empty === "function") {
+						$actionContainer.empty();
+					}
 					this.periodSelector = window.AshanUI.renderPeriodSelector($actionContainer, {
 						currentYear: this.selectedYear,
 						currentMonth: this.selectedMonth,
@@ -206,6 +252,9 @@ class UnifiedOilCardLedgerConsole {
 						self.renderCardsList();
 					}
 				}
+			},
+			error: function () {
+				frappe.show_alert({ message: __("加载车辆基础信息失败，请刷新重试"), indicator: "red" }, 4);
 			},
 		});
 	}
@@ -256,22 +305,30 @@ class UnifiedOilCardLedgerConsole {
 		// 删除油卡档案 (单页确认，零跳转)
 		this.wrapper.on("click", ".btn-delete-card", function (e) {
 			e.stopPropagation();
-			const cardId = String($(this).attr("data-name"));
-			const cardTitle = String($(this).attr("data-title") || cardId);
+			const $btn = $(this);
+			const cardId = String($btn.attr("data-name"));
+			const cardTitle = String($btn.attr("data-title") || cardId);
 			frappe.confirm(
-				`确定要彻底删除油卡【<b>${cardTitle}</b>】吗？<br><br><span class="text-danger">警告：该操作将删除该油卡档案，请确认该卡无未结清账目。</span>`,
+				`确定要彻底删除油卡【<b>${oilEsc(cardTitle)}</b>】吗？<br><br><span class="text-danger">警告：该操作将删除该油卡档案，请确认该卡无未结清账目。</span>`,
 				function () {
+					if ($btn.prop("disabled")) return;
+					$btn.prop("disabled", true);
 					frappe.call({
 						method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.delete_oil_card",
 						args: { oil_card: cardId },
 						callback: function (r) {
+							$btn.prop("disabled", false);
 							if (r.message && r.message.status === "ok") {
-								frappe.show_alert({ message: r.message.message, indicator: "green" }, 3);
+								frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 3);
 								if (self.activeCard && String(self.activeCard.name) === cardId) {
 									self.activeCard = null;
 								}
 								self.loadCards();
 							}
+						},
+						error: function () {
+							$btn.prop("disabled", false);
+							frappe.show_alert({ message: __("删除油卡失败，请稍后重试"), indicator: "red" }, 4);
 						},
 					});
 				}
@@ -380,6 +437,304 @@ class UnifiedOilCardLedgerConsole {
 			self.updateInlineRechargeCalculations();
 		});
 
+		this.bindDocumentDropdownEvents();
+
+		// 车辆输入框回车：模糊匹配车牌（如9527自动匹配津AF9527）
+		this.wrapper.on("keydown", "#inline-refuel-vehicle-input", function (e) {
+			if (e.which === 13) {
+				e.preventDefault();
+				e.stopPropagation();
+				const text = $(this).val().trim();
+				const match = self.fuzzyMatchVehicle(text);
+				if (match) {
+					self.applyVehicleToInlineEntry(match);
+				} else if (text) {
+					$("#vehicle-autocomplete-dropdown").hide();
+					self.openCreateVehicleDialog(text);
+				}
+			}
+		});
+
+		// 油号输入框回车：模糊匹配油号（如92自动匹配92# 汽油）
+		this.wrapper.on("keydown", "#inline-refuel-grade-input", function (e) {
+			if (e.which === 13) {
+				e.preventDefault();
+				e.stopPropagation();
+				const text = $(this).val().trim();
+				const match = self.fuzzyMatchGrade(text);
+				if (match) {
+					self.applyGradeToInlineEntry(match);
+				} else {
+					$("#grade-autocomplete-dropdown").hide();
+					$("#inline-refuel-odo").focus();
+				}
+			}
+		});
+
+		// 其它行内输入框回车保存，ESC取消
+		this.wrapper.on("keydown", ".row-inline-entry input:not(#inline-refuel-vehicle-input):not(#inline-refuel-grade-input)", function (e) {
+			if (e.which === 13) {
+				const isRefuel = $("#btn-inline-save-refuel").length > 0;
+				if (isRefuel) self.saveInlineRefuel();
+				else self.saveInlineRecharge();
+			} else if (e.which === 27) {
+				$("#row-inline-entry").remove();
+			}
+		});
+
+		// 本月核定锁定 (操作员与管理员均可执行)
+		this.wrapper.on("click", "#btn-lock-month-action, #btn-empty-lock-month", function () {
+			if (!self.activeCard) return;
+			const $btn = $(this);
+			const cardTitle = self.activeCard.card_name || self.activeCard.name;
+			const endingBal = formatMoney(self.currentEndingBalance);
+			const txnsCount = self.wrapper.find("#tbody-unified-ledger tr:not(.row-opening-balance):not(.row-empty-month):not(.row-inline-entry)").length;
+
+			let confirmMsg = "";
+			if (txnsCount === 0) {
+				confirmMsg = `
+					<div class="unlock-dialog-content">
+						确定要对【${oilEsc(cardTitle)}】的 <b>${self.selectedYear}年${self.selectedMonth}月</b> 进行<b>【月度核定与锁定】</b>吗？<br><br>
+						<div class="unlock-dialog-success">
+							 <b>空月结转核定</b>：本月无资金与能耗变动，期末余额将精准核定为 <b>${oilEsc(endingBal)}</b> 并自动结转至下月。
+						</div>
+					</div>
+				`;
+			} else {
+				confirmMsg = `
+					<div class="unlock-dialog-content">
+						确定要对【${oilEsc(cardTitle)}】的 <b>${self.selectedYear}年${self.selectedMonth}月</b> 进行<b>【本月核定与锁定】</b>吗？<br><br>
+						<div class="unlock-dialog-warn">
+							<b>本月汇总</b>：共 <b>${txnsCount}</b> 笔流水，期末核定余额为 <b>${oilEsc(endingBal)}</b>。<br>
+							 <b>安全保护</b>：核定后本月所有单据将被锁定为只读状态，防止误改。
+						</div>
+					</div>
+				`;
+			}
+
+			frappe.confirm(confirmMsg, function () {
+				if ($btn.prop("disabled")) return;
+				$btn.prop("disabled", true);
+				frappe.call({
+					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.lock_monthly_ledger",
+					args: {
+						oil_card: self.activeCard.name,
+						year: self.selectedYear,
+						month: self.selectedMonth,
+					},
+					callback: function (r) {
+						$btn.prop("disabled", false);
+						if (r.message && r.message.status === "ok") {
+							frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 4);
+							self.loadLedgerData();
+						}
+					},
+					error: function () {
+						$btn.prop("disabled", false);
+						frappe.show_alert({ message: __("月度核定锁定失败，请稍后重试"), indicator: "red" }, 4);
+					},
+				});
+			});
+		});
+
+		// 操作员申请取消核定
+		this.wrapper.on("click", "#btn-request-unlock-action", function () {
+			if (!self.activeCard) return;
+			let isSubmitting = false;
+			const d = new frappe.ui.Dialog({
+				title: __(" 申请取消当月核定"),
+				fields: [
+					{
+						label: __("申请原因 / 需修改内容"),
+						fieldname: "reason",
+						fieldtype: "Small Text",
+						reqd: 1,
+						placeholder: "请详细说明申请解除锁定的原因（例如：某日加油记录表显里程输入有误，需更正）...",
+					},
+				],
+				primary_action_label: __("提交申请"),
+				primary_action(values) {
+					if (isSubmitting) return;
+					isSubmitting = true;
+					const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find(".btn-primary");
+					$pBtn.prop("disabled", true);
+					frappe.call({
+						method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.request_unlock_monthly_ledger",
+						args: {
+							oil_card: self.activeCard.name,
+							year: self.selectedYear,
+							month: self.selectedMonth,
+							reason: values.reason,
+						},
+						callback: function (r) {
+							isSubmitting = false;
+							$pBtn.prop("disabled", false);
+							if (r.message && r.message.status === "ok") {
+								frappe.show_alert({ message: oilEsc(r.message.message), indicator: "orange" }, 4);
+								d.hide();
+								self.loadLedgerData();
+							}
+						},
+						error: function () {
+							isSubmitting = false;
+							$pBtn.prop("disabled", false);
+							frappe.show_alert({ message: __("提交解锁申请失败，请重试"), indicator: "red" }, 4);
+						},
+					});
+				},
+			});
+			d.show();
+		});
+
+		// 管理员直接解锁
+		this.wrapper.on("click", "#btn-unlock-month-action", function () {
+			if (!self.activeCard) return;
+			const $btn = $(this);
+			frappe.confirm(
+				`确定要直接解除【${oilEsc(self.activeCard.card_name)}】 <b>${self.selectedYear}年${self.selectedMonth}月</b> 的锁定状态吗？`,
+				function () {
+					if ($btn.prop("disabled")) return;
+					$btn.prop("disabled", true);
+					frappe.call({
+						method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.unlock_monthly_ledger",
+						args: {
+							oil_card: self.activeCard.name,
+							year: self.selectedYear,
+							month: self.selectedMonth,
+						},
+						callback: function (r) {
+							$btn.prop("disabled", false);
+							if (r.message && r.message.status === "ok") {
+								frappe.show_alert({ message: oilEsc(r.message.message), indicator: "orange" }, 4);
+								self.loadLedgerData();
+							}
+						},
+						error: function () {
+							$btn.prop("disabled", false);
+							frappe.show_alert({ message: __("解除锁定失败，请重试"), indicator: "red" }, 4);
+						},
+					});
+				}
+			);
+		});
+
+		// 管理员批准解锁申请
+		this.wrapper.on("click", "#btn-approve-unlock-action", function () {
+			if (!self.activeCard) return;
+			const $btn = $(this);
+			frappe.confirm(`确定要【批准】操作员的取消核定申请并解除当月锁定吗？`, function () {
+				if ($btn.prop("disabled")) return;
+				$btn.prop("disabled", true);
+				frappe.call({
+					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.approve_unlock_monthly_ledger",
+					args: {
+						oil_card: self.activeCard.name,
+						year: self.selectedYear,
+						month: self.selectedMonth,
+						approved: 1,
+					},
+					callback: function (r) {
+						$btn.prop("disabled", false);
+						if (r.message && r.message.status === "ok") {
+							frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 4);
+							self.loadLedgerData();
+						}
+					},
+					error: function () {
+						$btn.prop("disabled", false);
+						frappe.show_alert({ message: __("批准解锁申请失败，请重试"), indicator: "red" }, 4);
+					},
+				});
+			});
+		});
+
+		// 管理员驳回解锁申请
+		this.wrapper.on("click", "#btn-reject-unlock-action", function () {
+			if (!self.activeCard) return;
+			const $btn = $(this);
+			frappe.confirm(`确定要【驳回】此项取消核定申请吗？`, function () {
+				if ($btn.prop("disabled")) return;
+				$btn.prop("disabled", true);
+				frappe.call({
+					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.approve_unlock_monthly_ledger",
+					args: {
+						oil_card: self.activeCard.name,
+						year: self.selectedYear,
+						month: self.selectedMonth,
+						approved: 0,
+					},
+					callback: function (r) {
+						$btn.prop("disabled", false);
+						if (r.message && r.message.status === "ok") {
+							frappe.show_alert({ message: oilEsc(r.message.message), indicator: "orange" }, 3);
+							self.loadLedgerData();
+						}
+					},
+					error: function () {
+						$btn.prop("disabled", false);
+						frappe.show_alert({ message: __("驳回申请失败，请重试"), indicator: "red" }, 4);
+					},
+				});
+			});
+		});
+
+		// 作废单笔记录并保留审计原因。
+		this.wrapper.on("click", ".btn-delete-row", function () {
+			const $btn = $(this);
+			const docType = $btn.data("doctype");
+			const docName = $btn.data("name");
+
+			if (self.isLocked && !self.isManager) {
+				frappe.msgprint("当前月份已核定锁定，禁止删除记录！若需修改请先点击【申请取消核定】。");
+				return;
+			}
+
+			frappe.prompt(
+				[
+					{
+						fieldname: "reason",
+						fieldtype: "Small Text",
+						label: "作废原因",
+						reqd: 1,
+					},
+				],
+				(values) => {
+					frappe.confirm("确认作废该笔油卡流水吗？作废后将重新核算余额并保留审计记录。", () => {
+						if ($btn.prop("disabled")) return;
+						$btn.prop("disabled", true);
+						frappe.call({
+							method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.delete_ledger_record",
+							args: {
+								doc_type: docType,
+								name: docName,
+								oil_card: self.activeCard.name,
+								year: self.selectedYear,
+								month: self.selectedMonth,
+								reason: values.reason,
+							},
+							callback: function (r) {
+								$btn.prop("disabled", false);
+								if (r.message && r.message.status === "ok") {
+									frappe.show_alert({ message: "记录已作废并重新核算。", indicator: "green" }, 3);
+									self.loadLedgerData();
+								}
+							},
+							error: function () {
+								$btn.prop("disabled", false);
+								frappe.show_alert({ message: __("作废记录失败，请稍后重试"), indicator: "red" }, 4);
+							},
+						});
+					});
+				},
+				"作废油卡流水",
+				"继续"
+			);
+		});
+	}
+
+	bindDocumentDropdownEvents() {
+		const self = this;
+
 		// 车辆智能搜索与下拉选项交互
 		$(document).off("mousedown.vehDropdown click.vehDropdown focus.vehDropdown input.vehDropdown", "#inline-refuel-vehicle-input")
 			.on("mousedown.vehDropdown click.vehDropdown focus.vehDropdown input.vehDropdown", "#inline-refuel-vehicle-input", function (e) {
@@ -439,246 +794,6 @@ class UnifiedOilCardLedgerConsole {
 				$("#grade-autocomplete-dropdown").hide();
 			}
 		});
-
-		// 车辆输入框回车：模糊匹配车牌（如9527自动匹配津AF9527）
-		this.wrapper.on("keydown", "#inline-refuel-vehicle-input", function (e) {
-			if (e.which === 13) {
-				e.preventDefault();
-				e.stopPropagation();
-				const text = $(this).val().trim();
-				const match = self.fuzzyMatchVehicle(text);
-				if (match) {
-					self.applyVehicleToInlineEntry(match);
-				} else if (text) {
-					$("#vehicle-autocomplete-dropdown").hide();
-					self.openCreateVehicleDialog(text);
-				}
-			}
-		});
-
-		// 油号输入框回车：模糊匹配油号（如92自动匹配92# 汽油）
-		this.wrapper.on("keydown", "#inline-refuel-grade-input", function (e) {
-			if (e.which === 13) {
-				e.preventDefault();
-				e.stopPropagation();
-				const text = $(this).val().trim();
-				const match = self.fuzzyMatchGrade(text);
-				if (match) {
-					self.applyGradeToInlineEntry(match);
-				} else {
-					$("#grade-autocomplete-dropdown").hide();
-					$("#inline-refuel-odo").focus();
-				}
-			}
-		});
-
-		// 其它行内输入框回车保存，ESC取消
-		this.wrapper.on("keydown", ".row-inline-entry input:not(#inline-refuel-vehicle-input):not(#inline-refuel-grade-input)", function (e) {
-			if (e.which === 13) {
-				const isRefuel = $("#btn-inline-save-refuel").length > 0;
-				if (isRefuel) self.saveInlineRefuel();
-				else self.saveInlineRecharge();
-			} else if (e.which === 27) {
-				$("#row-inline-entry").remove();
-			}
-		});
-
-		// 本月核定锁定 (操作员与管理员均可执行)
-		this.wrapper.on("click", "#btn-lock-month-action, #btn-empty-lock-month", function () {
-			if (!self.activeCard) return;
-			const cardTitle = self.activeCard.card_name || self.activeCard.name;
-			const endingBal = formatMoney(self.currentEndingBalance);
-			const txnsCount = self.wrapper.find("#tbody-unified-ledger tr:not(.row-opening-balance):not(.row-empty-month):not(.row-inline-entry)").length;
-
-			let confirmMsg = "";
-			if (txnsCount === 0) {
-				confirmMsg = `
-					<div class="unlock-dialog-content">
-						确定要对【${cardTitle}】的 <b>${self.selectedYear}年${self.selectedMonth}月</b> 进行<b>【月度核定与锁定】</b>吗？<br><br>
-						<div class="unlock-dialog-success">
-							 <b>空月结转核定</b>：本月无资金与能耗变动，期末余额将精准核定为 <b>${endingBal}</b> 并自动结转至下月。
-						</div>
-					</div>
-				`;
-			} else {
-				confirmMsg = `
-					<div class="unlock-dialog-content">
-						确定要对【${cardTitle}】的 <b>${self.selectedYear}年${self.selectedMonth}月</b> 进行<b>【本月核定与锁定】</b>吗？<br><br>
-						<div class="unlock-dialog-warn">
-							<b>本月汇总</b>：共 <b>${txnsCount}</b> 笔流水，期末核定余额为 <b>${endingBal}</b>。<br>
-							 <b>安全保护</b>：核定后本月所有单据将被锁定为只读状态，防止误改。
-						</div>
-					</div>
-				`;
-			}
-
-			frappe.confirm(confirmMsg, function () {
-				frappe.call({
-					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.lock_monthly_ledger",
-					args: {
-						oil_card: self.activeCard.name,
-						year: self.selectedYear,
-						month: self.selectedMonth,
-					},
-					callback: function (r) {
-						if (r.message && r.message.status === "ok") {
-							frappe.show_alert({ message: r.message.message, indicator: "green" }, 4);
-							self.loadLedgerData();
-						}
-					},
-				});
-			});
-		});
-
-		// 操作员申请取消核定
-		this.wrapper.on("click", "#btn-request-unlock-action", function () {
-			if (!self.activeCard) return;
-			const d = new frappe.ui.Dialog({
-				title: __(" 申请取消当月核定"),
-				fields: [
-					{
-						label: __("申请原因 / 需修改内容"),
-						fieldname: "reason",
-						fieldtype: "Small Text",
-						reqd: 1,
-						placeholder: "请详细说明申请解除锁定的原因（例如：某日加油记录表显里程输入有误，需更正）...",
-					},
-				],
-				primary_action_label: __("提交申请"),
-				primary_action(values) {
-					frappe.call({
-						method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.request_unlock_monthly_ledger",
-						args: {
-							oil_card: self.activeCard.name,
-							year: self.selectedYear,
-							month: self.selectedMonth,
-							reason: values.reason,
-						},
-						callback: function (r) {
-							if (r.message && r.message.status === "ok") {
-								frappe.show_alert({ message: r.message.message, indicator: "orange" }, 4);
-								d.hide();
-								self.loadLedgerData();
-							}
-						},
-					});
-				},
-			});
-			d.show();
-		});
-
-		// 管理员直接解锁
-		this.wrapper.on("click", "#btn-unlock-month-action", function () {
-			if (!self.activeCard) return;
-			frappe.confirm(
-				`确定要直接解除【${self.activeCard.card_name}】 <b>${self.selectedYear}年${self.selectedMonth}月</b> 的锁定状态吗？`,
-				function () {
-					frappe.call({
-						method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.unlock_monthly_ledger",
-						args: {
-							oil_card: self.activeCard.name,
-							year: self.selectedYear,
-							month: self.selectedMonth,
-						},
-						callback: function (r) {
-							if (r.message && r.message.status === "ok") {
-								frappe.show_alert({ message: r.message.message, indicator: "orange" }, 4);
-								self.loadLedgerData();
-							}
-						},
-					});
-				}
-			);
-		});
-
-		// 管理员批准解锁申请
-		this.wrapper.on("click", "#btn-approve-unlock-action", function () {
-			if (!self.activeCard) return;
-			frappe.confirm(`确定要【批准】操作员的取消核定申请并解除当月锁定吗？`, function () {
-				frappe.call({
-					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.approve_unlock_monthly_ledger",
-					args: {
-						oil_card: self.activeCard.name,
-						year: self.selectedYear,
-						month: self.selectedMonth,
-						approved: 1,
-					},
-					callback: function (r) {
-						if (r.message && r.message.status === "ok") {
-							frappe.show_alert({ message: r.message.message, indicator: "green" }, 4);
-							self.loadLedgerData();
-						}
-					},
-				});
-			});
-		});
-
-		// 管理员驳回解锁申请
-		this.wrapper.on("click", "#btn-reject-unlock-action", function () {
-			if (!self.activeCard) return;
-			frappe.confirm(`确定要【驳回】此项取消核定申请吗？`, function () {
-				frappe.call({
-					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.approve_unlock_monthly_ledger",
-					args: {
-						oil_card: self.activeCard.name,
-						year: self.selectedYear,
-						month: self.selectedMonth,
-						approved: 0,
-					},
-					callback: function (r) {
-						if (r.message && r.message.status === "ok") {
-							frappe.show_alert({ message: r.message.message, indicator: "orange" }, 3);
-							self.loadLedgerData();
-						}
-					},
-				});
-			});
-		});
-
-		// 作废单笔记录并保留审计原因。
-		this.wrapper.on("click", ".btn-delete-row", function () {
-			const docType = $(this).data("doctype");
-			const docName = $(this).data("name");
-
-			if (self.isLocked && !self.isManager) {
-				frappe.msgprint("当前月份已核定锁定，禁止删除记录！若需修改请先点击【申请取消核定】。");
-				return;
-			}
-
-			frappe.prompt(
-				[
-					{
-						fieldname: "reason",
-						fieldtype: "Small Text",
-						label: "作废原因",
-						reqd: 1,
-					},
-				],
-				(values) => {
-					frappe.confirm("确认作废该笔油卡流水吗？作废后将重新核算余额并保留审计记录。", () => {
-						frappe.call({
-							method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.delete_ledger_record",
-							args: {
-								doc_type: docType,
-								name: docName,
-								oil_card: self.activeCard.name,
-								year: self.selectedYear,
-								month: self.selectedMonth,
-								reason: values.reason,
-							},
-							callback: function (r) {
-								if (r.message && r.message.status === "ok") {
-									frappe.show_alert({ message: "记录已作废并重新核算。", indicator: "green" }, 3);
-									self.loadLedgerData();
-								}
-							},
-						});
-					});
-				},
-				"作废油卡流水",
-				"继续"
-			);
-		});
 	}
 
 	startInlineEntry(type) {
@@ -703,10 +818,13 @@ class UnifiedOilCardLedgerConsole {
 					<td>
 						<input type="date" id="inline-refuel-date" class="inline-input-sm" value="${defaultDate}" required>
 					</td>
-					<td class="text-amber font-semibold">车辆加油</td>
+					<td class="text-amber font-semibold">
+						<div>车辆加油</div>
+						<input type="number" step="1" min="1" id="inline-refuel-odo" class="inline-input-sm text-right font-mono ashan-mt-2" placeholder="当前里程(km)" required>
+					</td>
 					<td class="pos-relative">
 						<div class="vehicle-combobox-wrapper">
-							<input type="text" id="inline-refuel-vehicle-input" class="inline-input-sm" placeholder="输入车牌..." autocomplete="off" class="font-semibold" required>
+							<input type="text" id="inline-refuel-vehicle-input" class="inline-input-sm font-semibold" placeholder="输入车牌..." autocomplete="off" required>
 							<input type="hidden" id="inline-refuel-vehicle-val">
 						</div>
 					</td>
@@ -723,8 +841,8 @@ class UnifiedOilCardLedgerConsole {
 							<input type="hidden" id="inline-refuel-grade-val" value="92">
 						</div>
 					</td>
-					<td class="text-right" class="btn-inline-cell">
-						<b id="inline-preview-balance" class="font-mono font-bold" class="preview-balance-val">${formatMoney(this.currentEndingBalance)}</b>
+					<td class="text-right btn-inline-cell">
+						<b id="inline-preview-balance" class="font-mono font-bold preview-balance-val">${formatMoney(this.currentEndingBalance)}</b>
 						<button class="btn-save-inline" id="btn-inline-save-refuel" title="保存">保存</button>
 						<button class="btn-cancel-inline" id="btn-inline-cancel" title="取消">取消</button>
 					</td>
@@ -744,8 +862,8 @@ class UnifiedOilCardLedgerConsole {
 					<td class="text-right">--</td>
 					<td class="text-right">--</td>
 					<td class="text-center">--</td>
-					<td class="text-right" class="btn-inline-cell">
-						<b id="inline-preview-balance" class="font-mono font-bold" class="preview-balance-val">${formatMoney(this.currentEndingBalance)}</b>
+					<td class="text-right btn-inline-cell">
+						<b id="inline-preview-balance" class="font-mono font-bold preview-balance-val">${formatMoney(this.currentEndingBalance)}</b>
 						<button class="btn-save-inline" id="btn-inline-save-recharge" title="保存">保存</button>
 						<button class="btn-cancel-inline" id="btn-inline-cancel" title="取消">取消</button>
 					</td>
@@ -763,13 +881,13 @@ class UnifiedOilCardLedgerConsole {
 
 	ensureFloatingDropdowns() {
 		if (!$("#vehicle-autocomplete-dropdown").length) {
-			$("body").append('<div id="vehicle-autocomplete-dropdown" class="vehicle-dropdown-popup" class="hide"></div>');
+			$("body").append('<div id="vehicle-autocomplete-dropdown" class="vehicle-dropdown-popup hide"></div>');
 		} else if (!$("#vehicle-autocomplete-dropdown").parent().is("body")) {
 			$("body").append($("#vehicle-autocomplete-dropdown"));
 		}
 
 		if (!$("#grade-autocomplete-dropdown").length) {
-			$("body").append('<div id="grade-autocomplete-dropdown" class="grade-dropdown-popup" class="hide"></div>');
+			$("body").append('<div id="grade-autocomplete-dropdown" class="grade-dropdown-popup hide"></div>');
 		} else if (!$("#grade-autocomplete-dropdown").parent().is("body")) {
 			$("body").append($("#grade-autocomplete-dropdown"));
 		}
@@ -824,16 +942,16 @@ class UnifiedOilCardLedgerConsole {
 				const fuelLabel = v.fuel_type_label || (v.fuel_type === "Diesel" ? "柴油" : "汽油");
 				const isDiesel = fuelLabel === "柴油";
 				const fuelClass = isDiesel ? "tag-diesel" : (fuelLabel === "天然气" ? "tag-gas" : "tag-petrol");
-				const fuelTag = `<span class="veh-fuel-tag ${fuelClass}">${fuelLabel}</span>`;
-				const modelTag = v.model ? `<span class="veh-model-tag">${v.model}</span>` : "";
-				const odoText = v.last_odometer ? `${v.last_odometer}km` : "0km";
+				const fuelTag = `<span class="veh-fuel-tag ${fuelClass}">${oilEsc(fuelLabel)}</span>`;
+				const modelTag = v.model ? `<span class="veh-model-tag">${oilEsc(v.model)}</span>` : "";
+				const odoText = v.last_odometer ? `${oilEsc(v.last_odometer)}km` : "0km";
 
 				const dispPlate = v.license_plate || v.name;
 				const rmkText = v.custom_vehicle_remark ? ` (${v.custom_vehicle_remark})` : "";
 				itemsHtml += `
-					<div class="vehicle-dropdown-item" data-name="${v.name}">
+					<div class="vehicle-dropdown-item" data-name="${oilEsc(v.name)}">
 						<div class="veh-item-left">
-							<span class="veh-plate-text">${dispPlate}${rmkText}</span>
+							<span class="veh-plate-text">${oilEsc(dispPlate)}${oilEsc(rmkText)}</span>
 							${modelTag}
 							${fuelTag}
 						</div>
@@ -842,7 +960,7 @@ class UnifiedOilCardLedgerConsole {
 				`;
 			});
 		} else {
-			itemsHtml = `<div class="vehicle-dropdown-empty">未匹配到车辆 "${q}"</div>`;
+			itemsHtml = `<div class="vehicle-dropdown-empty">未匹配到车辆 "${oilEsc(q)}"</div>`;
 		}
 
 		const fullHtml = `
@@ -885,16 +1003,16 @@ class UnifiedOilCardLedgerConsole {
 		if (matches.length > 0) {
 			matches.forEach((g) => {
 				itemsHtml += `
-					<div class="grade-dropdown-item" data-val="${g.val}" data-label="${g.label}">
+					<div class="grade-dropdown-item" data-val="${oilEsc(g.val)}" data-label="${oilEsc(g.label)}">
 						<div class="grade-item-left">
-							<span class="grade-title-text">${g.label}</span>
+							<span class="grade-title-text">${oilEsc(g.label)}</span>
 						</div>
-						<span class="grade-badge-tag tag-${g.type}">${g.badge}</span>
+						<span class="grade-badge-tag tag-${oilEsc(g.type)}">${oilEsc(g.badge)}</span>
 					</div>
 				`;
 			});
 		} else {
-			itemsHtml = `<div class="grade-dropdown-empty">直接按回车确认输入 "${q}"</div>`;
+			itemsHtml = `<div class="grade-dropdown-empty">直接按回车确认输入 "${oilEsc(q)}"</div>`;
 		}
 
 		const fullHtml = `<div class="grade-dropdown-items-scroll">${itemsHtml}</div>`;
@@ -1071,6 +1189,9 @@ class UnifiedOilCardLedgerConsole {
 			],
 			primary_action_label: __("立即创建车辆"),
 			primary_action(values) {
+				const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find(".btn-primary");
+				if ($pBtn.prop("disabled")) return;
+				$pBtn.prop("disabled", true);
 				frappe.call({
 					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.quick_create_vehicle",
 					args: {
@@ -1085,13 +1206,18 @@ class UnifiedOilCardLedgerConsole {
 					},
 
 					callback: function (r) {
+						$pBtn.prop("disabled", false);
 						if (r.message && r.message.status === "ok") {
-							frappe.show_alert({ message: r.message.message, indicator: "green" }, 3);
+							frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 3);
 							d.hide();
 							const veh = r.message.vehicle;
 							self.meta.vehicles.push(veh);
 							self.applyVehicleToInlineEntry(veh);
 						}
+					},
+					error: function () {
+						$pBtn.prop("disabled", false);
+						frappe.show_alert({ message: __("创建车辆失败，请检查输入后重试"), indicator: "red" }, 4);
 					},
 				});
 			},
@@ -1121,7 +1247,7 @@ class UnifiedOilCardLedgerConsole {
 			if (cat === "货车") {
 				if (fuel === "汽油" || fuel === "插电混动" || fuel === "纯电动") {
 					html = `<div class="unlock-danger-msg">
-						<b>【动力匹配提示】</b>：您选择的车型是【货车】，该车型通常为【柴油】动力。请核实该车辆是否确为【${fuel}】！
+						<b>【动力匹配提示】</b>：您选择的车型是【货车】，该车型通常为【柴油】动力。请核实该车辆是否确为【${oilEsc(fuel)}】！
 					</div>`;
 				} else {
 					html = `<div class="unlock-success-msg">
@@ -1135,7 +1261,7 @@ class UnifiedOilCardLedgerConsole {
 					</div>`;
 				} else {
 					html = `<div class="unlock-success-msg">
-						 动力匹配正常：轿车已配置为【${fuel}（92#/95# 汽油）】。
+						 动力匹配正常：轿车已配置为【${oilEsc(fuel)}（92#/95# 汽油）】。
 					</div>`;
 				}
 			}
@@ -1197,6 +1323,7 @@ class UnifiedOilCardLedgerConsole {
 
 	saveInlineRefuel() {
 		const self = this;
+		if (this._isSavingInline || !this.activeCard) return;
 		const dateVal = $("#inline-refuel-date").val();
 		let vehVal = $("#inline-refuel-vehicle-val").val();
 		const vehInput = $("#inline-refuel-vehicle-input").val();
@@ -1230,6 +1357,9 @@ class UnifiedOilCardLedgerConsole {
 			return;
 		}
 
+		const $saveBtn = $("#btn-inline-save-refuel");
+		this._isSavingInline = true;
+		$saveBtn.prop("disabled", true);
 		frappe.call({
 			method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.quick_add_refuel",
 			args: {
@@ -1243,18 +1373,26 @@ class UnifiedOilCardLedgerConsole {
 				remark: remarkVal,
 			},
 			callback: function (r) {
+				self._isSavingInline = false;
+				$saveBtn.prop("disabled", false);
 				if (r.message && r.message.status === "ok") {
-					frappe.show_alert({ message: r.message.message, indicator: "green" }, 3);
+					frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 3);
 					$("#row-inline-entry").remove();
 					self.loadLedgerData();
 					self.loadMeta(); // 刷新车辆最新里程
 				}
+			},
+			error: function () {
+				self._isSavingInline = false;
+				$saveBtn.prop("disabled", false);
+				frappe.show_alert({ message: __("保存加油记录失败，请检查网络或参数后重试"), indicator: "red" }, 4);
 			},
 		});
 	}
 
 	saveInlineRecharge() {
 		const self = this;
+		if (this._isSavingInline || !this.activeCard) return;
 		const dateVal = $("#inline-recharge-date").val();
 		const modeVal = $("#inline-recharge-mode").val();
 		const amtVal = $("#inline-recharge-amount").val();
@@ -1271,6 +1409,9 @@ class UnifiedOilCardLedgerConsole {
 			return;
 		}
 
+		const $saveBtn = $("#btn-inline-save-recharge");
+		this._isSavingInline = true;
+		$saveBtn.prop("disabled", true);
 		frappe.call({
 			method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.quick_add_recharge",
 			args: {
@@ -1282,11 +1423,18 @@ class UnifiedOilCardLedgerConsole {
 				remark: remarkVal,
 			},
 			callback: function (r) {
+				self._isSavingInline = false;
+				$saveBtn.prop("disabled", false);
 				if (r.message && r.message.status === "ok") {
-					frappe.show_alert({ message: r.message.message, indicator: "green" }, 3);
+					frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 3);
 					$("#row-inline-entry").remove();
 					self.loadLedgerData();
 				}
+			},
+			error: function () {
+				self._isSavingInline = false;
+				$saveBtn.prop("disabled", false);
+				frappe.show_alert({ message: __("保存充值记录失败，请检查网络或参数后重试"), indicator: "red" }, 4);
 			},
 		});
 	}
@@ -1369,6 +1517,9 @@ class UnifiedOilCardLedgerConsole {
 			],
 			primary_action_label: __("立即创建"),
 			primary_action(values) {
+				const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find(".btn-primary");
+				if ($pBtn.prop("disabled")) return;
+				$pBtn.prop("disabled", true);
 				frappe.call({
 					method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.quick_create_oil_card",
 					args: {
@@ -1380,11 +1531,16 @@ class UnifiedOilCardLedgerConsole {
 						opening_balance: values.opening_balance,
 					},
 					callback: function (r) {
+						$pBtn.prop("disabled", false);
 						if (r.message && r.message.status === "ok") {
-							frappe.show_alert({ message: r.message.message, indicator: "green" }, 3);
+							frappe.show_alert({ message: oilEsc(r.message.message), indicator: "green" }, 3);
 							d.hide();
 							self.loadCards(r.message.name);
 						}
+					},
+					error: function () {
+						$pBtn.prop("disabled", false);
+						frappe.show_alert({ message: __("创建油卡失败，请稍后重试"), indicator: "red" }, 4);
 					},
 				});
 			},
@@ -1413,6 +1569,9 @@ class UnifiedOilCardLedgerConsole {
 					self.wrapper.find("#main-empty-placeholder").removeClass("hide").show();
 					self.wrapper.find("#main-content-pane").addClass("hide").hide();
 				}
+			},
+			error: function () {
+				frappe.show_alert({ message: __("加载油卡列表失败，请刷新重试"), indicator: "red" }, 4);
 			},
 		});
 	}
@@ -1446,16 +1605,16 @@ class UnifiedOilCardLedgerConsole {
 			}
 
 			const deleteBtnHtml = this.isManager ? `
-				<button type="button" class="btn-delete-card" data-name="${strName}" data-title="${c.card_name}" title="删除油卡档案">
+				<button type="button" class="btn-delete-card" data-name="${oilEsc(strName)}" data-title="${oilEsc(c.card_name)}" title="删除油卡档案">
 					<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
 				</button>
 			` : "";
 
 			html += `
-				<div class="oil-card-item ${isActive}" data-name="${strName}">
+				<div class="oil-card-item ${isActive}" data-name="${oilEsc(strName)}">
 					<!-- 第一行: 油卡号 + 状态标签 -->
 					<div class="card-item-row-1">
-						<span class="card-no-title font-mono">${cardNo}</span>
+						<span class="card-no-title font-mono">${oilEsc(cardNo)}</span>
 						<div class="card-status-group">
 							<span class="card-status-badge ${currentBal <= 500 ? 'status-warn' : 'status-ok'}">${currentBal <= 500 ? '低余额' : '正常'}</span>
 							${deleteBtnHtml}
@@ -1463,11 +1622,11 @@ class UnifiedOilCardLedgerConsole {
 					</div>
 					<!-- 第二行: 仅显示油卡公司 (解耦车牌，一卡多车) -->
 					<div class="card-item-row-2">
-						<span class="card-company-name">${orgText}</span>
+						<span class="card-company-name">${oilEsc(orgText)}</span>
 					</div>
 					<!-- 第三行: 油卡保管 + 实时余额 -->
 					<div class="card-item-row-3">
-						<span class="card-custodian-text">油卡保管: ${custodian}</span>
+						<span class="card-custodian-text">油卡保管: ${oilEsc(custodian)}</span>
 						<span class="card-balance-text ${balClass}">¥ ${balNum}</span>
 					</div>
 				</div>
@@ -1502,8 +1661,9 @@ class UnifiedOilCardLedgerConsole {
 	}
 
 	loadLedgerData() {
-		if (!this.activeCard) return;
+		if (!this.activeCard || this._isLoadingLedger) return;
 
+		this._isLoadingLedger = true;
 		const self = this;
 		frappe.call({
 			method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.get_unified_ledger_data",
@@ -1513,8 +1673,13 @@ class UnifiedOilCardLedgerConsole {
 				month: this.selectedMonth,
 			},
 			callback: function (r) {
+				self._isLoadingLedger = false;
 				const data = r.message || {};
 				self.renderDashboard(data);
+			},
+			error: function () {
+				self._isLoadingLedger = false;
+				frappe.show_alert({ message: __("加载油卡流水失败，请稍后重试"), indicator: "red" }, 4);
 			},
 		});
 	}
@@ -1559,11 +1724,11 @@ class UnifiedOilCardLedgerConsole {
 					lockedBanner.html(`
 						<div class="unlock-banner-wrap">
 							<div>
-								<span><b>【申请取消核定】</b>：用户 <b>${data.locked_info.unlock_requested_by}</b> 申请解除【${this.selectedYear}年${this.selectedMonth}月】锁定，理由：“<b>${data.locked_info.unlock_request_reason}</b>”</span>
+								<span><b>【申请取消核定】</b>：用户 <b>${oilEsc(data.locked_info.unlock_requested_by)}</b> 申请解除【${this.selectedYear}年${this.selectedMonth}月】锁定，理由：“<b>${oilEsc(data.locked_info.unlock_request_reason)}</b>”</span>
 							</div>
 							<div class="unlock-banner-actions">
-								<button class="btn-approve-unlock" id="btn-approve-unlock-action" class="btn-approve-unlock">批准解锁</button>
-								<button class="btn-reject-unlock" id="btn-reject-unlock-action" class="btn-reject-unlock">驳回申请</button>
+								<button class="btn-approve-unlock" id="btn-approve-unlock-action">批准解锁</button>
+								<button class="btn-reject-unlock" id="btn-reject-unlock-action">驳回申请</button>
 							</div>
 						</div>
 					`).show();
@@ -1573,11 +1738,11 @@ class UnifiedOilCardLedgerConsole {
 				lockBtnContainer.html(`<button class="btn-cmd-unlock" id="btn-unlock-month-action">解除锁定</button>`);
 			} else {
 				if (unlockReq) {
-					lockedBanner.html(`<span><b>【已提交取消核定申请】</b>：已向管理员申请解除锁定（理由：“${data.locked_info.unlock_request_reason}”），等待审批中...</span>`).show();
-					lockBtnContainer.html(`<span class="status-pill-subtle status-pill-amber" class="status-pill-audit-wait">申请反核定待审</span>`);
+					lockedBanner.html(`<span><b>【已提交取消核定申请】</b>：已向管理员申请解除锁定（理由：“${oilEsc(data.locked_info.unlock_request_reason)}”），等待审批中...</span>`).show();
+					lockBtnContainer.html(`<span class="status-pill-subtle status-pill-amber status-pill-audit-wait">申请反核定待审</span>`);
 				} else {
 					lockedBanner.html(`<span><b>本月流水已完成核定锁定</b>：单据处于只读保护状态。如需修改请点击【申请取消核定】。</span>`).show();
-					lockBtnContainer.html(`<button class="btn-cmd-request-unlock" id="btn-request-unlock-action" class="btn-cmd-request-unlock">申请取消核定</button>`);
+					lockBtnContainer.html(`<button class="btn-cmd-request-unlock" id="btn-request-unlock-action">申请取消核定</button>`);
 				}
 			}
 
@@ -1623,7 +1788,7 @@ class UnifiedOilCardLedgerConsole {
 				<td class="text-right font-mono">--</td>
 				<td class="text-right font-mono">--</td>
 				<td class="text-center">--</td>
-				<td class="text-right font-mono font-bold" class="td-balance-cell">${openingBalFmt}</td>
+				<td class="text-right font-mono font-bold td-balance-cell">${openingBalFmt}</td>
 			</tr>
 		`;
 
@@ -1639,15 +1804,15 @@ class UnifiedOilCardLedgerConsole {
 				const rechargeAmt = isRefuel ? "--" : formatMoney(t.change_amount);
 				const refuelAmt = isRefuel ? formatMoney(Math.abs(t.change_amount)) : "--";
 				const litersFmt = isRefuel && t.liters ? `${t.liters.toFixed(2)} L` : "--";
-				const fuelGrade = isRefuel && t.fuel_grade && t.fuel_grade !== "--" ? `<span class="badge-grade">${t.fuel_grade}</span>` : "--";
+				const fuelGrade = isRefuel && t.fuel_grade && t.fuel_grade !== "--" ? `<span class="badge-grade">${oilEsc(t.fuel_grade)}</span>` : "--";
 				const plateFmt = isRefuel ? (t.license_plate || t.target || "--") : "--";
 				const runningBalFmt = formatMoney(t.running_balance);
 
 				html += `
-					<tr class="ledger-row ${isRefuel ? 'row-refuel' : 'row-recharge'}" data-type="${isRefuel ? 'refuel' : 'recharge'}" data-name="${t.name}" data-doctype="${t.doc_type}" title="点击修改流水或作废记录">
-						<td>${t.posting_date}</td>
+					<tr class="ledger-row ${isRefuel ? 'row-refuel' : 'row-recharge'}" data-type="${isRefuel ? 'refuel' : 'recharge'}" data-name="${oilEsc(t.name)}" data-doctype="${oilEsc(t.doc_type)}" title="点击修改流水或作废记录">
+						<td>${oilEsc(t.posting_date)}</td>
 						<td class="${typeClass} font-semibold">${typeText}</td>
-						<td>${plateFmt}</td>
+						<td>${oilEsc(plateFmt)}</td>
 						<td class="text-right font-mono ${!isRefuel ? 'text-emerald font-semibold' : ''}">${rechargeAmt}</td>
 						<td class="text-right font-mono ${isRefuel ? 'text-amber font-semibold' : ''}">${refuelAmt}</td>
 						<td class="text-right font-mono font-semibold">${litersFmt}</td>
@@ -1686,7 +1851,7 @@ class UnifiedOilCardLedgerConsole {
 				<td class="text-right font-mono font-bold text-amber"><b>${refuelTotalFmt}</b></td>
 				<td class="text-right font-mono font-bold"><b>${totalLitersFmt}</b></td>
 				<td class="text-center">--</td>
-				<td class="text-right font-mono font-bold" class="td-balance-cell"><b>${endingBalFmt}</b></td>
+				<td class="text-right font-mono font-bold td-balance-cell"><b>${endingBalFmt}</b></td>
 			</tr>
 		`);
 	}
@@ -1865,7 +2030,9 @@ class UnifiedOilCardLedgerConsole {
 						},
 					],
 					(vals) => {
-						frappe.confirm(__("确认作废该笔油卡流水 <strong>{0}</strong> 吗？作废后将重新核算余额并保留审计记录。", [t.name]), () => {
+						frappe.confirm(__("确认作废该笔油卡流水 <strong>{0}</strong> 吗？作废后将重新核算余额并保留审计记录。", [oilEsc(t.name)]), () => {
+							if ($delBtn.prop("disabled")) return;
+							$delBtn.prop("disabled", true);
 							d.hide();
 							frappe.call({
 								method: "ashan_cn_procurement.ashan_cn_procurement.page.oil_card_ledger.oil_card_ledger.delete_ledger_record",
@@ -1878,10 +2045,15 @@ class UnifiedOilCardLedgerConsole {
 									reason: vals.reason,
 								},
 								callback: function (r) {
+									$delBtn.prop("disabled", false);
 									if (r.message && r.message.status === "ok") {
 										frappe.show_alert({ message: __("记录已作废并重新核算。"), indicator: "green" }, 3);
 										self.loadLedgerData();
 									}
+								},
+								error: function () {
+									$delBtn.prop("disabled", false);
+									frappe.show_alert({ message: __("作废流水失败，请重试"), indicator: "red" }, 4);
 								},
 							});
 						});
