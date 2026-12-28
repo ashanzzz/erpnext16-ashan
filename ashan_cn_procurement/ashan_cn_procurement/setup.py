@@ -3,7 +3,10 @@
 # For license information, please see license.txt
 
 import frappe
-from ashan_cn_procurement.services.authorization_service import MODULE_ACCESS_MODEL
+from ashan_cn_procurement.services.authorization_service import (
+	MODULE_ACCESS_MODEL,
+	resync_all_active_permission_groups,
+)
 
 def after_migrate():
 	"""
@@ -898,6 +901,12 @@ def setup_doctype_and_page_permissions():
 		"jizhong-hr-salary-workbench": page_role_pair("payroll"),
 		"purchase-invoice-center": {"System Manager", "Purchase Manager", "Purchase User", "Accounts Manager", "Accounts User"},
 		"print-template-studio": {"System Manager", "Accounts Manager"},
+		"qifu-billing-workbench": {"System Manager", "Accounts Manager", "Accounts User"},
+		"jizhong-billing-workbench": {"System Manager", "Accounts Manager", "Accounts User"},
+		"reimbursement-picker": {"System Manager", "Accounts Manager", "Accounts User"},
+		"wire-transfer-picker": {"System Manager", "Accounts Manager", "Accounts User"},
+		"stock-ledger-workbench": {"System Manager", "Stock Manager", "Stock User", "Accounts Manager", "Accounts User"},
+		"permission-center": {"System Manager"},
 	}
 	for page_name, roles in page_roles.items():
 		if not frappe.db.exists("Page", page_name):
@@ -906,6 +915,7 @@ def setup_doctype_and_page_permissions():
 		page_doc.set("roles", [{"role": role} for role in sorted(roles)])
 		page_doc.save(ignore_permissions=True)
 
+	resync_all_active_permission_groups()
 	frappe.db.commit()
 
 def setup_no_invoice_supplier_and_fields():

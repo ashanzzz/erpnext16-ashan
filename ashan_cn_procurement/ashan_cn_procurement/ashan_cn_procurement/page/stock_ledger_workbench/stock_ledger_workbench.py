@@ -8,7 +8,10 @@ import frappe
 from frappe.utils import flt, getdate, nowdate
 from ashan_cn_procurement.services.authorization_service import (
     assert_company_access,
+    assert_page_access,
+    can_view_confidential_expenses,
     get_allowed_companies,
+    should_mask_stock_amounts,
 )
 
 
@@ -23,13 +26,14 @@ VOUCHER_TYPE_LABELS = {
 
 
 def has_restricted_access(user: str | None = None) -> bool:
-    """判定当前用户是否拥有受限单据与受限物料查看特权（总经理 / 系统管理员 / 特殊保密员）"""
-    if not user:
-        user = frappe.session.user
-    if user in ("Administrator",):
-        return True
-    roles = set(frappe.get_roles(user))
-    return bool(roles & {"System Manager", "Restricted Document Super Viewer"})
+    """判定当前用户是否拥有受限单据与受限物料查看特权（总经理 / 系统管理员 / 特殊保密员 / 授权权限组）"""
+    return bool(can_view_confidential_expenses(user))
+
+
+def _omit_keys(row: dict, keys: tuple[str, ...]) -> None:
+    """Remove sensitive rate/amount keys when stock amount masking is active."""
+    for key in keys:
+        row.pop(key, None)
 
 
 def _resolve_restricted_scope(restricted_scope: str | None = None) -> str:
@@ -109,6 +113,8 @@ def _get_stock_entry_purpose_map(voucher_nos: list[str]) -> dict[str, str]:
 @frappe.whitelist()
 def get_meta_filters(company: str | None = None) -> dict:
     """获取库存工作台的基础筛选元数据（公司、仓库、物料分组、受限权限）"""
+    assert_page_access("stock-ledger-workbench", "read")
+    mask_amount = bool(should_mask_stock_amounts())
     allowed_companies = get_allowed_companies()
     all_companies = frappe.get_all("Company", fields=["name"], order_by="name asc")
     if allowed_companies is not None:
@@ -123,6 +129,8 @@ def get_meta_filters(company: str | None = None) -> dict:
             "item_groups": [],
             "selected_company": "",
             "has_restricted_access": False,
+            "can_view_amount": not mask_amount,
+            "mask_stock_amount": mask_amount,
         }
 
     selected_company = company if (company and company in companies) else companies[0]
@@ -148,6 +156,8 @@ def get_meta_filters(company: str | None = None) -> dict:
         "item_groups": item_groups,
         "item_groups_meta": item_groups_raw,
         "has_restricted_access": has_restricted_access(),
+        "can_view_amount": not mask_amount,
+        "mask_stock_amount": mask_amount,
     }
 
 
@@ -168,6 +178,8 @@ def get_stock_summary(
       期初结存（上期结转） + 本期入库 - 本期出库 = 期末结存
     严格执行受限单据与受限物料底层物理隔离与权限判定。
     """
+    assert_page_access("stock-ledger-workbench", "read")
+    mask_amount = bool(should_mask_stock_amounts())
     if not company:
         meta = get_meta_filters()
         company = meta.get("selected_company")
@@ -435,6 +447,31 @@ def get_stock_summary(
         if gname not in group_order:
             sorted_groups.append(gdata)
 
+    if mask_amount:
+        for item_row in result_items:
+            _omit_keys(
+                item_row,
+                (
+                    "opening_rate",
+                    "opening_val",
+                    "in_rate",
+                    "in_val",
+                    "out_rate",
+                    "out_val",
+                    "closing_rate",
+                    "closing_val",
+                ),
+            )
+        for grp_data in sorted_groups:
+            _omit_keys(
+                grp_data["subtotals"],
+                ("opening_val", "in_val", "out_val", "closing_val"),
+            )
+        _omit_keys(
+            kpis,
+            ("total_opening_val", "total_in_val", "total_out_val", "total_closing_val"),
+        )
+
     return {
         "items": result_items,
         "groups": sorted_groups,
@@ -442,6 +479,8 @@ def get_stock_summary(
         "count": len(result_items),
         "has_restricted_access": user_can_restrict,
         "restricted_scope": restricted_scope,
+        "can_view_amount": not mask_amount,
+        "mask_stock_amount": mask_amount,
     }
 
 
@@ -462,6 +501,8 @@ def get_stock_ledger_entries(
     出入库时序流水明细查询接口：
     按过账时间倒序排列，支持根据受限权限与范围隔离，返回单笔变动的业务性质与凭证类型
     """
+    assert_page_access("stock-ledger-workbench", "read")
+    mask_amount = bool(should_mask_stock_amounts())
     if not company:
         meta = get_meta_filters()
         company = meta.get("selected_company")
@@ -588,6 +629,10 @@ def get_stock_ledger_entries(
             "is_restricted": bool(e.get("is_restricted")),
         })
 
+    if mask_amount:
+        for entry in formatted_entries:
+            _omit_keys(entry, ("rate", "stock_value_difference", "stock_value"))
+
     return {
         "entries": formatted_entries,
         "total_count": total_count,
@@ -595,6 +640,8 @@ def get_stock_ledger_entries(
         "offset": offset_num,
         "has_restricted_access": user_can_restrict,
         "restricted_scope": restricted_scope,
+        "can_view_amount": not mask_amount,
+        "mask_stock_amount": mask_amount,
     }
 
 
@@ -611,6 +658,8 @@ def get_item_quick_history(
     单物料极速侧边抽屉明细 API：
     返回该物料在指定期间的期初结存、本期流入流出、期末结存及最近的出入库流水明细。
     """
+    assert_page_access("stock-ledger-workbench", "read")
+    mask_amount = bool(should_mask_stock_amounts())
     if not item_code:
         frappe.throw("物料编码不能为空")
 
@@ -780,17 +829,31 @@ def get_item_quick_history(
     bin_qty = flt(sum(flt(r.actual_qty) for r in bin_rows), 2)
     bin_diff = flt(cl_qty - bin_qty, 2)
 
+    opening_payload = {"qty": op_qty, "rate": op_rate, "val": op_val}
+    current_in_payload = {"qty": round(in_qty, 2), "val": round(in_val, 2)}
+    current_out_payload = {"qty": round(out_qty, 2), "val": round(out_val, 2)}
+    closing_payload = {"qty": cl_qty, "rate": cl_rate, "val": cl_val}
+    if mask_amount:
+        _omit_keys(opening_payload, ("rate", "val"))
+        _omit_keys(current_in_payload, ("val",))
+        _omit_keys(current_out_payload, ("val",))
+        _omit_keys(closing_payload, ("rate", "val"))
+        for mov in movements:
+            _omit_keys(mov, ("rate", "stock_value_difference", "stock_value"))
+
     return {
         "item_info": item_info,
-        "opening": {"qty": op_qty, "rate": op_rate, "val": op_val},
-        "current_in": {"qty": round(in_qty, 2), "val": round(in_val, 2)},
-        "current_out": {"qty": round(out_qty, 2), "val": round(out_val, 2)},
-        "closing": {"qty": cl_qty, "rate": cl_rate, "val": cl_val},
+        "opening": opening_payload,
+        "current_in": current_in_payload,
+        "current_out": current_out_payload,
+        "closing": closing_payload,
         "bin_qty": bin_qty,
         "bin_diff": bin_diff,
         "movements": movements,
         "has_restricted_access": user_can_restrict,
         "restricted_scope": restricted_scope,
+        "can_view_amount": not mask_amount,
+        "mask_stock_amount": mask_amount,
     }
 
 
@@ -810,6 +873,7 @@ def create_quick_stock_issue(
     根据选定物料、出库仓库与数量快速生成材料出库单（Stock Entry - Material Issue），
     支持一键保存为草稿或直接过账提交，并在流水台账中实时呈现。
     """
+    assert_page_access("stock-ledger-workbench", "write")
     if not company:
         meta = get_meta_filters()
         company = meta.get("selected_company")
@@ -871,6 +935,8 @@ def get_voucher_quick_detail(voucher_type: str, voucher_no: str) -> dict:
     通用出入库凭证快速穿透预览服务：
     精准识别【入库单 (Inbound)】、【出库单 (Outbound)】、【调拨单 (Transfer)】并组装高可读性结构化数据。
     """
+    assert_page_access("stock-ledger-workbench", "read")
+    mask_amount = bool(should_mask_stock_amounts())
     if not voucher_type or not voucher_no:
         frappe.throw("单据类型与单据编号不能为空")
 
@@ -978,7 +1044,12 @@ def get_voucher_quick_detail(voucher_type: str, voucher_no: str) -> dict:
                 "amount": amount,
             })
 
-    return {
+    total_amount = sum(it["amount"] for it in items_list)
+    if mask_amount:
+        for it in items_list:
+            _omit_keys(it, ("rate", "amount"))
+
+    result = {
         "voucher_type": voucher_type,
         "voucher_no": doc.name,
         "voucher_category": voucher_category,
@@ -994,5 +1065,9 @@ def get_voucher_quick_detail(voucher_type: str, voucher_no: str) -> dict:
         "customer": doc.get("customer_name") or doc.get("customer") or "",
         "items": items_list,
         "total_qty": sum(it["qty"] for it in items_list),
-        "total_amount": sum(it["amount"] for it in items_list),
+        "can_view_amount": not mask_amount,
+        "mask_stock_amount": mask_amount,
     }
+    if not mask_amount:
+        result["total_amount"] = total_amount
+    return result

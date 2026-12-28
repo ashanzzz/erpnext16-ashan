@@ -1,15 +1,19 @@
 """Central, server-side authorization policies for sensitive business flows.
 
 Navigation is intentionally not treated as a security boundary.  Every
-whitelisted operation that touches payroll or the oil-card ledger must use the
-checks in this module before it reads or mutates business data.
+whitelisted operation that touches payroll, oil-card, billing, stock or
+permission administration must use the checks in this module before it reads
+or mutates business data.
 """
 
 from __future__ import annotations
 
-from typing import Iterable
+import json
+from typing import Any, Iterable
 
 import frappe
+from frappe.permissions import setup_custom_perms
+from frappe.utils import cint
 
 
 SYSTEM_ROLES = {"System Manager"}
@@ -122,6 +126,207 @@ OIL_LEDGER_ACCESS_MATRIX = {
     },
 }
 
+BILL_FOLDING_ROLES = {"System Manager", "Accounts Manager"}
+
+# Canonical Permission Center page metadata catalog (ordered by business domain).
+# Actual page list is dynamically queried from tabPage (module = "Ashan CN Procurement",
+# excluding "permission-center" and "ui-studio") and enriched with these attributes.
+PERMISSION_PAGE_CATALOG: dict[str, dict[str, Any]] = {
+    "qifu-billing-workbench": {
+        "domain": "财务账单",
+        "doctypes": ("Purchase Invoice", "Reimbursement Request", "Payment Entry"),
+        "module": None,
+        "full_note": "含账单折叠与月结锁定",
+    },
+    "jizhong-billing-workbench": {
+        "domain": "财务账单",
+        "doctypes": ("Purchase Invoice", "Reimbursement Request", "Payment Entry"),
+        "module": None,
+        "full_note": "含账单折叠与月结锁定",
+    },
+    "reimbursement-picker": {
+        "domain": "财务账单",
+        "doctypes": ("Reimbursement Request",),
+        "module": None,
+        "full_note": "含审单、作废与删单",
+    },
+    "wire-transfer-picker": {
+        "domain": "财务账单",
+        "doctypes": ("Purchase Invoice", "Payment Entry"),
+        "module": None,
+        "full_note": "含电汇复核与删单",
+    },
+    "monthly-settlement-picker": {
+        "domain": "财务账单",
+        "doctypes": ("Purchase Order", "Purchase Receipt", "Purchase Invoice"),
+        "module": None,
+        "full_note": "含月结锁账与反审核",
+    },
+    "purchase-invoice-center": {
+        "domain": "财务账单",
+        "doctypes": ("Purchase Invoice",),
+        "module": None,
+        "full_note": "含发票反审核与删除",
+    },
+    "tax-invoice-center": {
+        "domain": "税务",
+        "doctypes": ("Tax Invoice", "Tax Invoice Settings"),
+        "module": "tax_invoice",
+        "full_note": "含规则映射与作废清理",
+    },
+    "procurement-execution-workbench": {
+        "domain": "采购",
+        "doctypes": ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"),
+        "module": None,
+        "full_note": "含合同修改与删单",
+    },
+    "procurement-flow-overview": {
+        "domain": "采购",
+        "doctypes": ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"),
+        "module": None,
+        "full_note": "含全局状态穿透",
+    },
+    "material-request-workbench": {
+        "domain": "采购",
+        "doctypes": ("Material Request",),
+        "module": None,
+        "full_note": "含作废与删除",
+    },
+    "contract-workbench": {
+        "domain": "采购",
+        "doctypes": ("Purchase Order", "Procurement Contract"),
+        "module": None,
+        "full_note": "含合同变更与作废",
+    },
+    "material-receipt-workbench": {
+        "domain": "仓储",
+        "doctypes": ("Purchase Order", "Purchase Receipt"),
+        "module": None,
+        "full_note": "含收货撤销与删单",
+    },
+    "stock-issue-workbench": {
+        "domain": "仓储",
+        "doctypes": ("Stock Entry",),
+        "module": None,
+        "full_note": "含出库撤单与配置",
+    },
+    "stock-ledger-workbench": {
+        "domain": "仓储",
+        "doctypes": ("Stock Entry",),
+        "module": None,
+        "full_note": "含跨月调账与导出",
+    },
+    "qifu-hr-salary-workbench": {
+        "domain": "薪酬",
+        "doctypes": ("Ashan Monthly Payroll Settlement", "Ashan Employee Salary Profile", "Ashan Monthly Attendance"),
+        "module": "payroll",
+        "full_note": "含封账核定与审批解锁",
+    },
+    "jizhong-hr-salary-workbench": {
+        "domain": "薪酬",
+        "doctypes": ("Ashan Monthly Payroll Settlement", "Jizhong Employee Salary Profile", "Jizhong Monthly Attendance"),
+        "module": "payroll",
+        "full_note": "含封账核定与审批解锁",
+    },
+    "meal-settlement-workbench": {
+        "domain": "薪酬/后勤",
+        "doctypes": ("Ashan Monthly Meal Settlement",),
+        "module": "payroll",
+        "full_note": "含餐费月结锁定与解锁",
+    },
+    "oil-card-ledger": {
+        "domain": "车队",
+        "doctypes": ("Oil Card", "Oil Card Recharge", "Oil Card Refuel Log"),
+        "module": "oil_card",
+        "full_note": "含月度核定、解锁与主档调整",
+    },
+    "vehicle-toll-ledger": {
+        "domain": "车队",
+        "doctypes": ("Vehicle Toll Monthly Sheet",),
+        "module": "oil_card",
+        "full_note": "含高速费月结锁定与解锁",
+    },
+    "property-settlement-workbench": {
+        "domain": "物业",
+        "doctypes": ("Property Monthly Settlement",),
+        "module": "property",
+        "full_note": "含水电月结锁定与反审核",
+    },
+    "lease-settlement-workbench": {
+        "domain": "物业",
+        "doctypes": ("Property Lease", "Property Monthly Settlement"),
+        "module": "property",
+        "full_note": "含租赁档案与反审核",
+    },
+    "monthly-closing-center": {
+        "domain": "月结",
+        "doctypes": ("Monthly Invoice Closing",),
+        "module": "closing",
+        "full_note": "含跨模块全局封账与解锁",
+    },
+    "environmental-management": {
+        "domain": "合规",
+        "doctypes": ("Environmental Compliance Item",),
+        "module": "compliance",
+        "full_note": "含环保档案删除与配置",
+    },
+    "special-equipment-center": {
+        "domain": "合规",
+        "doctypes": ("Special Equipment",),
+        "module": "compliance",
+        "full_note": "含设备档案删除与核验",
+    },
+    "print-template-studio": {
+        "domain": "财务/系统",
+        "doctypes": ("Ashan Print Template",),
+        "module": None,
+        "full_note": "含模板发布、删除与还原",
+    },
+}
+
+EXCLUDED_PERMISSION_CENTER_PAGES = {"permission-center", "ui-studio"}
+RESTRICTED_FINANCE_PAGES = {
+    "qifu-billing-workbench",
+    "jizhong-billing-workbench",
+    "reimbursement-picker",
+    "wire-transfer-picker",
+}
+FINANCE_WORKSPACE_PAGES = RESTRICTED_FINANCE_PAGES | {
+    "monthly-settlement-picker",
+    "purchase-invoice-center",
+}
+TIER_LABELS = {0: "禁止", 1: "只读", 2: "制单+导出", 3: "全权"}
+
+_PAGE_ACTION_REQUIRED_TIER = {
+    "read": 1,
+    "view": 1,
+    "list": 1,
+    "write": 2,
+    "create": 2,
+    "edit": 2,
+    "save": 2,
+    "submit": 2,
+    "export": 2,
+    "operate": 2,
+    "calculate": 2,
+    "import": 2,
+    "unlock_request": 2,
+    "delete": 3,
+    "cancel": 3,
+    "amend": 3,
+    "lock": 3,
+    "unlock": 3,
+    "unlock_approve": 3,
+    "configure": 3,
+    "fold": 3,
+    "manage": 3,
+    "full": 3,
+}
+
+_AUDIT_REF_DOCTYPE = "DocType"
+_AUDIT_REF_NAME = "Restricted Access Group"
+_AUDIT_SUBJECT_PREFIX = "PERMISSION_CENTER:"
+
 
 def _current_user(user: str | None = None) -> str:
     """Return an explicit user or the active session user."""
@@ -133,6 +338,429 @@ def _has_system_access(user: str) -> bool:
     if user == "Administrator":
         return True
     return bool(SYSTEM_ROLES & set(frappe.get_roles(user)))
+
+
+def _assert_system_manager() -> str:
+    """Enforce System Manager access for Permission Center endpoints."""
+    user = _current_user()
+    if user == "Guest" or not _has_system_access(user):
+        frappe.throw("权限不足：仅系统管理员可操作权限中心。", frappe.PermissionError)
+    return user
+
+
+def _tier_role_name(group_name: str, tier: str) -> str:
+    """Return the canonical Frappe Role / Role Profile name for one group tier."""
+    suffix = "管理" if str(tier or "").strip().lower() == "manager" else "员工"
+    return f"{str(group_name or '').strip()}-{suffix}"
+
+
+def _parse_page_permissions_json(raw: Any) -> dict[str, dict[str, int]]:
+    """Parse stored page_permissions_json into normalized {page: {staff, manager}}."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except Exception:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    normalized: dict[str, dict[str, int]] = {}
+    for page_name, pair in parsed.items():
+        if not isinstance(pair, dict):
+            continue
+        pname = str(page_name or "").strip()
+        if not pname or pname in EXCLUDED_PERMISSION_CENTER_PAGES:
+            continue
+        staff_val = max(0, min(3, cint(pair.get("staff", 0))))
+        manager_val = max(0, min(3, cint(pair.get("manager", 0))))
+        normalized[pname] = {"staff": staff_val, "manager": manager_val}
+    return normalized
+
+
+def _validate_and_normalize_page_permissions(raw: Any) -> dict[str, dict[str, int]]:
+    """Validate incoming page permission matrix payload (tiers strictly in {0, 1, 2, 3})."""
+    if raw is None or raw == "":
+        return {}
+    parsed = frappe.parse_json(raw) if isinstance(raw, str) else raw
+    if not isinstance(parsed, dict):
+        frappe.throw("页面权限矩阵格式无效。", frappe.ValidationError)
+    normalized: dict[str, dict[str, int]] = {}
+    for page_name, pair in parsed.items():
+        pname = str(page_name or "").strip()
+        if not pname or pname in EXCLUDED_PERMISSION_CENTER_PAGES:
+            continue
+        if not isinstance(pair, dict):
+            frappe.throw(f"页面 {pname} 权限档位格式无效。", frappe.ValidationError)
+        cleaned_pair: dict[str, int] = {}
+        for tier_key in ("staff", "manager"):
+            raw_val = pair.get(tier_key, 0)
+            try:
+                int_val = int(raw_val)
+            except (TypeError, ValueError):
+                frappe.throw(f"页面 {pname} 的 {tier_key} 档位必须为 0-3 整数。", frappe.ValidationError)
+            if int_val not in {0, 1, 2, 3}:
+                frappe.throw(f"页面 {pname} 的 {tier_key} 档位 {int_val} 超出 0-3 范围。", frappe.ValidationError)
+            cleaned_pair[tier_key] = int_val
+        normalized[pname] = cleaned_pair
+    return normalized
+
+
+def _table_exists_safe(doctype_name: str) -> bool:
+    """Check DocType and DB table existence safely during pre-migrate or unit tests."""
+    try:
+        return bool(frappe.db.exists("DocType", doctype_name) and frappe.db.table_exists(doctype_name))
+    except Exception:
+        return False
+
+
+def _has_column_safe(doctype_name: str, fieldname: str) -> bool:
+    """Check column existence safely without crashing on mocked DBs."""
+    try:
+        return bool(frappe.db.has_column(doctype_name, fieldname))
+    except Exception:
+        return False
+
+
+def _load_permission_groups_runtime(*, active_only: bool = True) -> list[dict[str, Any]]:
+    """Load Restricted Access Group definitions and members safely from DB."""
+    if not _table_exists_safe("Restricted Access Group"):
+        return []
+    has_ext_cols = _has_column_safe("Restricted Access Group", "page_permissions_json")
+    fields = ["name", "group_name", "is_active", "description"]
+    if has_ext_cols:
+        fields.extend([
+            "allow_confidential",
+            "mask_stock_amount",
+            "manager_role_profile",
+            "staff_role_profile",
+            "page_permissions_json",
+        ])
+    filters: dict[str, Any] = {"is_active": 1} if active_only else {}
+    try:
+        groups = frappe.get_all(
+            "Restricted Access Group",
+            filters=filters,
+            fields=fields,
+            order_by="group_name asc",
+        )
+    except Exception:
+        return []
+
+    if not groups:
+        return []
+
+    group_names = [g["name"] for g in groups]
+    member_fields = ["parent", "user", "access_level"]
+    if _has_column_safe("Restricted Access Group User", "tier"):
+        member_fields.append("tier")
+    try:
+        member_rows = frappe.get_all(
+            "Restricted Access Group User",
+            filters={"parent": ["in", group_names], "parenttype": "Restricted Access Group"},
+            fields=member_fields,
+            order_by="idx asc",
+        )
+    except Exception:
+        member_rows = []
+
+    members_by_group: dict[str, dict[str, str]] = {}
+    for row in member_rows:
+        parent = str(row.get("parent") or "").strip()
+        uid = str(row.get("user") or "").strip()
+        if not parent or not uid:
+            continue
+        raw_tier = str(row.get("tier") or "").strip().lower()
+        if raw_tier not in {"staff", "manager"}:
+            raw_tier = "manager" if str(row.get("access_level") or "").strip().lower() == "manager" else "staff"
+        prev = members_by_group.setdefault(parent, {}).get(uid)
+        if prev != "manager":
+            members_by_group[parent][uid] = raw_tier
+
+    result: list[dict[str, Any]] = []
+    for g in groups:
+        gname = str(g.get("group_name") or g.get("name") or "").strip()
+        result.append({
+            "name": g["name"],
+            "group_name": gname,
+            "is_active": cint(g.get("is_active")),
+            "description": str(g.get("description") or ""),
+            "allow_confidential": cint(g.get("allow_confidential", 0)),
+            "mask_stock_amount": cint(g.get("mask_stock_amount", 1)),
+            "manager_role_profile": str(g.get("manager_role_profile") or _tier_role_name(gname, "manager")),
+            "staff_role_profile": str(g.get("staff_role_profile") or _tier_role_name(gname, "staff")),
+            "perms": _parse_page_permissions_json(g.get("page_permissions_json")),
+            "member_tiers": members_by_group.get(g["name"], {}),
+        })
+    return result
+
+
+def _get_user_role_profile_names(user: str) -> set[str]:
+    """Read Role Profile names assigned to a user from tabUser Role Profile."""
+    if not _table_exists_safe("User Role Profile"):
+        return set()
+    try:
+        rows = frappe.get_all(
+            "User Role Profile",
+            filters={"parent": user, "parenttype": "User"},
+            pluck="role_profile",
+        )
+        return {str(r).strip() for r in rows if str(r).strip()}
+    except Exception:
+        return set()
+
+
+def _get_user_active_group_memberships(user: str) -> list[dict[str, Any]]:
+    """Return active Restricted Access Group records & tier for one user."""
+    if not user or user == "Guest":
+        return []
+    groups = _load_permission_groups_runtime(active_only=True)
+    if not groups:
+        return []
+    user_profiles = _get_user_role_profile_names(user)
+    try:
+        user_roles = set(frappe.get_roles(user))
+    except Exception:
+        user_roles = set()
+
+    matched: list[dict[str, Any]] = []
+    for g in groups:
+        gname = g["group_name"]
+        mgr_prof = g["manager_role_profile"] or _tier_role_name(gname, "manager")
+        stf_prof = g["staff_role_profile"] or _tier_role_name(gname, "staff")
+        mgr_role = _tier_role_name(gname, "manager")
+        stf_role = _tier_role_name(gname, "staff")
+
+        tier: str | None = g["member_tiers"].get(user)
+        if mgr_prof in user_profiles or mgr_role in user_roles:
+            tier = "manager"
+        elif tier is None and (stf_prof in user_profiles or stf_role in user_roles):
+            tier = "staff"
+
+        if tier in {"staff", "manager"}:
+            matched.append({"group": g, "tier": tier})
+    return matched
+
+
+def _all_managed_tier_roles(extra_group_names: Iterable[str] = ()) -> set[str]:
+    """Collect all Role/Role Profile names managed by Permission Center groups."""
+    managed: set[str] = set()
+    for g in _load_permission_groups_runtime(active_only=False):
+        gname = g["group_name"]
+        managed.add(_tier_role_name(gname, "manager"))
+        managed.add(_tier_role_name(gname, "staff"))
+        if g.get("manager_role_profile"):
+            managed.add(g["manager_role_profile"])
+        if g.get("staff_role_profile"):
+            managed.add(g["staff_role_profile"])
+    for gname in extra_group_names:
+        clean = str(gname or "").strip()
+        if clean:
+            managed.add(_tier_role_name(clean, "manager"))
+            managed.add(_tier_role_name(clean, "staff"))
+    return managed
+
+
+def _get_page_baseline_roles(page_name: str, managed_roles: set[str] | None = None) -> set[str]:
+    """Read non-Permission-Center baseline roles configured on a Page."""
+    if not _table_exists_safe("Page"):
+        return set()
+    try:
+        roles = frappe.get_all(
+            "Has Role",
+            filters={"parenttype": "Page", "parent": page_name},
+            pluck="role",
+        )
+    except Exception:
+        return set()
+    excluded = managed_roles if managed_roles is not None else _all_managed_tier_roles()
+    return {str(r).strip() for r in roles if str(r).strip() and str(r).strip() not in excluded}
+
+
+def _get_baseline_page_tier(page_name: str, user: str) -> int:
+    """Resolve fallback tier (0..3) from standard/module roles outside Permission Center."""
+    if page_name in EXCLUDED_PERMISSION_CENTER_PAGES:
+        return 3 if _has_system_access(user) else 0
+
+    roles = set(frappe.get_roles(user))
+    catalog_entry = PERMISSION_PAGE_CATALOG.get(page_name, {})
+    module_key = catalog_entry.get("module")
+
+    # 1. Custom two-role modules have strict canonical manager/operator pairs.
+    if module_key and module_key in MODULE_ACCESS_MODEL:
+        role_pair = MODULE_ACCESS_MODEL[module_key]
+        if role_pair["manager_role"] in roles:
+            return 3
+        if role_pair["operator_role"] in roles:
+            return 2
+        if page_name == "meal-settlement-workbench" and "Accounts Manager" in roles:
+            return 3
+        return 0
+
+    if module_key == "closing":
+        if roles & {"Payroll Manager", "Tax Invoice Manager", "Property Manager", "Oil Card Manager", "Accounts Manager"}:
+            return 3
+        if roles & {"Payroll Operator", "Tax Invoice Operator", "Property Operator", "Oil Card Operator", "Accounts User"}:
+            return 2
+        return 0
+
+    # 2. The 4 restricted financial workbenches strictly exclude Purchase/Stock roles.
+    if page_name in RESTRICTED_FINANCE_PAGES:
+        if "Accounts Manager" in roles:
+            return 3
+        if "Accounts User" in roles:
+            return 2
+        return 0
+
+    if page_name == "print-template-studio":
+        return 3 if "Accounts Manager" in roles else 0
+
+    # 3. Remaining ERPNext/Procurement/Stock pages fall back safely to Page.roles.
+    page_roles = _get_page_baseline_roles(page_name)
+    matched = (roles & page_roles) - {"Guest"}
+    if matched:
+        manager_roles = {
+            "Accounts Manager", "Purchase Manager", "Stock Manager",
+            "Payroll Manager", "Oil Card Manager", "Property Manager",
+            "Compliance Manager", "Tax Invoice Manager", "HR Manager",
+        }
+        operator_roles = {
+            "Accounts User", "Purchase User", "Stock User",
+            "Payroll Operator", "Oil Card Operator", "Property Operator",
+            "Compliance Operator", "Tax Invoice Operator", "HR User",
+        }
+        if matched & manager_roles:
+            return 3
+        if matched & operator_roles:
+            return 2
+        if matched == {"Desk User"} or matched == {"All"}:
+            return 1
+        return 2
+
+    if "All" in page_roles and user != "Guest":
+        return 1
+    return 0
+
+
+def get_user_page_tier(page_name: str, user: str | None = None) -> int:
+    """Return effective tier (0=none, 1=read, 2=operate+export, 3=full) for a page."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return 0
+    if _has_system_access(user):
+        return 3
+
+    page_name = str(page_name or "").strip()
+    if not page_name:
+        return 0
+    if page_name in EXCLUDED_PERMISSION_CENTER_PAGES:
+        return 0
+
+    pc_tier = 0
+    for membership in _get_user_active_group_memberships(user):
+        tier_val = cint((membership["group"]["perms"].get(page_name) or {}).get(membership["tier"], 0))
+        if tier_val > pc_tier:
+            pc_tier = tier_val
+
+    baseline_tier = _get_baseline_page_tier(page_name, user)
+    return max(pc_tier, baseline_tier)
+
+
+def can_access_page(page_name: str, action: str = "read", user: str | None = None) -> bool:
+    """Return whether a user has sufficient tier on a workbench page for an action."""
+    action_key = str(action or "read").strip().lower()
+    required = _PAGE_ACTION_REQUIRED_TIER.get(action_key)
+    if required is None:
+        return False
+    return get_user_page_tier(page_name, user=user) >= required
+
+
+def assert_page_access(page_name: str, action: str = "read", user: str | None = None) -> None:
+    """Raise frappe.PermissionError when user lacks page tier for the requested action."""
+    user = _current_user(user)
+    action_key = str(action or "read").strip().lower()
+    if action_key not in _PAGE_ACTION_REQUIRED_TIER:
+        frappe.throw(f"未知的页面授权动作：{action_key}", frappe.PermissionError)
+    if not can_access_page(page_name, action_key, user=user):
+        frappe.throw(
+            f"权限不足：当前账号不具备页面【{page_name}】的【{action_key}】权限。",
+            frappe.PermissionError,
+        )
+
+
+def should_mask_stock_amounts(user: str | None = None) -> bool:
+    """Return True when stock unit price and amount fields must be stripped for user."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return True
+    if _has_system_access(user):
+        return False
+
+    stock_page_groups = [
+        m["group"]
+        for m in _get_user_active_group_memberships(user)
+        if cint((m["group"]["perms"].get("stock-ledger-workbench") or {}).get(m["tier"], 0)) >= 1
+    ]
+    if stock_page_groups:
+        return not any(cint(g.get("mask_stock_amount", 1)) == 0 for g in stock_page_groups)
+
+    roles = set(frappe.get_roles(user))
+    if roles & {"Accounts Manager", "Accounts User"}:
+        return False
+    if roles & {"Stock Manager", "Stock User", "Purchase Manager", "Purchase User"}:
+        return True
+    return True
+
+
+def can_view_confidential_expenses(user: str | None = None) -> bool:
+    """Return True when user is allowed to view confidential expenses and restricted docs."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return False
+    roles = set(frappe.get_roles(user))
+    if user == "Administrator" or bool(roles & {"System Manager", "Restricted Document Super Viewer"}):
+        return True
+
+    memberships = _get_user_active_group_memberships(user)
+    if memberships:
+        return any(cint(m["group"].get("allow_confidential", 0)) == 1 for m in memberships)
+
+    return bool(roles & {"Accounts Manager", "Accounts User"})
+
+
+def can_access_reimbursement_payment(action: str = "write", user: str | None = None) -> bool:
+    """Authorize reimbursement quick-pay endpoints while blocking pure Purchase roles."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return False
+    if _has_system_access(user):
+        return True
+    action_key = str(action or "write").strip().lower()
+    required = _PAGE_ACTION_REQUIRED_TIER.get(action_key, 2)
+    return get_user_page_tier("reimbursement-picker", user=user) >= required
+
+
+def assert_reimbursement_payment_access(action: str = "write", user: str | None = None) -> None:
+    """Raise frappe.PermissionError for unauthorized reimbursement quick-pay access."""
+    if not can_access_reimbursement_payment(action=action, user=user):
+        frappe.throw("权限不足：当前账号无权操作报销与电汇付款核销。", frappe.PermissionError)
+
+
+def _get_user_module_permission_tier(module: str, user: str) -> int:
+    """Return max active Permission Center tier on any page belonging to ``module``."""
+    module_pages = [
+        pname for pname, meta in PERMISSION_PAGE_CATALOG.items() if meta.get("module") == module
+    ]
+    if not module_pages:
+        return 0
+    best = 0
+    for membership in _get_user_active_group_memberships(user):
+        perms = membership["group"]["perms"]
+        tier_key = membership["tier"]
+        for pname in module_pages:
+            val = cint((perms.get(pname) or {}).get(tier_key, 0))
+            if val > best:
+                best = val
+    return best
 
 
 def _company_values_from_user_permissions(user: str) -> set[str]:
@@ -239,13 +867,7 @@ def assert_module_access(
     company: str | None = None,
     user: str | None = None,
 ) -> bool:
-    """Authorize a custom module through its two-role model and company scope.
-
-    Operators may conduct normal daily work, exports and unlock requests.
-    Only the module manager may delete records, change master configuration,
-    lock a period or approve an unlock.  New module endpoints should call this
-    helper instead of re-creating ad-hoc role checks.
-    """
+    """Authorize a custom module through its two-role model, Permission Center, and company scope."""
     user = _current_user(user)
     role_pair = get_module_role_pair(module)
     normalized_action = {
@@ -259,10 +881,14 @@ def assert_module_access(
     manager_actions = operator_actions | {"delete", "configure", "lock", "unlock"}
     if normalized_action not in manager_actions:
         frappe.throw(f"未知的{role_pair['label']}授权动作：{normalized_action}", frappe.PermissionError)
-    allowed_roles = {"System Manager", role_pair["manager_role"]}
-    if normalized_action in operator_actions:
-        allowed_roles.add(role_pair["operator_role"])
-    _assert_role_for_action(normalized_action, {normalized_action: allowed_roles}, role_pair["label"], user)
+
+    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in operator_actions else 3)
+    if _get_user_module_permission_tier(str(module or "").strip().lower(), user) < required_tier:
+        allowed_roles = {"System Manager", role_pair["manager_role"]}
+        if normalized_action in operator_actions:
+            allowed_roles.add(role_pair["operator_role"])
+        _assert_role_for_action(normalized_action, {normalized_action: allowed_roles}, role_pair["label"], user)
+
     requested_company = _request_company(company)
     if requested_company:
         assert_company_access(requested_company, user)
@@ -270,10 +896,11 @@ def assert_module_access(
 
 
 def can_module_access(module: str, action: str = "read", user: str | None = None) -> bool:
-    """Return whether a user has the requested module role without raising."""
+    """Return whether a user has the requested module role or Permission Center grant."""
     user = _current_user(user)
+    module_key = str(module or "").strip().lower()
     try:
-        role_pair = get_module_role_pair(module)
+        role_pair = get_module_role_pair(module_key)
     except frappe.PermissionError:
         return False
     normalized_action = {"create": "write", "operate": "write", "import": "write"}.get(
@@ -286,19 +913,24 @@ def can_module_access(module: str, action: str = "read", user: str | None = None
     roles = set(frappe.get_roles(user))
     if _has_system_access(user) or role_pair["manager_role"] in roles:
         return True
-    return normalized_action in operator_actions and role_pair["operator_role"] in roles
+    if normalized_action in operator_actions and role_pair["operator_role"] in roles:
+        return True
+    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in operator_actions else 3)
+    return _get_user_module_permission_tier(module_key, user) >= required_tier
 
 
 def can_payroll_access(action: str = "read", user: str | None = None) -> bool:
-    """Return whether a user holds the role required for a payroll action."""
+    """Return whether a user holds the role or Permission Center grant for a payroll action."""
     user = _current_user(user)
     normalized_action = {"create": "write", "operate": "write", "calculate": "write", "import": "write"}.get(
         str(action or "read").strip().lower(), str(action or "read").strip().lower()
     )
-    return bool(
-        normalized_action in PAYROLL_ACCESS_MATRIX
-        and (_has_system_access(user) or set(frappe.get_roles(user)) & PAYROLL_ACCESS_MATRIX[normalized_action])
-    )
+    if normalized_action not in PAYROLL_ACCESS_MATRIX:
+        return False
+    if _has_system_access(user) or bool(set(frappe.get_roles(user)) & PAYROLL_ACCESS_MATRIX[normalized_action]):
+        return True
+    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in {"write", "export", "unlock_request"} else 3)
+    return _get_user_module_permission_tier("payroll", user) >= required_tier
 
 
 def _request_company(company: str | None = None) -> str:
@@ -312,7 +944,10 @@ def assert_payroll_access(action: str = "read", company: str | None = None, user
     normalized_action = {"create": "write", "operate": "write", "calculate": "write", "import": "write"}.get(
         str(action or "read").strip().lower(), str(action or "read").strip().lower()
     )
-    _assert_role_for_action(normalized_action, PAYROLL_ACCESS_MATRIX, "人事薪酬", user)
+    if normalized_action not in PAYROLL_ACCESS_MATRIX:
+        frappe.throw(f"未知的人事薪酬授权动作：{normalized_action}", frappe.PermissionError)
+    if not can_payroll_access(normalized_action, user=user):
+        _assert_role_for_action(normalized_action, PAYROLL_ACCESS_MATRIX, "人事薪酬", user)
     requested_company = _request_company(company)
     if requested_company:
         assert_company_access(requested_company, user)
@@ -336,7 +971,11 @@ def assert_oil_ledger_access(action: str = "read", oil_card: str | None = None, 
     normalized_action = {"create": "write", "operate": "write"}.get(
         str(action or "read").strip().lower(), str(action or "read").strip().lower()
     )
-    _assert_role_for_action(normalized_action, OIL_LEDGER_ACCESS_MATRIX, "油卡台账", user)
+    if normalized_action not in OIL_LEDGER_ACCESS_MATRIX:
+        frappe.throw(f"未知的油卡台账授权动作：{normalized_action}", frappe.PermissionError)
+    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in {"write", "unlock_request"} else 3)
+    if _get_user_module_permission_tier("oil_card", user) < required_tier:
+        _assert_role_for_action(normalized_action, OIL_LEDGER_ACCESS_MATRIX, "油卡台账", user)
     if oil_card:
         assert_company_access(_company_from_oil_card(oil_card), user)
     return True
@@ -350,15 +989,17 @@ def filter_rows_by_company(rows: Iterable[dict], company_field: str = "company",
     return [row for row in rows if str(row.get(company_field) or "").strip() in allowed_companies]
 
 
-BILL_FOLDING_ROLES = {"System Manager", "Accounts Manager"}
-
-
 def can_manage_bill_folding(user: str | None = None) -> bool:
     """Return whether a user may view and toggle Reimbursement Request bill folding."""
     user = _current_user(user)
     if _has_system_access(user):
         return True
-    return bool(BILL_FOLDING_ROLES & set(frappe.get_roles(user)))
+    if BILL_FOLDING_ROLES & set(frappe.get_roles(user)):
+        return True
+    return any(
+        get_user_page_tier(pname, user=user) >= 3
+        for pname in ("qifu-billing-workbench", "jizhong-billing-workbench", "reimbursement-picker", "monthly-settlement-picker")
+    )
 
 
 def apply_bill_folding_if_requested(
@@ -381,3 +1022,1206 @@ def apply_bill_folding_if_requested(
         doc.custom_fold_remark = clean_fold_remark
 
 
+# ---------------------------------------------------------------------------
+# Permission Center Catalog, Synchronization & Whitelisted APIs
+# ---------------------------------------------------------------------------
+
+
+def _build_dynamic_page_catalog() -> list[dict[str, Any]]:
+    """Query live tabPage metadata and merge with PERMISSION_PAGE_CATALOG."""
+    db_pages = frappe.get_all(
+        "Page",
+        filters={"module": "Ashan CN Procurement"},
+        fields=["name", "page_name", "title"],
+        order_by="name asc",
+    )
+    db_by_name: dict[str, dict[str, Any]] = {}
+    for row in db_pages:
+        pname = str(row.get("page_name") or row.get("name") or "").strip()
+        if not pname or pname in EXCLUDED_PERMISSION_CENTER_PAGES:
+            continue
+        db_by_name[pname] = {
+            "name": row.get("name") or pname,
+            "page_name": pname,
+            "title": str(row.get("title") or pname).strip(),
+        }
+
+    page_names_list = sorted(db_by_name.keys())
+    roles_by_page: dict[str, list[str]] = {}
+    if page_names_list:
+        role_rows = frappe.get_all(
+            "Has Role",
+            filters={"parenttype": "Page", "parent": ["in", page_names_list]},
+            fields=["parent", "role"],
+            order_by="idx asc",
+        )
+        for r in role_rows:
+            roles_by_page.setdefault(str(r["parent"]), []).append(str(r["role"]))
+
+    ordered_names = [p for p in PERMISSION_PAGE_CATALOG if p in db_by_name]
+    for p in page_names_list:
+        if p not in PERMISSION_PAGE_CATALOG:
+            ordered_names.append(p)
+
+    # In minimal isolated unit tests where tabPage isn't seeded, preserve catalog keys.
+    if not ordered_names:
+        for pname, meta in PERMISSION_PAGE_CATALOG.items():
+            db_by_name[pname] = {"name": pname, "page_name": pname, "title": pname}
+        ordered_names = list(PERMISSION_PAGE_CATALOG.keys())
+
+    catalog: list[dict[str, Any]] = []
+    for pname in ordered_names:
+        meta = PERMISSION_PAGE_CATALOG.get(pname, {})
+        db_row = db_by_name[pname]
+        catalog.append({
+            "name": db_row["name"],
+            "page_name": pname,
+            "title": db_row["title"],
+            "domain": meta.get("domain") or "其他业务",
+            "doctypes": list(meta.get("doctypes") or ()),
+            "module": meta.get("module") or "",
+            "full_note": meta.get("full_note") or "含作废、删除与管理配置",
+            "roles": roles_by_page.get(db_row["name"], []),
+        })
+    return catalog
+
+
+def _ensure_tier_role_and_profile(group_name: str, tier: str) -> str:
+    """Create or update the managed Role and Role Profile for one group tier."""
+    role_name = _tier_role_name(group_name, tier)
+    tier_label = "管理岗" if tier == "manager" else "员工岗"
+    if not frappe.db.exists("Role", role_name):
+        role_doc = frappe.new_doc("Role")
+        role_doc.role_name = role_name
+        role_doc.desk_access = 1
+        role_doc.description = f"权限中心自动同步角色：{group_name}（{tier_label}）"
+        role_doc.insert()
+
+    desired_roles = ["Desk User", role_name]
+    if frappe.db.exists("Role Profile", role_name):
+        rp_doc = frappe.get_doc("Role Profile", role_name)
+        existing = [r.role for r in rp_doc.roles]
+        if existing != desired_roles:
+            rp_doc.set("roles", [{"role": r} for r in desired_roles])
+            rp_doc.save()
+    else:
+        rp_doc = frappe.new_doc("Role Profile")
+        rp_doc.role_profile = role_name
+        rp_doc.set("roles", [{"role": r} for r in desired_roles])
+        rp_doc.insert()
+    return role_name
+
+
+def _sync_user_role_profiles(user_id: str, managed_tier_roles: set[str]) -> None:
+    """Sync User.role_profiles for one user without stripping non-group baseline roles."""
+    uid = str(user_id or "").strip()
+    if not uid or uid in {"Guest", "Administrator"} or not frappe.db.exists("User", uid):
+        return
+
+    active_groups = _load_permission_groups_runtime(active_only=True)
+    desired_managed_profiles: list[str] = []
+    for g in active_groups:
+        tier = g["member_tiers"].get(uid)
+        if tier == "manager":
+            desired_managed_profiles.append(g["manager_role_profile"] or _tier_role_name(g["group_name"], "manager"))
+        elif tier == "staff":
+            desired_managed_profiles.append(g["staff_role_profile"] or _tier_role_name(g["group_name"], "staff"))
+
+    user_doc = frappe.get_doc("User", uid)
+    preserved_roles = [
+        r.role for r in user_doc.get("roles", [])
+        if r.role and r.role not in managed_tier_roles
+    ]
+    non_managed_profiles = [
+        rp.role_profile for rp in user_doc.get("role_profiles", [])
+        if rp.role_profile and rp.role_profile not in managed_tier_roles
+    ]
+
+    target_profiles: list[str] = []
+    for rp_name in [*non_managed_profiles, *desired_managed_profiles]:
+        if rp_name not in target_profiles and frappe.db.exists("Role Profile", rp_name):
+            target_profiles.append(rp_name)
+
+    current_profiles = [rp.role_profile for rp in user_doc.get("role_profiles", [])]
+    if current_profiles != target_profiles or any(
+        r.role in managed_tier_roles for r in user_doc.get("roles", [])
+    ):
+        user_doc.set("role_profiles", [{"role_profile": rp} for rp in target_profiles])
+        if not target_profiles:
+            user_doc.set("roles", [{"role": r} for r in preserved_roles])
+        user_doc.save()
+
+        # Frappe User.validate() replaces self.roles from self.role_profiles when
+        # role_profiles is non-empty. Re-attach preserved non-group baseline roles
+        # (such as System Manager or Employee) so admin/baseline access is never lost.
+        if target_profiles and preserved_roles:
+            current_roles = set(
+                frappe.get_all(
+                    "Has Role",
+                    filters={"parent": uid, "parenttype": "User"},
+                    pluck="role",
+                )
+            )
+            for role_name in preserved_roles:
+                if role_name not in current_roles and frappe.db.exists("Role", role_name):
+                    frappe.get_doc({
+                        "doctype": "Has Role",
+                        "parent": uid,
+                        "parenttype": "User",
+                        "parentfield": "roles",
+                        "role": role_name,
+                    }).db_insert()
+                    current_roles.add(role_name)
+        frappe.clear_cache(user=uid)
+
+
+def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
+    """Sync Page.roles and Custom DocPerm from all active Restricted Access Groups."""
+    active_groups = _load_permission_groups_runtime(active_only=True)
+    catalog_pages = _build_dynamic_page_catalog()
+
+    desired_page_tier_roles: dict[str, set[str]] = {}
+    desired_doctype_tier_levels: dict[str, dict[str, int]] = {}
+
+    for page_meta in catalog_pages:
+        pname = page_meta["page_name"]
+        tier_roles_for_page: set[str] = set()
+        for g in active_groups:
+            pair = g["perms"].get(pname) or {}
+            for tier_key in ("staff", "manager"):
+                lvl = cint(pair.get(tier_key, 0))
+                if lvl >= 1:
+                    rname = _tier_role_name(g["group_name"], tier_key)
+                    tier_roles_for_page.add(rname)
+                    for dt in page_meta["doctypes"]:
+                        dt_map = desired_doctype_tier_levels.setdefault(dt, {})
+                        if lvl > dt_map.get(rname, 0):
+                            dt_map[rname] = lvl
+        desired_page_tier_roles[pname] = tier_roles_for_page
+
+    # 1. Sync Page.roles without clobbering standard non-managed roles.
+    for page_meta in catalog_pages:
+        pname = page_meta["page_name"]
+        if not frappe.db.exists("Page", pname):
+            continue
+        page_doc = frappe.get_doc("Page", pname)
+        preserved = [r.role for r in page_doc.roles if r.role not in managed_tier_roles]
+        target = preserved + sorted(r for r in desired_page_tier_roles.get(pname, set()) if r not in preserved)
+        current = [r.role for r in page_doc.roles]
+        if current != target:
+            page_doc.set("roles", [{"role": r} for r in target])
+            page_doc.save()
+
+    # 2. Sync Custom DocPerm across all catalog DocTypes (plus any DocTypes holding managed rows).
+    candidate_doctypes: set[str] = {
+        dt for meta in catalog_pages for dt in meta["doctypes"]
+    }
+    if managed_tier_roles and _table_exists_safe("Custom DocPerm"):
+        existing_custom_parents = frappe.get_all(
+            "Custom DocPerm",
+            filters={"role": ["in", sorted(managed_tier_roles)]},
+            pluck="parent",
+        )
+        candidate_doctypes.update(str(dt) for dt in existing_custom_parents if dt)
+
+    for dt in sorted(candidate_doctypes):
+        if not frappe.db.exists("DocType", dt):
+            continue
+        desired_roles_map = desired_doctype_tier_levels.get(dt, {})
+        has_existing_custom = bool(frappe.db.exists("Custom DocPerm", {"parent": dt}))
+        if not desired_roles_map and not has_existing_custom:
+            continue
+        if desired_roles_map and not has_existing_custom:
+            # Clone all standard DocPerm rows before adding Custom DocPerm rows
+            # so native ERPNext roles are never locked out.
+            setup_custom_perms(dt)
+
+        is_submittable = cint(frappe.db.get_value("DocType", dt, "is_submittable") or 0) == 1
+        changed = False
+        existing_managed = frappe.get_all(
+            "Custom DocPerm",
+            filters={"parent": dt, "role": ["in", sorted(managed_tier_roles)], "permlevel": 0},
+            fields=["name", "role"],
+        ) if managed_tier_roles else []
+        existing_by_role = {row["role"]: row["name"] for row in existing_managed}
+
+        for rname, dp_name in existing_by_role.items():
+            if rname not in desired_roles_map:
+                frappe.delete_doc("Custom DocPerm", dp_name)
+                changed = True
+
+        for rname, lvl in desired_roles_map.items():
+            perm_values = {
+                "read": 1,
+                "select": 1,
+                "report": 1,
+                "export": 1 if lvl >= 2 else 0,
+                "create": 1 if lvl >= 2 else 0,
+                "write": 1 if lvl >= 2 else 0,
+                "submit": 1 if (lvl >= 2 and is_submittable) else 0,
+                "cancel": 1 if (lvl >= 3 and is_submittable) else 0,
+                "amend": 1 if (lvl >= 3 and is_submittable) else 0,
+                "delete": 1 if lvl >= 3 else 0,
+            }
+            if rname in existing_by_role:
+                dp_doc = frappe.get_doc("Custom DocPerm", existing_by_role[rname])
+                row_changed = any(cint(dp_doc.get(k)) != v for k, v in perm_values.items())
+                if row_changed:
+                    dp_doc.update(perm_values)
+                    dp_doc.save()
+                    changed = True
+            else:
+                dp_doc = frappe.new_doc("Custom DocPerm")
+                dp_doc.parent = dt
+                dp_doc.parenttype = "DocType"
+                dp_doc.parentfield = "permissions"
+                dp_doc.role = rname
+                dp_doc.permlevel = 0
+                dp_doc.update(perm_values)
+                dp_doc.insert()
+                changed = True
+
+        if changed:
+            frappe.clear_cache(doctype=dt)
+
+
+def _sync_accounting_workspace_roles(managed_tier_roles: set[str]) -> None:
+    """Restrict Accounting and Finance Workspace to finance roles and authorized groups."""
+    ws_name = "Accounting and Finance"
+    if not _table_exists_safe("Workspace") or not frappe.db.exists("Workspace", ws_name):
+        return
+    active_groups = _load_permission_groups_runtime(active_only=True)
+    desired_tier_roles: set[str] = set()
+    for g in active_groups:
+        for pname in FINANCE_WORKSPACE_PAGES:
+            pair = g["perms"].get(pname) or {}
+            if cint(pair.get("staff", 0)) >= 1:
+                desired_tier_roles.add(_tier_role_name(g["group_name"], "staff"))
+            if cint(pair.get("manager", 0)) >= 1:
+                desired_tier_roles.add(_tier_role_name(g["group_name"], "manager"))
+
+    ws_doc = frappe.get_doc("Workspace", ws_name)
+    base_roles = {"System Manager", "Accounts Manager", "Accounts User"}
+    target_roles = sorted(base_roles | desired_tier_roles)
+    current_roles = sorted(r.role for r in ws_doc.get("roles", []))
+    if cint(ws_doc.public) != 0 or current_roles != target_roles:
+        ws_doc.public = 0
+        ws_doc.set("roles", [{"role": r} for r in target_roles])
+        ws_doc.save()
+
+
+def resync_all_active_permission_groups() -> None:
+    """Re-sync Role Profiles, Page.roles, Custom DocPerm, and Workspace from active groups."""
+    if not _table_exists_safe("Restricted Access Group"):
+        return
+    groups = _load_permission_groups_runtime(active_only=False)
+    if not groups:
+        return
+    managed_roles = _all_managed_tier_roles()
+    affected_users: set[str] = set()
+    for g in groups:
+        if cint(g["is_active"]) == 1:
+            _ensure_tier_role_and_profile(g["group_name"], "staff")
+            _ensure_tier_role_and_profile(g["group_name"], "manager")
+        affected_users.update(g["member_tiers"].keys())
+
+    _sync_page_roles_and_docperms(managed_roles)
+    _sync_accounting_workspace_roles(managed_roles)
+    for uid in sorted(affected_users):
+        _sync_user_role_profiles(uid, managed_roles)
+    frappe.clear_cache()
+
+
+def _ensure_initial_company_scope(user_id: str) -> str | None:
+    """Grant default single-company User Permission from Employee.company only when absent."""
+    uid = str(user_id or "").strip()
+    if not uid or uid in {"Guest", "Administrator"} or not frappe.db.exists("User", uid):
+        return None
+    if _company_values_from_user_permissions(uid):
+        return None
+    if not _table_exists_safe("Employee"):
+        return None
+
+    emp_company = frappe.db.get_value("Employee", {"user_id": uid, "status": "Active"}, "company")
+    if not emp_company:
+        emp_company = frappe.db.get_value("Employee", {"user_id": uid}, "company")
+    emp_company = str(emp_company or "").strip()
+    if not emp_company or not frappe.db.exists("Company", emp_company):
+        return None
+
+    up = frappe.new_doc("User Permission")
+    up.user = uid
+    up.allow = "Company"
+    up.for_value = emp_company
+    up.apply_to_all_doctypes = 1
+    up.insert()
+    return emp_company
+
+
+def _record_permission_audit(action: str, target: str, summary: str, details: dict[str, Any] | None = None) -> None:
+    """Persist an immutable Permission Center audit record in Frappe Comment."""
+    if not _table_exists_safe("Comment"):
+        return
+    actor = _current_user()
+    actor_name = str(frappe.db.get_value("User", actor, "full_name") or actor)
+    payload = {
+        "action": str(action or "").strip(),
+        "target": str(target or "").strip(),
+        "summary": str(summary or "").strip(),
+        "details": details or {},
+    }
+    comment = frappe.new_doc("Comment")
+    comment.comment_type = "Info"
+    comment.reference_doctype = _AUDIT_REF_DOCTYPE
+    comment.reference_name = _AUDIT_REF_NAME
+    comment.comment_email = actor
+    comment.comment_by = actor_name
+    comment.subject = f"{_AUDIT_SUBJECT_PREFIX}{payload['action']}"
+    comment.content = json.dumps(payload, ensure_ascii=False)
+    comment.insert()
+
+
+def _get_permission_audits(limit: int = 100) -> list[dict[str, Any]]:
+    """Query latest persisted Permission Center audit entries."""
+    if not _table_exists_safe("Comment"):
+        return []
+    rows = frappe.get_all(
+        "Comment",
+        filters={
+            "reference_doctype": _AUDIT_REF_DOCTYPE,
+            "reference_name": _AUDIT_REF_NAME,
+            "comment_type": "Info",
+            "subject": ["like", f"{_AUDIT_SUBJECT_PREFIX}%"],
+        },
+        fields=["name", "creation", "comment_email", "comment_by", "subject", "content"],
+        order_by="creation desc",
+        limit=max(1, min(200, cint(limit or 100))),
+    )
+    audits: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            parsed = json.loads(row.get("content") or "{}")
+        except Exception:
+            parsed = {"summary": str(row.get("content") or "")}
+        audits.append({
+            "id": row["name"],
+            "timestamp": str(row.get("creation") or ""),
+            "actor": str(row.get("comment_email") or ""),
+            "actor_name": str(row.get("comment_by") or row.get("comment_email") or ""),
+            "action": str(parsed.get("action") or str(row.get("subject") or "").replace(_AUDIT_SUBJECT_PREFIX, "")),
+            "target": str(parsed.get("target") or ""),
+            "summary": str(parsed.get("summary") or ""),
+            "details": parsed.get("details") or {},
+        })
+    return audits
+
+
+def _build_people_directory(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Combine live Employees and enabled System Users with company scopes and group assignments."""
+    managed_roles = _all_managed_tier_roles()
+    employees = []
+    if _table_exists_safe("Employee"):
+        employees = frappe.get_all(
+            "Employee",
+            filters={"status": ["!=", "Left"]},
+            fields=["name", "employee_name", "company", "department", "designation", "user_id", "status"],
+            order_by="name asc",
+        )
+
+    users = frappe.get_all(
+        "User",
+        filters={"enabled": 1, "user_type": "System User", "name": ["!=", "Guest"]},
+        fields=["name", "full_name", "email", "enabled"],
+        order_by="name asc",
+    )
+    users_by_id = {u["name"]: u for u in users}
+
+    user_ids = sorted(users_by_id.keys())
+    company_perms_map: dict[str, list[str]] = {}
+    roles_map: dict[str, list[str]] = {}
+    profiles_map: dict[str, list[str]] = {}
+
+    if user_ids:
+        for row in frappe.get_all(
+            "User Permission",
+            filters={"user": ["in", user_ids], "allow": "Company"},
+            fields=["user", "for_value"],
+            order_by="for_value asc",
+        ):
+            val = str(row.get("for_value") or "").strip()
+            if val:
+                company_perms_map.setdefault(row["user"], []).append(val)
+
+        for row in frappe.get_all(
+            "Has Role",
+            filters={"parent": ["in", user_ids], "parenttype": "User"},
+            fields=["parent", "role"],
+            order_by="role asc",
+        ):
+            rname = str(row.get("role") or "").strip()
+            if rname and rname not in managed_roles:
+                roles_map.setdefault(row["parent"], []).append(rname)
+
+        if _table_exists_safe("User Role Profile"):
+            for row in frappe.get_all(
+                "User Role Profile",
+                filters={"parent": ["in", user_ids], "parenttype": "User"},
+                fields=["parent", "role_profile"],
+                order_by="idx asc",
+            ):
+                rp = str(row.get("role_profile") or "").strip()
+                if rp:
+                    profiles_map.setdefault(row["parent"], []).append(rp)
+
+    assignments_by_user: dict[str, list[dict[str, str]]] = {}
+    for g in groups:
+        for uid, tier in g["member_tiers"].items():
+            assignments_by_user.setdefault(uid, []).append({
+                "group_name": g["group_name"],
+                "tier": tier,
+            })
+
+    catalog_page_names = [p["page_name"] for p in _build_dynamic_page_catalog()]
+
+    def _effective_page_count(uid: str) -> int:
+        if not uid or uid not in users_by_id:
+            return 0
+        return sum(1 for pname in catalog_page_names if get_user_page_tier(pname, user=uid) >= 1)
+
+    people: list[dict[str, Any]] = []
+    seen_user_ids: set[str] = set()
+
+    for emp in employees:
+        uid = str(emp.get("user_id") or "").strip()
+        user_rec = users_by_id.get(uid) if uid else None
+        if uid:
+            seen_user_ids.add(uid)
+        scope_companies = sorted(set(company_perms_map.get(uid, []))) if uid else []
+        people.append({
+            "emp_id": emp["name"],
+            "name": str(emp.get("employee_name") or emp["name"]),
+            "dept": str(emp.get("department") or "-"),
+            "post": str(emp.get("designation") or "-"),
+            "hr_company": str(emp.get("company") or ""),
+            "user_id": uid,
+            "status": str(emp.get("status") or "Active"),
+            "has_user": bool(user_rec),
+            "scope_companies": scope_companies,
+            "direct_roles": sorted(set(roles_map.get(uid, []))) if uid else [],
+            "role_profiles": profiles_map.get(uid, []) if uid else [],
+            "group_assignments": assignments_by_user.get(uid, []) if uid else [],
+            "effective_page_count": _effective_page_count(uid) if user_rec else 0,
+        })
+
+    for uid, u in users_by_id.items():
+        if uid in seen_user_ids:
+            continue
+        scope_companies = sorted(set(company_perms_map.get(uid, [])))
+        people.append({
+            "emp_id": "",
+            "name": str(u.get("full_name") or uid),
+            "dept": "系统账号",
+            "post": "-",
+            "hr_company": "",
+            "user_id": uid,
+            "status": "Active",
+            "has_user": True,
+            "scope_companies": scope_companies,
+            "direct_roles": sorted(set(roles_map.get(uid, []))),
+            "role_profiles": profiles_map.get(uid, []),
+            "group_assignments": assignments_by_user.get(uid, []),
+            "effective_page_count": _effective_page_count(uid),
+        })
+
+    return people
+
+
+def _serialize_groups(
+    groups: list[dict[str, Any]], people: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Format Restricted Access Group payloads with enriched member metadata."""
+    people_by_uid = {p["user_id"]: p for p in people if p.get("user_id")}
+    serialized: list[dict[str, Any]] = []
+    for g in groups:
+        members: list[dict[str, Any]] = []
+        for uid, tier in g["member_tiers"].items():
+            person = people_by_uid.get(uid) or {}
+            members.append({
+                "emp_id": person.get("emp_id") or "",
+                "user_id": uid,
+                "tier": tier,
+                "name": person.get("name") or uid,
+                "dept": person.get("dept") or "-",
+                "post": person.get("post") or "-",
+                "hr_company": person.get("hr_company") or "",
+                "scope_companies": person.get("scope_companies") or [],
+            })
+        serialized.append({
+            "name": g["name"],
+            "group_name": g["group_name"],
+            "is_active": g["is_active"],
+            "description": g["description"],
+            "allow_confidential": g["allow_confidential"],
+            "mask_stock_amount": g["mask_stock_amount"],
+            "manager_role_profile": g["manager_role_profile"],
+            "staff_role_profile": g["staff_role_profile"],
+            "perms": g["perms"],
+            "members": members,
+        })
+    return serialized
+
+
+def _build_baseline_status() -> dict[str, Any]:
+    """Inspect live R4 security baseline status across DB pages and workspaces."""
+    purchase_roles = {"Purchase Manager", "Purchase User"}
+    stock_roles = {"Stock Manager", "Stock User"}
+    page_issues: list[str] = []
+    for pname in sorted(RESTRICTED_FINANCE_PAGES):
+        if not frappe.db.exists("Page", pname):
+            continue
+        roles = set(
+            frappe.get_all("Has Role", filters={"parenttype": "Page", "parent": pname}, pluck="role")
+        )
+        forbidden = purchase_roles | (stock_roles if pname == "wire-transfer-picker" else set())
+        leaked = sorted(roles & forbidden)
+        if leaked:
+            page_issues.append(f"{pname}: {','.join(leaked)}")
+
+    ws_restricted = True
+    if _table_exists_safe("Workspace") and frappe.db.exists("Workspace", "Accounting and Finance"):
+        ws_public = cint(frappe.db.get_value("Workspace", "Accounting and Finance", "public") or 0)
+        ws_restricted = ws_public == 0
+
+    return {
+        "stock_mask_active": True,
+        "restricted_finance_pages": sorted(RESTRICTED_FINANCE_PAGES),
+        "purchase_roles_stripped": len(page_issues) == 0,
+        "page_role_leaks": page_issues,
+        "accounting_workspace_restricted": ws_restricted,
+    }
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_permission_center_bootstrap() -> dict[str, Any]:
+    """Load live ERPNext 16 metadata, Permission Center groups, people, and audits."""
+    _assert_system_manager()
+
+    companies = frappe.get_all(
+        "Company",
+        fields=["name", "abbr"],
+        order_by="name asc",
+    )
+    pages = _build_dynamic_page_catalog()
+    workspaces: list[dict[str, Any]] = []
+    if _table_exists_safe("Workspace"):
+        ws_rows = frappe.get_all(
+            "Workspace",
+            fields=["name", "title", "public"],
+            order_by="name asc",
+        )
+        ws_names = [w["name"] for w in ws_rows]
+        ws_roles_map: dict[str, list[str]] = {}
+        if ws_names:
+            for r in frappe.get_all(
+                "Has Role",
+                filters={"parenttype": "Workspace", "parent": ["in", ws_names]},
+                fields=["parent", "role"],
+                order_by="idx asc",
+            ):
+                ws_roles_map.setdefault(str(r["parent"]), []).append(str(r["role"]))
+        for w in ws_rows:
+            workspaces.append({
+                "name": w["name"],
+                "title": str(w.get("title") or w["name"]),
+                "public": cint(w.get("public")),
+                "roles": ws_roles_map.get(w["name"], []),
+            })
+
+    groups_raw = _load_permission_groups_runtime(active_only=False)
+    people = _build_people_directory(groups_raw)
+    groups = _serialize_groups(groups_raw, people)
+
+    return {
+        "companies": companies,
+        "pages": pages,
+        "workspaces": workspaces,
+        "people": people,
+        "groups": groups,
+        "audits": _get_permission_audits(limit=100),
+        "baseline_status": _build_baseline_status(),
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def save_permission_group(group_data: str | dict[str, Any]) -> dict[str, Any]:
+    """Create or update a Restricted Access Group and sync Frappe roles, profiles, and perms."""
+    _assert_system_manager()
+    payload = frappe.parse_json(group_data) if isinstance(group_data, str) else group_data
+    if not isinstance(payload, dict):
+        frappe.throw("权限组数据格式无效。", frappe.ValidationError)
+
+    original_name = str(payload.get("name") or "").strip()
+    group_name = str(payload.get("group_name") or original_name or "").strip()
+    if not group_name:
+        frappe.throw("请填写权限组名称。", frappe.ValidationError)
+    if len(group_name) > 120:
+        frappe.throw("权限组名称长度不能超过 120 个字符。", frappe.ValidationError)
+
+    is_active = 1 if cint(payload.get("is_active", 1)) else 0
+    allow_confidential = 1 if cint(payload.get("allow_confidential", 0)) else 0
+    mask_stock_amount = 1 if cint(payload.get("mask_stock_amount", 1)) else 0
+    description = str(payload.get("description") or "").strip()
+    perms = _validate_and_normalize_page_permissions(payload.get("perms"))
+
+    existing_doc = None
+    if original_name and frappe.db.exists("Restricted Access Group", original_name):
+        if group_name != original_name:
+            if frappe.db.exists("Restricted Access Group", group_name):
+                frappe.throw(f"权限组【{group_name}】已存在。", frappe.ValidationError)
+            frappe.rename_doc("Restricted Access Group", original_name, group_name)
+        existing_doc = frappe.get_doc("Restricted Access Group", group_name)
+    elif frappe.db.exists("Restricted Access Group", group_name):
+        existing_doc = frappe.get_doc("Restricted Access Group", group_name)
+
+    old_member_uids = (
+        {str(r.user).strip() for r in existing_doc.get("user_members", []) if r.user}
+        if existing_doc
+        else set()
+    )
+
+    # Validate members list if supplied; if omitted during matrix-only save, retain existing members.
+    members_supplied = "members" in payload and payload.get("members") is not None
+    normalized_members: dict[str, str] = {}
+    if members_supplied:
+        raw_members = payload.get("members")
+        if isinstance(raw_members, str):
+            raw_members = frappe.parse_json(raw_members)
+        if not isinstance(raw_members, list):
+            frappe.throw("成员列表格式无效。", frappe.ValidationError)
+        for item in raw_members:
+            if not isinstance(item, dict):
+                frappe.throw("成员记录格式无效。", frappe.ValidationError)
+            uid = str(item.get("user_id") or item.get("user") or "").strip()
+            if not uid or uid == "Guest" or not frappe.db.exists("User", uid):
+                frappe.throw(f"成员账号不存在或无效：{uid or '(空)'}", frappe.ValidationError)
+            if not cint(frappe.db.get_value("User", uid, "enabled")):
+                frappe.throw(f"成员账号已停用，无法加入权限组：{uid}", frappe.ValidationError)
+            tier = str(item.get("tier") or "staff").strip().lower()
+            if tier not in {"staff", "manager"}:
+                frappe.throw(f"成员岗位层级无效：{tier}", frappe.ValidationError)
+            if normalized_members.get(uid) != "manager":
+                normalized_members[uid] = tier
+    elif existing_doc:
+        for row in existing_doc.get("user_members", []):
+            uid = str(row.user or "").strip()
+            if not uid:
+                continue
+            tier = str(row.get("tier") or "").strip().lower()
+            if tier not in {"staff", "manager"}:
+                tier = "manager" if str(row.get("access_level") or "").lower() == "manager" else "staff"
+            normalized_members[uid] = tier
+
+    staff_profile = _ensure_tier_role_and_profile(group_name, "staff")
+    manager_profile = _ensure_tier_role_and_profile(group_name, "manager")
+    managed_roles = _all_managed_tier_roles([original_name, group_name])
+
+    doc = existing_doc or frappe.new_doc("Restricted Access Group")
+    doc.group_name = group_name
+    doc.is_active = is_active
+    doc.description = description
+    doc.allow_confidential = allow_confidential
+    doc.mask_stock_amount = mask_stock_amount
+    doc.staff_role_profile = staff_profile
+    doc.manager_role_profile = manager_profile
+    doc.page_permissions_json = json.dumps(perms, ensure_ascii=False, sort_keys=True)
+
+    doc.set("user_members", [
+        {
+            "user": uid,
+            "tier": tier,
+            "access_level": "manager" if tier == "manager" else "viewer",
+        }
+        for uid, tier in normalized_members.items()
+    ])
+
+    preserved_role_members = [
+        {"role": r.role, "access_level": r.access_level}
+        for r in doc.get("role_members", [])
+        if r.role not in {staff_profile, manager_profile}
+    ]
+    if is_active and allow_confidential:
+        preserved_role_members.extend([
+            {"role": manager_profile, "access_level": "manager"},
+            {"role": staff_profile, "access_level": "viewer"},
+        ])
+    doc.set("role_members", preserved_role_members)
+
+    if doc.is_new():
+        doc.insert()
+        action_key = "create_group"
+    else:
+        doc.save()
+        action_key = "update_group"
+
+    auto_scoped_users: list[str] = []
+    new_member_uids = set(normalized_members.keys())
+    for uid in sorted(new_member_uids - old_member_uids):
+        granted = _ensure_initial_company_scope(uid)
+        if granted:
+            auto_scoped_users.append(f"{uid}->{granted}")
+
+    affected_uids = old_member_uids | new_member_uids
+    _sync_page_roles_and_docperms(managed_roles)
+    _sync_accounting_workspace_roles(managed_roles)
+    for uid in sorted(affected_uids):
+        _sync_user_role_profiles(uid, managed_roles)
+
+    frappe.clear_cache()
+
+    auth_pages = sum(
+        1 for pair in perms.values()
+        if cint(pair.get("staff", 0)) >= 1 or cint(pair.get("manager", 0)) >= 1
+    )
+    summary = (
+        f"{'新建' if action_key == 'create_group' else '保存'}权限组【{group_name}】"
+        f"（成员 {len(normalized_members)} 人，已授权页 {auth_pages} 页"
+        f"{'，自动初始化公司范围 ' + str(len(auto_scoped_users)) + ' 人' if auto_scoped_users else ''}）"
+    )
+    _record_permission_audit(
+        action_key,
+        group_name,
+        summary,
+        {
+            "is_active": is_active,
+            "allow_confidential": allow_confidential,
+            "mask_stock_amount": mask_stock_amount,
+            "member_count": len(normalized_members),
+            "authorized_pages": auth_pages,
+            "auto_scoped": auto_scoped_users,
+        },
+    )
+
+    groups_raw = _load_permission_groups_runtime(active_only=False)
+    people = _build_people_directory(groups_raw)
+    serialized = _serialize_groups(groups_raw, people)
+    saved_group = next((g for g in serialized if g["name"] == doc.name), None)
+
+    return {
+        "group": saved_group,
+        "groups": serialized,
+        "people": people,
+        "audits": _get_permission_audits(limit=100),
+        "baseline_status": _build_baseline_status(),
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_permission_group(group_name: str) -> dict[str, Any]:
+    """Unbind and delete a Restricted Access Group and clean up its managed Role Profiles."""
+    _assert_system_manager()
+    gname = str(group_name or "").strip()
+    if not gname or not frappe.db.exists("Restricted Access Group", gname):
+        frappe.throw(f"权限组不存在：{gname or '(空)'}", frappe.ValidationError)
+
+    doc = frappe.get_doc("Restricted Access Group", gname)
+    display_name = str(doc.group_name or doc.name)
+    staff_role = str(doc.get("staff_role_profile") or _tier_role_name(display_name, "staff"))
+    manager_role = str(doc.get("manager_role_profile") or _tier_role_name(display_name, "manager"))
+    managed_roles = _all_managed_tier_roles([display_name, gname]) | {staff_role, manager_role}
+
+    affected_uids = {str(r.user).strip() for r in doc.get("user_members", []) if r.user}
+    if _table_exists_safe("User Role Profile"):
+        affected_uids.update(
+            frappe.get_all(
+                "User Role Profile",
+                filters={"role_profile": ["in", [staff_role, manager_role]], "parenttype": "User"},
+                pluck="parent",
+            )
+        )
+    affected_uids.update(
+        frappe.get_all(
+            "Has Role",
+            filters={"role": ["in", [staff_role, manager_role]], "parenttype": "User"},
+            pluck="parent",
+        )
+    )
+
+    frappe.delete_doc("Restricted Access Group", doc.name)
+
+    _sync_page_roles_and_docperms(managed_roles)
+    _sync_accounting_workspace_roles(managed_roles)
+    for uid in sorted(affected_uids):
+        _sync_user_role_profiles(uid, managed_roles)
+
+    for rp_name in (manager_role, staff_role):
+        if frappe.db.exists("Role Profile", rp_name):
+            frappe.delete_doc("Role Profile", rp_name)
+        if frappe.db.exists("Role", rp_name):
+            frappe.delete_doc("Role", rp_name)
+
+    frappe.clear_cache()
+
+    _record_permission_audit(
+        "delete_group",
+        display_name,
+        f"删除权限组【{display_name}】并解绑 {len(affected_uids)} 名成员授权",
+        {"unbound_users": sorted(affected_uids)},
+    )
+
+    groups_raw = _load_permission_groups_runtime(active_only=False)
+    people = _build_people_directory(groups_raw)
+    return {
+        "deleted": gname,
+        "groups": _serialize_groups(groups_raw, people),
+        "people": people,
+        "audits": _get_permission_audits(limit=100),
+        "baseline_status": _build_baseline_status(),
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def save_user_permission_scope(
+    user_id: str,
+    group_assignments: str | list[dict[str, Any]] | None = None,
+    scope_companies: str | list[str] | None = None,
+) -> dict[str, Any]:
+    """Update one user's superposed permission groups and Company User Permission scope."""
+    _assert_system_manager()
+    uid = str(user_id or "").strip()
+    if not uid or uid == "Guest" or not frappe.db.exists("User", uid):
+        frappe.throw(f"账号不存在或无效：{uid or '(空)'}", frappe.ValidationError)
+
+    parsed_assignments: dict[str, str] = {}
+    if group_assignments is not None:
+        raw_assignments = frappe.parse_json(group_assignments) if isinstance(group_assignments, str) else group_assignments
+        if not isinstance(raw_assignments, list):
+            frappe.throw("权限组分配格式无效。", frappe.ValidationError)
+        for item in raw_assignments:
+            if not isinstance(item, dict):
+                frappe.throw("权限组分配条目格式无效。", frappe.ValidationError)
+            gname = str(item.get("group_name") or "").strip()
+            tier = str(item.get("tier") or "staff").strip().lower()
+            if not gname or not frappe.db.exists("Restricted Access Group", gname):
+                frappe.throw(f"权限组不存在：{gname or '(空)'}", frappe.ValidationError)
+            if tier not in {"staff", "manager"}:
+                frappe.throw(f"岗位层级无效：{tier}", frappe.ValidationError)
+            if parsed_assignments.get(gname) != "manager":
+                parsed_assignments[gname] = tier
+
+    target_companies: list[str] | None = None
+    if scope_companies is not None:
+        raw_companies = frappe.parse_json(scope_companies) if isinstance(scope_companies, str) else scope_companies
+        if not isinstance(raw_companies, list):
+            frappe.throw("公司范围列表格式无效。", frappe.ValidationError)
+        cleaned: list[str] = []
+        for comp in raw_companies:
+            cname = str(comp or "").strip()
+            if not cname:
+                frappe.throw("公司名称不能为空。", frappe.ValidationError)
+            if not frappe.db.exists("Company", cname):
+                frappe.throw(f"公司不存在：{cname}", frappe.ValidationError)
+            if cname not in cleaned:
+                cleaned.append(cname)
+        target_companies = cleaned
+
+    # 1. Update Company User Permissions ONLY for this single user_id.
+    if target_companies is not None:
+        existing_rows = frappe.get_all(
+            "User Permission",
+            filters={"user": uid, "allow": "Company"},
+            fields=["name", "for_value"],
+        )
+        existing_by_val = {row["for_value"]: row["name"] for row in existing_rows}
+        target_set = set(target_companies)
+        for val, row_name in existing_by_val.items():
+            if val not in target_set:
+                frappe.delete_doc("User Permission", row_name)
+        for cname in target_companies:
+            if cname not in existing_by_val:
+                up = frappe.new_doc("User Permission")
+                up.user = uid
+                up.allow = "Company"
+                up.for_value = cname
+                up.apply_to_all_doctypes = 1
+                up.insert()
+
+    # 2. Update Restricted Access Group membership rows when group_assignments is supplied.
+    if group_assignments is not None and _table_exists_safe("Restricted Access Group"):
+        all_groups = frappe.get_all("Restricted Access Group", pluck="name")
+        for gname in all_groups:
+            gdoc = frappe.get_doc("Restricted Access Group", gname)
+            key = str(gdoc.group_name or gdoc.name)
+            desired_tier = parsed_assignments.get(gdoc.name) or parsed_assignments.get(key)
+            current_rows = list(gdoc.get("user_members", []))
+            had_user = any(str(r.user or "").strip() == uid for r in current_rows)
+            new_rows = []
+            changed = False
+            for r in current_rows:
+                if str(r.user or "").strip() == uid:
+                    if desired_tier:
+                        cur_tier = str(r.get("tier") or ("manager" if r.access_level == "manager" else "staff")).lower()
+                        if cur_tier != desired_tier:
+                            changed = True
+                        new_rows.append({
+                            "user": uid,
+                            "tier": desired_tier,
+                            "access_level": "manager" if desired_tier == "manager" else "viewer",
+                        })
+                    else:
+                        changed = True
+                else:
+                    new_rows.append({
+                        "user": r.user,
+                        "tier": str(r.get("tier") or ("manager" if r.access_level == "manager" else "staff")).lower(),
+                        "access_level": r.access_level,
+                    })
+            if desired_tier and not had_user:
+                new_rows.append({
+                    "user": uid,
+                    "tier": desired_tier,
+                    "access_level": "manager" if desired_tier == "manager" else "viewer",
+                })
+                changed = True
+            if changed:
+                gdoc.set("user_members", new_rows)
+                gdoc.save()
+
+    managed_roles = _all_managed_tier_roles()
+    _sync_user_role_profiles(uid, managed_roles)
+    frappe.clear_cache(user=uid)
+
+    person_label = str(frappe.db.get_value("User", uid, "full_name") or uid)
+    company_desc = "、".join(target_companies) if target_companies is not None else "保持原范围"
+    group_desc = "、".join(f"{k}({v})" for k, v in sorted(parsed_assignments.items())) if group_assignments is not None else "保持原组"
+    _record_permission_audit(
+        "update_user_scope",
+        uid,
+        f"更新成员【{person_label}】权限范围：组={group_desc or '无'}；公司={company_desc or '未设'}",
+        {
+            "user_id": uid,
+            "group_assignments": parsed_assignments if group_assignments is not None else None,
+            "scope_companies": target_companies,
+        },
+    )
+
+    groups_raw = _load_permission_groups_runtime(active_only=False)
+    people = _build_people_directory(groups_raw)
+    person = next((p for p in people if p.get("user_id") == uid), None)
+    return {
+        "person": person,
+        "people": people,
+        "groups": _serialize_groups(groups_raw, people),
+        "audits": _get_permission_audits(limit=100),
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def batch_assign_permission_group(
+    user_ids: str | list[str],
+    group_name: str,
+    tier: str = "staff",
+) -> dict[str, Any]:
+    """Batch-assign a permission group and tier to multiple users without overwriting scopes."""
+    _assert_system_manager()
+    raw_uids = frappe.parse_json(user_ids) if isinstance(user_ids, str) else user_ids
+    if not isinstance(raw_uids, list) or not raw_uids:
+        frappe.throw("请至少选择一名具备系统账号的员工。", frappe.ValidationError)
+
+    gname = str(group_name or "").strip()
+    if not gname or not frappe.db.exists("Restricted Access Group", gname):
+        frappe.throw(f"权限组不存在：{gname or '(空)'}", frappe.ValidationError)
+
+    clean_tier = str(tier or "staff").strip().lower()
+    if clean_tier not in {"staff", "manager"}:
+        frappe.throw(f"岗位层级无效：{clean_tier}", frappe.ValidationError)
+
+    target_uids: list[str] = []
+    for raw_uid in raw_uids:
+        uid = str(raw_uid or "").strip()
+        if not uid or uid == "Guest" or not frappe.db.exists("User", uid):
+            frappe.throw(f"账号不存在或无效：{uid or '(空)'}", frappe.ValidationError)
+        if not cint(frappe.db.get_value("User", uid, "enabled")):
+            frappe.throw(f"账号已停用，无法加入权限组：{uid}", frappe.ValidationError)
+        if uid not in target_uids:
+            target_uids.append(uid)
+
+    gdoc = frappe.get_doc("Restricted Access Group", gname)
+    display_name = str(gdoc.group_name or gdoc.name)
+    if not gdoc.get("staff_role_profile"):
+        gdoc.staff_role_profile = _ensure_tier_role_and_profile(display_name, "staff")
+    if not gdoc.get("manager_role_profile"):
+        gdoc.manager_role_profile = _ensure_tier_role_and_profile(display_name, "manager")
+
+    existing_map: dict[str, str] = {}
+    ordered_existing: list[str] = []
+    for r in gdoc.get("user_members", []):
+        uid = str(r.user or "").strip()
+        if not uid:
+            continue
+        cur_tier = str(r.get("tier") or ("manager" if r.access_level == "manager" else "staff")).lower()
+        existing_map[uid] = cur_tier
+        if uid not in ordered_existing:
+            ordered_existing.append(uid)
+
+    newly_added: list[str] = []
+    for uid in target_uids:
+        if uid not in existing_map:
+            ordered_existing.append(uid)
+            newly_added.append(uid)
+        existing_map[uid] = clean_tier
+
+    gdoc.set("user_members", [
+        {
+            "user": uid,
+            "tier": existing_map[uid],
+            "access_level": "manager" if existing_map[uid] == "manager" else "viewer",
+        }
+        for uid in ordered_existing
+    ])
+    gdoc.save()
+
+    auto_scoped: list[str] = []
+    for uid in newly_added:
+        granted = _ensure_initial_company_scope(uid)
+        if granted:
+            auto_scoped.append(f"{uid}->{granted}")
+
+    managed_roles = _all_managed_tier_roles([display_name])
+    for uid in target_uids:
+        _sync_user_role_profiles(uid, managed_roles)
+    frappe.clear_cache()
+
+    _record_permission_audit(
+        "batch_assign",
+        display_name,
+        f"批量为 {len(target_uids)} 名账号叠加权限组【{display_name}】（{'管理岗' if clean_tier == 'manager' else '员工岗'}）",
+        {
+            "user_ids": target_uids,
+            "group_name": display_name,
+            "tier": clean_tier,
+            "auto_scoped": auto_scoped,
+        },
+    )
+
+    groups_raw = _load_permission_groups_runtime(active_only=False)
+    people = _build_people_directory(groups_raw)
+    return {
+        "group_name": display_name,
+        "tier": clean_tier,
+        "assigned_count": len(target_uids),
+        "auto_scoped": auto_scoped,
+        "groups": _serialize_groups(groups_raw, people),
+        "people": people,
+        "audits": _get_permission_audits(limit=100),
+    }
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def simulate_permission_sandbox(
+    user_id: str,
+    page_name: str,
+    company: str = "",
+    action: str = "read",
+) -> dict[str, Any]:
+    """Simulate real server-side authorization verdict for a user, page, company, and action."""
+    _assert_system_manager()
+    uid = str(user_id or "").strip()
+    pname = str(page_name or "").strip()
+    req_company = str(company or "").strip()
+    req_action = str(action or "read").strip().lower()
+
+    if not uid or not frappe.db.exists("User", uid):
+        frappe.throw(f"目标账号不存在：{uid or '(空)'}", frappe.ValidationError)
+    if not pname:
+        frappe.throw("请选择需要验证的工作台页面。", frappe.ValidationError)
+    if req_action not in _PAGE_ACTION_REQUIRED_TIER:
+        frappe.throw(f"未知的验证动作：{req_action}", frappe.ValidationError)
+
+    is_sys_mgr = _has_system_access(uid)
+    required_tier = _PAGE_ACTION_REQUIRED_TIER[req_action]
+    effective_tier = get_user_page_tier(pname, user=uid)
+    page_allowed = effective_tier >= required_tier
+
+    allowed_companies_set = get_allowed_companies(uid)
+    allowed_companies = None if allowed_companies_set is None else sorted(allowed_companies_set)
+    if is_sys_mgr or allowed_companies_set is None:
+        company_allowed = True
+    elif req_company:
+        company_allowed = req_company in allowed_companies_set
+    else:
+        company_allowed = bool(allowed_companies_set)
+
+    mask_stock = should_mask_stock_amounts(uid)
+    allow_conf = can_view_confidential_expenses(uid)
+
+    matched_groups: list[dict[str, Any]] = []
+    for m in _get_user_active_group_memberships(uid):
+        g = m["group"]
+        matched_groups.append({
+            "group_name": g["group_name"],
+            "tier": m["tier"],
+            "page_tier": cint((g["perms"].get(pname) or {}).get(m["tier"], 0)),
+            "allow_confidential": cint(g.get("allow_confidential", 0)),
+            "mask_stock_amount": cint(g.get("mask_stock_amount", 1)),
+        })
+
+    allowed = bool(page_allowed and company_allowed)
+    checks = [
+        {
+            "key": "page_tier",
+            "label": "页面功能档位",
+            "passed": page_allowed,
+            "detail": f"有效档位 {effective_tier}（{TIER_LABELS.get(effective_tier, '未知')}），动作需求 {required_tier}（{TIER_LABELS.get(required_tier, '未知')}）",
+        },
+        {
+            "key": "company_scope",
+            "label": "公司数据范围",
+            "passed": company_allowed,
+            "detail": (
+                "系统管理员全局范围"
+                if allowed_companies is None
+                else (
+                    f"目标公司【{req_company}】在授权范围 {allowed_companies}"
+                    if req_company and company_allowed
+                    else (
+                        f"已授权公司 {allowed_companies}"
+                        if allowed_companies and company_allowed
+                        else f"未授权访问【{req_company or '任意公司'}】（当前范围：{allowed_companies or '未配置'}）"
+                    )
+                )
+            ),
+        },
+        {
+            "key": "stock_mask",
+            "label": "库存单价金额脱敏",
+            "passed": True,
+            "detail": "已强制屏蔽单价与金额（仅看数量）" if mask_stock else "允许查看库存单价与金额",
+        },
+        {
+            "key": "confidential",
+            "label": "机密费用与受限单据",
+            "passed": True,
+            "detail": "允许查看机密条目与受限单据" if allow_conf else "服务端过滤剔除机密条目与受限单据",
+        },
+    ]
+
+    return {
+        "user_id": uid,
+        "page_name": pname,
+        "company": req_company,
+        "action": req_action,
+        "required_tier": required_tier,
+        "effective_tier": effective_tier,
+        "tier_label": TIER_LABELS.get(effective_tier, "禁止"),
+        "is_system_manager": is_sys_mgr,
+        "page_allowed": page_allowed,
+        "company_allowed": company_allowed,
+        "allowed_companies": allowed_companies,
+        "allowed": allowed,
+        "http_status": 200 if allowed else 403,
+        "verdict": "200 允许" if allowed else "403 拒绝访问",
+        "mask_stock_amount": mask_stock,
+        "allow_confidential": allow_conf,
+        "matched_groups": matched_groups,
+        "checks": checks,
+    }

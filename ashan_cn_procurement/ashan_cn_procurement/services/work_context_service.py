@@ -9,6 +9,7 @@ from frappe.utils import getdate, nowdate
 
 from ashan_cn_procurement.services.authorization_service import (
     assert_company_access,
+    can_view_confidential_expenses,
     get_allowed_companies,
     _has_system_access,
 )
@@ -29,13 +30,7 @@ ALL_COMPANY_MARKERS = {"", "All", "全部公司"}
 
 def has_restricted_doc_access(user: str | None = None) -> bool:
     """Check if the user is privileged to view restricted documents."""
-    user = str(user or frappe.session.user or "").strip()
-    if not user or user == "Guest":
-        return False
-    if user in ("Administrator",):
-        return True
-    roles = set(frappe.get_roles(user))
-    return bool(roles & {"System Manager", "Restricted Document Super Viewer"})
+    return bool(can_view_confidential_expenses(user))
 
 
 def _require_authenticated_user(user: str | None = None) -> str:

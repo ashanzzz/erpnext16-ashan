@@ -9,6 +9,10 @@ from openpyxl.utils import get_column_letter
 
 import frappe
 from frappe.utils import flt, today
+from ashan_cn_procurement.services.authorization_service import (
+    assert_company_access,
+    assert_page_access,
+)
 from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
 
 
@@ -323,6 +327,8 @@ def _build_dynamic_billing_workbook(data, include_hardware=False):
 @frappe.whitelist(methods=["GET", "POST"])
 def export_qifu_billing_excel(period_month=None, end_month=None):
     """动态按天津祺富机械加工有限公司全部现金/银行科目分 Sheet 导出 .xlsx。"""
+    assert_page_access("qifu-billing-workbench", "export")
+    assert_company_access("天津祺富机械加工有限公司")
     assert_doctype_permission("Purchase Invoice", "read")
     from ashan_cn_procurement.ashan_cn_procurement.page.qifu_billing_workbench.qifu_billing_workbench import (
         get_qifu_billing_data,
@@ -338,6 +344,8 @@ def export_qifu_billing_excel(period_month=None, end_month=None):
 @frappe.whitelist(methods=["GET", "POST"])
 def export_jizhong_billing_excel(period_month=None, mode="single_month", end_month=None):
     """动态按天津吉众科技有限公司全部现金/银行科目及五金分 Sheet 导出 .xlsx。"""
+    assert_page_access("jizhong-billing-workbench", "export")
+    assert_company_access("天津吉众科技有限公司")
     assert_doctype_permission("Purchase Invoice", "read")
     from ashan_cn_procurement.ashan_cn_procurement.page.jizhong_billing_workbench.jizhong_billing_workbench import (
         get_jizhong_billing_data,

@@ -4,7 +4,11 @@
 import frappe
 from frappe import _
 from frappe.utils import cint
-from ashan_cn_procurement.services.authorization_service import can_manage_bill_folding
+from ashan_cn_procurement.services.authorization_service import (
+    assert_company_access,
+    assert_page_access,
+    can_manage_bill_folding,
+)
 from ashan_cn_procurement.services.permission_query_service import assert_doctype_permission
 from ashan_cn_procurement.services.billing_recurring_service import (
     build_company_account_ledgers,
@@ -28,8 +32,10 @@ def get_qifu_billing_data(period_month=None, end_month=None):
     2. 全部账户 100% 严格按会计总账分录汇算期初、流入、支出与期末结余；
     3. 穿透关联报销整算单与采购发票，支持部分付款比例（如 50%款）及整算单折叠。
     """
+    assert_page_access("qifu-billing-workbench", "read")
     assert_doctype_permission("Purchase Invoice", "read")
     company = "天津祺富机械加工有限公司"
+    assert_company_access(company)
     start_p, end_p, start_date, end_date, is_range, period_label = normalize_period_range(period_month, end_month)
 
     ledger_data = build_company_account_ledgers(
@@ -94,7 +100,9 @@ def create_quick_billing_expense(
     party=None,
 ):
     """祺富账单录单通道：支持普通快捷支出、账户内部互转与外部收入过账。"""
+    assert_page_access("qifu-billing-workbench", "write")
     company_name = "天津祺富机械加工有限公司"
+    assert_company_access(company_name)
     mode = str(entry_mode or "expense").strip()
     if mode == "internal_transfer":
         return create_billing_transfer_voucher(
@@ -138,8 +146,10 @@ def create_quick_billing_expense(
 @frappe.whitelist(methods=["POST"])
 def toggle_monthly_billing_lock(company=None, period_month=None, lock=1):
     """月度账单核定锁定与反审核解锁状态机。"""
+    assert_page_access("qifu-billing-workbench", "lock")
     assert_doctype_permission("Purchase Invoice", "write")
     company_name = "天津祺富机械加工有限公司"
+    assert_company_access(company_name)
     if "~" in str(period_month or ""):
         frappe.throw(_("跨月区间汇总模式不支持直接封账，请切换回单月后再核定封账。"))
     period = _normalize_period(period_month)

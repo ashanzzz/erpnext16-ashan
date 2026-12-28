@@ -11,7 +11,7 @@
  "icon": "credit-card",
  "indicator_color": "green",
  "hide_custom": 1,
- "public": 1,
+ "public": 0,
  "is_hidden": 0,
  "content": "[{\"id\": \"hdr_main_accounting_and_finance\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h3\\\"><b>会计与财务</b></span>\", \"col\": 12}}, {\"id\": \"hdr_sc_accounting_and_finance\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"text-muted small\\\"><b>快捷业务入口</b></span>\", \"col\": 12}}, {\"id\": \"sc_0_purchase_invoice\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"应付发票\", \"col\": 3}}, {\"id\": \"sc_1_sales_invoice\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"应收发票\", \"col\": 3}}, {\"id\": \"sc_2_payment_entry\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"付款凭证\", \"col\": 3}}, {\"id\": \"sc_3_reimbursement_request\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"员工报销申请\", \"col\": 3}}, {\"id\": \"card_block_0_财务与报销单据\", \"type\": \"card\", \"data\": {\"card_name\": \"财务与报销单据\", \"col\": 6}}, {\"id\": \"card_block_1_报销与财务报表\", \"type\": \"card\", \"data\": {\"card_name\": \"报销与财务报表\", \"col\": 6}}]",
  "doctype": "Workspace",
@@ -139,5 +139,15 @@
  ],
  "quick_lists": [],
  "custom_blocks": [],
- "roles": []
+ "roles": [
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "Accounts Manager"
+  },
+  {
+   "role": "Accounts User"
+  }
+ ]
 }

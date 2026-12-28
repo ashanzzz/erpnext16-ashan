@@ -16,6 +16,7 @@ from frappe.utils import cint, flt, now_datetime, nowdate
 from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
     assert_company_access,
+    assert_page_access,
     can_manage_bill_folding,
     get_allowed_companies,
 )
@@ -225,6 +226,7 @@ def get_reimbursement_reminder_summary(companies: list[str] | tuple[str, ...] | 
 @frappe.whitelist()
 def get_reimbursement_picker_overview_kpis(company: str | None = None) -> dict:
     """Get overview KPIs and permission-aware reminder counts for Reimbursement Picker."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Reimbursement Request", "read")
     target_companies = _get_target_companies(company)
     can_auto_issue_stock = bool(
@@ -354,6 +356,7 @@ def get_reimbursement_picker_doc_summary_rows(
     filters: dict | str | None = None,
 ) -> dict:
     """Query doc-level summary rows for 整算申请 with Drafts pinned on TOP."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Reimbursement Request", "read")
     target_companies = _get_target_companies(company)
     if not target_companies:
@@ -669,6 +672,7 @@ def get_reimbursement_picker_rows(
     filters: dict | str | None = None,
 ) -> dict:
     """Query item detail rows for 整算申请 with Drafts pinned on TOP."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Reimbursement Request", "read")
     target_companies = _get_target_companies(company)
     if not target_companies:
@@ -845,6 +849,7 @@ def get_reimbursement_picker_rows(
 @frappe.whitelist()
 def search_items_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict]:
     """Search items for reimbursement modal autocomplete."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Item", "read")
     txt = (txt or "").strip()
     has_legacy_guige = _meta_has("Item", "custom_guige_xinghao")
@@ -885,6 +890,7 @@ def search_items_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict]
 @frappe.whitelist()
 def get_suppliers_for_reimbursement(txt: str = "", limit: int = 20) -> list[dict]:
     """Search suppliers for reimbursement dropdown (excluding deprecated alias)."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Supplier", "read")
     txt = (txt or "").strip()
     filters = [
@@ -926,6 +932,7 @@ def quick_create_reimbursement_item(
     is_stock_item: int | bool = 0,
 ) -> dict:
     """Quickly create a new Item in ERPNext with auto-generated WL- code."""
+    assert_page_access("reimbursement-picker", "write")
     assert_doctype_permission("Item", "create")
     raw_code = (item_code or "").strip()
     resolved_name = (item_name or "").strip()
@@ -960,6 +967,7 @@ def quick_create_reimbursement_item(
 @frappe.whitelist(methods=["POST"])
 def quick_create_reimbursement_supplier(supplier_name: str, tax_id: str | None = None) -> dict:
     """Quickly create a new Supplier in ERPNext for picker autocomplete."""
+    assert_page_access("reimbursement-picker", "write")
     assert_doctype_permission("Supplier", "create")
     supplier_name = (supplier_name or "").strip()
     if not supplier_name:
@@ -977,6 +985,7 @@ def quick_create_reimbursement_supplier(supplier_name: str, tax_id: str | None =
 @frappe.whitelist()
 def get_reimbursement_payees(txt: str = "", limit: int = 100) -> list[dict]:
     """List saved global Reimbursement Payee names ordered alphabetically."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Reimbursement Request", "read")
     if not frappe.db.table_exists("Reimbursement Payee"):
         return []
@@ -995,6 +1004,7 @@ def get_reimbursement_payees(txt: str = "", limit: int = 100) -> list[dict]:
 @frappe.whitelist(methods=["POST"])
 def quick_create_reimbursement_payee(payee_name: str) -> dict:
     """Create a new entry in the global Reimbursement Payee directory."""
+    assert_page_access("reimbursement-picker", "write")
     assert_doctype_permission("Reimbursement Payee", "create")
     clean_name = " ".join(str(payee_name or "").split()).strip()
     if not clean_name:
@@ -1012,6 +1022,7 @@ def quick_create_reimbursement_payee(payee_name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def delete_reimbursement_payee(payee_name: str) -> dict:
     """Remove an entry from the Reimbursement Payee directory without altering historical docs."""
+    assert_page_access("reimbursement-picker", "delete")
     assert_doctype_permission("Reimbursement Payee", "delete")
     clean_name = " ".join(str(payee_name or "").split()).strip()
     if not clean_name:
@@ -2170,6 +2181,7 @@ def create_manual_multi_invoice_reimbursement(
     retirement of the old document and creation of the new one happen in ONE
     transaction, so a failure rolls back to the original instead of losing it.
     """
+    assert_page_access("reimbursement-picker", "write")
     import time
 
     if replace_rr_name:
@@ -2855,6 +2867,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
 @frappe.whitelist()
 def get_reimbursement_detail_for_edit(rr_name: str) -> dict:
     """Fetch complete hierarchical invoice structure and Excel print model for Settlement Modal."""
+    assert_page_access("reimbursement-picker", "read")
     if not frappe.db.exists("Reimbursement Request", rr_name):
         frappe.throw(_("整算单 {0} 不存在。").format(rr_name))
 
@@ -2871,6 +2884,7 @@ def get_reimbursement_detail_for_edit(rr_name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def delete_reimbursement_bundle(rr_name: str) -> dict:
     """删除/作废整算单：只动整算单本身，绝不级联作废采购发票、采购入库或材料出库。"""
+    assert_page_access("reimbursement-picker", "delete")
     if not rr_name or not rr_name.strip():
         frappe.throw(_("请指定需要删除的整算单号。"))
 
@@ -3036,18 +3050,21 @@ def delete_reimbursement_bundle(rr_name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def cancel_reimbursement_bundle(rr_name: str) -> dict:
     """Official cancellation: cancels RR and its linked PI & PR without deleting records."""
+    assert_page_access("reimbursement-picker", "delete")
     return delete_reimbursement_bundle(rr_name)
 
 
 @frappe.whitelist(methods=["POST"])
 def amend_reimbursement_bundle(rr_name: str) -> dict:
     """Official amendment: creates a new draft version from a cancelled Reimbursement Request."""
+    assert_page_access("reimbursement-picker", "amend")
     if not rr_name or not rr_name.strip():
         frappe.throw(_("请指定需要修订的整算单号。"))
     if not frappe.db.exists("Reimbursement Request", rr_name):
         frappe.throw(_("整算单【{0}】不存在。").format(rr_name))
 
     old_doc = frappe.get_doc("Reimbursement Request", rr_name)
+    assert_company_access(old_doc.company)
     if old_doc.docstatus != 2:
         frappe.throw(_("只有已作废 (Cancelled) 的整算单才能进行修订，当前单据状态不为作废状态。"))
 
@@ -3070,6 +3087,7 @@ def amend_reimbursement_bundle(rr_name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def batch_delete_reimbursements(rr_names: list[str] | str) -> dict:
     """Safely batch cancel selected settlement requests (or delete drafts). Preserves audit trail."""
+    assert_page_access("reimbursement-picker", "delete")
     if isinstance(rr_names, str):
         rr_names = frappe.parse_json(rr_names) or []
 
@@ -3098,6 +3116,7 @@ def batch_delete_reimbursements(rr_names: list[str] | str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def delete_bundle_and_cancel_pi(rr_name: str) -> dict:
     """Compatibility alias for delete_reimbursement_bundle."""
+    assert_page_access("reimbursement-picker", "delete")
     return delete_reimbursement_bundle(rr_name)
 
 
@@ -3116,6 +3135,7 @@ def create_reimbursement_payment_entry(
     paid_from_account: str | None = None,
 ) -> dict:
     """Create and submit a Payment Entry (Pay) for a Reimbursement Request."""
+    assert_page_access("reimbursement-picker", "write")
     assert_doctype_permission("Reimbursement Request", "read")
     assert_doctype_permission("Payment Entry", "create")
     assert_doctype_permission("Payment Entry", "submit")
@@ -3385,6 +3405,7 @@ def record_reimbursement_print(
     When include_invoices or invoices_only is truthy, validates that the request has real invoices
     and that every real invoice has an accessible PDF on disk before building the merged PDF.
     """
+    assert_page_access("reimbursement-picker", "read")
     rr_name = (rr_name or "").strip()
     if not rr_name:
         frappe.throw(_("请指定需要打印的整算单号。"))
@@ -4061,6 +4082,7 @@ def resolve_tax_invoices_for_settlement(
     tax_invoice_nos: str | list | None = None,
 ) -> dict:
     """Resolve Tax Invoice(s) into Settlement Modal card payloads (supports new entry & existing unsettled PI import)."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Tax Invoice", "read")
     nos = _parse_str_list_arg(tax_invoice_nos)
     if not nos:
@@ -4178,6 +4200,7 @@ def get_unsettled_purchase_invoices_for_picker(
     filters: dict | str | None = None,
 ) -> dict:
     """List submitted Purchase Invoices with remaining unsettled quota for selection inside reimbursement-picker."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Purchase Invoice", "read")
     assert_company_access(company)
 
@@ -4350,6 +4373,7 @@ def get_purchase_invoice_cards_for_settlement(
     purchase_invoice_names: str | list | None = None,
 ) -> dict:
     """Build Settlement Modal card payloads for selected submitted Purchase Invoices."""
+    assert_page_access("reimbursement-picker", "read")
     assert_doctype_permission("Purchase Invoice", "read")
     assert_company_access(company)
     pi_names = _parse_str_list_arg(purchase_invoice_names)
