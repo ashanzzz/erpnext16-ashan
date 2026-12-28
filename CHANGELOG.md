@@ -2,6 +2,23 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.7] - 2026-12-28
+
+### Fixed
+- **左侧菜单栏健康度修复与「权限中心」系统管理入口对齐**：
+  - 修复 `boot.py` 仅过滤旧版 `workspace_sidebar_item`、遗漏 Frappe 16.62 运行态 `bootinfo.module_sidebars` 的问题，统一通过 `_process_business_sidebar()` 对两个载荷执行角色过滤、空白分组裁剪（`_prune_empty_sections`）与空菜单壳剔除，确保非系统管理员不再看到空「系统管理」等无权限分组。
+  - 修复 `home.json` 与 `patches/v2_4/install_unified_business_sidebar.py` 中 3 组同 DocType 菜单因缺少区分性 `filters` 被 Frappe `LINKED_IDENTITY_FIELDS` 去重静默丢弃的问题（`Payment Entry` 付款凭证、`Ashan Monthly Payroll Settlement` 祺富/吉众核定、`Ashan Insurance Setting` 祺富/吉众设置），并同步移除 `open_in_new_tab: 1` 漂移、补齐 `_normalised()` 标准化比较。
+  - 对齐侧边栏菜单可见性与页面/DocType 后端真实门禁（消除“导航可见、点入 403”与跨角色泄露）：
+    - `boot.py`：`contract-workbench` 对齐 `Procurement Contract`；`purchase-invoice-center` 纳入 `PAGE_READ_DOCTYPES`；`meal-settlement-workbench` 移除 `Purchase Invoice` 旁路泄露；`monthly-closing-center` 补齐 `compliance` 并收口为 `("Monthly Invoice Closing", "Ashan Monthly Meal Settlement")`。
+    - `authorization_service.py`：在 `_get_baseline_page_tier` 中补齐 `closing`（`Compliance Manager/Operator`、`HR Manager/User`）与 `meal-settlement-workbench`（`HR Manager/User`）的基线档位映射。
+    - `setup.py` & `patches/v2_7/converge_permission_baseline.py`：将 `Employee Certificate Item`、`Compliance Equipment Item` 纳入 `compliance` 模块权限；通过 `Custom DocPerm` 幂等移除 `Ashan Holiday Calendar` 的 `All` 只读放行并限定人事/薪酬角色；为 `Ashan Monthly Meal Settlement` 补齐 `Payroll Manager/Operator` 的 `Custom DocPerm` 并保留 `HR`/`Accounts Manager` 及权限中心托管角色；收敛 `contract-workbench` 与 `meal-settlement-workbench` 的页面基线角色。
+  - 修复多角色通过左侧菜单跳转时的 403 与报表缺参隐患：
+    - `boot.py`：对公司专属页面（祺富/吉众账单与薪酬页及筛选链接）补充 `User Permission` 公司范围校验，单公司用户不再看到跨公司页面入口。
+    - `public/js/procurement_workbench.js` & `services/procurement_picker_service.py`：修复初始化与 `on_page_show` 竞态，并在缺乏 `Purchase Order` 读权限时自动跳过未入库订单混查（消除财务账号打开「采购执行」的 403）。
+    - `public/js/ashan_ui_kit.js` & `page/reimbursement_picker/reimbursement_picker.js`：预加载税局发票前先检查 `Tax Invoice` 读权限（消除财务账号打开「整算申请」的 403）。
+    - `services/authorization_service.py`：创建/同步主公司 `User Permission` 时自动设置 `is_default = 1`，避免单公司仓库账号打开原生「库存台账明细」报表报 `Filter missing`。
+  - 确认 `系统管理 -> 权限中心`（`/desk/permission-center`）仅对 `System Manager` 可见且可正常进入，财务/采购/仓库/油卡/普通员工角色均不可见且直连返回 403。
+
 ## [2.0.6] - 2026-12-28
 
 ### Added
