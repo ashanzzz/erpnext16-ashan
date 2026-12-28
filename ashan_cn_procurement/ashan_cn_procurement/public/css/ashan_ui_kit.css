@@ -337,6 +337,43 @@ body[data-theme="dark"] {
     border: 1px solid var(--ashan-color-slate-300);
 }
 
+.ashan-status-green {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+}
+
+.ashan-status-blue {
+    background: #e0f2fe;
+    color: #0369a1;
+    border: 1px solid #bae6fd;
+}
+
+.ashan-status-amber {
+    background: #fef3c7;
+    color: #b45309;
+    border: 1px solid #fde68a;
+}
+
+.ashan-status-purple {
+    background: #f3e8ff;
+    color: #7e22ce;
+    border: 1px solid #e9d5ff;
+}
+
+.ashan-status-gray,
+.ashan-status-slate {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+}
+
+.ashan-status-red {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
 .ashan-money-cell,
 .qifu-money-cell {
     text-align: right !important;
@@ -357,6 +394,7 @@ body[data-theme="dark"] {
 .col-w-check      { width: 40px !important;  min-width: 40px !important;  max-width: 40px !important; text-align: center; white-space: nowrap; }
 .col-w-status     { width: 108px !important; min-width: 104px !important; max-width: 120px !important; text-align: center; white-space: nowrap; }
 .col-w-docname    { width: 135px !important; min-width: 130px !important; max-width: 145px !important; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.col-w-code,
 .col-w-item-code  { width: 120px; min-width: 110px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-date       { width: 108px !important; min-width: 104px !important; max-width: 112px !important; text-align: center; white-space: nowrap; }
 .col-w-period     { width: 108px; min-width: 100px; text-align: center; white-space: nowrap; }
@@ -366,6 +404,7 @@ body[data-theme="dark"] {
 .col-w-rate       { width: 118px; min-width: 112px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; }
 .col-w-tax-rate   { width: 84px;  min-width: 76px;  text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; }
 .col-w-tax-amount { width: 118px; min-width: 112px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; }
+.col-w-money      { width: 118px; min-width: 112px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; }
 .col-w-amount     { width: 128px; min-width: 118px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; }
 .col-w-total      { width: 136px; min-width: 120px; text-align: right;  white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 700; }
 .col-w-invoice-no,
@@ -384,6 +423,7 @@ body[data-theme="dark"] {
 .col-w-item-count { width: 78px !important; min-width: 72px !important; text-align: center; font-variant-numeric: tabular-nums; }
 .col-w-user       { width: 92px !important; min-width: 90px !important; max-width: 105px !important; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-linked-doc { width: 155px !important; min-width: 145px !important; max-width: 170px !important; font-family: var(--ashan-font-mono, monospace); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.col-w-name,
 .col-w-item-name  { width: 210px; min-width: 190px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-spec       { width: 170px; min-width: 150px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-w-details    { width: 260px !important; min-width: 230px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -744,6 +784,7 @@ td.jz-col-seq {
 }
 
 /* 4. 名称 / 部门 / 岗位 / 规格 / 备注 / 文本类：强制靠左排版 + 上下垂直居中 */
+.col-w-name,
 .col-w-item-name,
 .col-w-spec,
 .col-w-details,
@@ -767,6 +808,7 @@ td.jz-col-seq {
 .qifu-col-identity-id,
 .qifu-identity-id,
 .jz-employee-id-cell,
+.col-w-code,
 .col-w-item-code,
 .col-w-invoice-no {
     font-family: var(--ashan-table-font-family) !important;
@@ -787,6 +829,7 @@ th.qifu-money-cell,
 th.jz-money-cell,
 th.col-w-qty,
 th.col-w-rate,
+th.col-w-money,
 th.col-w-amount,
 th.col-w-total {
     text-align: right !important;
@@ -806,7 +849,7 @@ th.col-w-date,
 th.col-w-status,
 th.col-w-uom,
 th.picker-col-sticky-1,
-th.picker-col-sticky-2 {
+th.picker-col-sticky-2:not(.col-w-docname):not(.picker-col-docname) {
     text-align: center !important;
 }
 
@@ -831,6 +874,7 @@ th.picker-col-sticky-2 {
 .col-w-rate,
 .col-w-tax-rate,
 .col-w-tax-amount,
+.col-w-money,
 .col-w-amount,
 .col-w-total,
 .jz-text-right,

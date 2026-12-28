@@ -58,6 +58,25 @@
         version: "1.0.0",
 
         /**
+         * 0. 统一安全 HTML 转义 (防止 DOM 破版与 XSS)
+         * @param {*} str 待转义文本
+         * @returns {string} 转义后的安全字符串
+         */
+        escapeHtml: function (str) {
+            if (str === null || str === undefined) return "";
+            const s = String(str);
+            if (window.frappe && frappe.utils && typeof frappe.utils.escape_html === "function") {
+                return frappe.utils.escape_html(s);
+            }
+            return s
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        },
+
+        /**
          * 1. 统一标准金额格式化
          * @param {number|string} amount 金额数值
          * @param {boolean} withSymbol 是否带人民币符号 ¥ (默认 true)
@@ -990,24 +1009,235 @@
 
         /**
          * 5. 统一页面级快捷键绑定支持 (Ctrl+S / Cmd+S 保存, Esc 关闭等)
+         * 支持按命名空间去重与按 wrapper/route 可见性作用域隔离，防止切页残留触发
          * @param {Object} handlers { onSave, onEsc, onPrevMonth, onNextMonth }
+         * @param {Object} [opts] { wrapper?: jQuery|HTMLElement|string, route?: string, namespace?: string, ns?: string }
+         * @returns {{ namespace: string, unbind: Function }}
          */
-        bindGlobalHotkeys: function (handlers = {}) {
-            $(document).off("keydown.ashanHotkeys").on("keydown.ashanHotkeys", function (e) {
+        bindGlobalHotkeys: function (handlers = {}, opts = {}) {
+            const safeHandlers = handlers || {};
+            const safeOpts = opts || {};
+            const cleanNs = String(safeOpts.namespace || safeOpts.ns || "ashanHotkeys").replace(/[^A-Za-z0-9_-]/g, "") || "ashanHotkeys";
+            const eventName = `keydown.${cleanNs}`;
+
+            const isScopeActive = () => {
+                if (safeOpts.route && window.frappe && typeof frappe.get_route_str === "function") {
+                    if (frappe.get_route_str() !== safeOpts.route) return false;
+                }
+                if (safeOpts.wrapper) {
+                    const el = safeOpts.wrapper.jquery
+                        ? safeOpts.wrapper[0]
+                        : (typeof safeOpts.wrapper === "string" ? document.querySelector(safeOpts.wrapper) : safeOpts.wrapper);
+                    if (!el || !document.body.contains(el) || el.offsetParent === null) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            $(document).off(eventName).on(eventName, function (e) {
+                if (!isScopeActive()) return;
                 // Ctrl+S / Cmd+S 保存草稿
                 if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) {
                     e.preventDefault();
-                    if (typeof handlers.onSave === "function") {
-                        handlers.onSave();
+                    if (typeof safeHandlers.onSave === "function") {
+                        safeHandlers.onSave(e);
                     }
                 }
                 // ESC 取消
                 if (e.key === "Escape") {
-                    if (typeof handlers.onEsc === "function") {
-                        handlers.onEsc();
+                    if (typeof safeHandlers.onEsc === "function") {
+                        safeHandlers.onEsc(e);
                     }
                 }
             });
+
+            return {
+                namespace: cleanNs,
+                unbind: function () {
+                    AshanUI.unbindGlobalHotkeys(cleanNs);
+                },
+            };
+        },
+
+        /**
+         * 5.0 解除页面级快捷键绑定 (供 on_page_hide 调用)
+         * @param {string} [ns="ashanHotkeys"] 快捷键命名空间
+         */
+        unbindGlobalHotkeys: function (ns) {
+            const cleanNs = String(ns || "ashanHotkeys").replace(/[^A-Za-z0-9_-]/g, "") || "ashanHotkeys";
+            if (typeof $ !== "undefined") {
+                $(document).off(`keydown.${cleanNs}`);
+            }
+        },
+
+        /**
+         * 5.1 作用域事件绑定器 (Scoped Event Listener with Auto-Cleanup on page_hide)
+         * @param {jQuery|HTMLElement|string} wrapper 页面根容器 (生命周期锚点)
+         * @param {jQuery|HTMLElement|Window|Document|string} target 事件监听目标 (默认 document)
+         * @param {string} event 事件名
+         * @param {Function} handler 回调
+         * @param {string} [ns="ashanPageScope"] 命名空间
+         * @returns {Function} unbind 函数
+         */
+        bindScopedListener: function (wrapper, target, event, handler, ns) {
+            if (typeof $ === "undefined" || !event || typeof handler !== "function") {
+                return function () {};
+            }
+            const cleanNs = String(ns || "ashanPageScope").replace(/[^A-Za-z0-9_-]/g, "") || "ashanPageScope";
+            const $wrapper = wrapper ? $(wrapper) : $(document.body);
+            const wrapperEl = $wrapper[0] || document.body;
+            const $target = target ? $(target) : $(document);
+            const namespacedEvent = String(event)
+                .split(/\s+/)
+                .filter(Boolean)
+                .map((ev) => (ev.includes(".") ? ev : `${ev}.${cleanNs}`))
+                .join(" ");
+
+            $target.off(namespacedEvent, handler).on(namespacedEvent, handler);
+
+            if (wrapperEl) {
+                if (!wrapperEl._ashanScopedCleanups) {
+                    wrapperEl._ashanScopedCleanups = [];
+                }
+                wrapperEl._ashanScopedCleanups.push({
+                    ns: cleanNs,
+                    cleanup: function () {
+                        $target.off(namespacedEvent, handler);
+                    },
+                });
+            }
+
+            return function () {
+                $target.off(namespacedEvent, handler);
+            };
+        },
+
+        /**
+         * 5.2 注册并跟踪需在 on_page_hide 清理的资源 (Observer / Timer / CleanupFn)
+         * @param {jQuery|HTMLElement|string} wrapper 页面根容器
+         * @param {ResizeObserver|MutationObserver|Function|{disconnect?:Function,destroy?:Function}} resource
+         * @param {string} [ns="ashanPageScope"] 命名空间
+         */
+        registerScopedCleanup: function (wrapper, resource, ns) {
+            const cleanNs = String(ns || "ashanPageScope").replace(/[^A-Za-z0-9_-]/g, "") || "ashanPageScope";
+            const wrapperEl = wrapper && wrapper.jquery
+                ? wrapper[0]
+                : (typeof wrapper === "string" ? document.querySelector(wrapper) : wrapper);
+            if (!wrapperEl || !resource) return;
+            if (!wrapperEl._ashanScopedCleanups) {
+                wrapperEl._ashanScopedCleanups = [];
+            }
+            wrapperEl._ashanScopedCleanups.push({
+                ns: cleanNs,
+                cleanup: function () {
+                    if (typeof resource === "function") {
+                        resource();
+                    } else if (typeof resource.disconnect === "function") {
+                        resource.disconnect();
+                    } else if (typeof resource.destroy === "function") {
+                        resource.destroy();
+                    }
+                },
+            });
+        },
+
+        /**
+         * 5.3 清理页面作用域内全部事件监听与 Observer 资源 (供 on_page_hide 调用)
+         * @param {jQuery|HTMLElement|string} wrapper 页面根容器
+         * @param {string} [ns] 指定命名空间；省略则清理该 wrapper 全部登记资源
+         */
+        cleanupScopedListeners: function (wrapper, ns) {
+            const cleanNs = ns ? String(ns).replace(/[^A-Za-z0-9_-]/g, "") : "";
+            const wrapperEl = wrapper && wrapper.jquery
+                ? wrapper[0]
+                : (typeof wrapper === "string" ? document.querySelector(wrapper) : wrapper);
+            if (cleanNs) {
+                AshanUI.unbindGlobalHotkeys(cleanNs);
+                if (typeof $ !== "undefined") {
+                    $(document).off(`.${cleanNs}`);
+                    $(window).off(`.${cleanNs}`);
+                }
+            }
+            if (!wrapperEl) return;
+            if (typeof $ !== "undefined" && cleanNs) {
+                $(wrapperEl).off(`.${cleanNs}`);
+            }
+            const list = Array.isArray(wrapperEl._ashanScopedCleanups) ? wrapperEl._ashanScopedCleanups : [];
+            const remaining = [];
+            list.forEach((entry) => {
+                if (!cleanNs || entry.ns === cleanNs) {
+                    try { entry.cleanup(); } catch (e) {}
+                } else {
+                    remaining.push(entry);
+                }
+            });
+            wrapperEl._ashanScopedCleanups = remaining;
+        },
+
+        /**
+         * 5.4 按钮防连击与异步操作互斥锁 (Re-entrancy Lock)
+         * 自动禁用按钮、阻止并发重入，并通过 try/finally 保证异常或完成后恢复可用状态
+         * @param {jQuery|HTMLElement|string|null} $btn 触发按钮
+         * @param {Function} asyncFn 异步操作回调，返回 Promise / jqXHR
+         * @param {Object} [opts] { errorMessage?: string, showError?: boolean, onError?: Function, rethrow?: boolean }
+         * @returns {Promise<*>}
+         */
+        runActionWithLock: async function ($btn, asyncFn, opts = {}) {
+            if (typeof asyncFn !== "function") return null;
+            const $target = $btn && typeof $ !== "undefined" ? $($btn) : null;
+            const el = $target && $target.length ? $target[0] : null;
+            if (el && (el._ashanActionLocked || el.disabled)) {
+                return null;
+            }
+            const prevDisabled = el ? Boolean(el.disabled) : false;
+            if (el) {
+                el._ashanActionLocked = true;
+                $target.prop("disabled", true).attr("aria-busy", "true").addClass("is-loading");
+            }
+            try {
+                return await Promise.resolve(asyncFn($target));
+            } catch (err) {
+                if (typeof opts.onError === "function") {
+                    opts.onError(err);
+                } else if (opts.showError !== false && window.frappe && typeof frappe.show_alert === "function") {
+                    const msg = opts.errorMessage || (err && err.message) || "操作请求失败，请检查网络或稍后重试";
+                    frappe.show_alert({ message: AshanUI.escapeHtml(msg), indicator: "red" });
+                }
+                if (opts.rethrow) {
+                    throw err;
+                }
+                return null;
+            } finally {
+                if (el) {
+                    el._ashanActionLocked = false;
+                    $target.prop("disabled", prevDisabled).removeAttr("aria-busy").removeClass("is-loading");
+                }
+            }
+        },
+
+        /**
+         * 5.5 台账/宽表 tfoot 合计行标准化渲染 (严格保持与 thead 列数对齐)
+         * @param {Object} opts { totalCols: number, labelColspan?: number, label?: string, cells?: Array<{html?: string, text?: string, cls?: string, colspan?: number}> }
+         * @returns {string}
+         */
+        renderLedgerFooter: function (opts = {}) {
+            const totalCols = Math.max(1, Number(opts.totalCols || 1));
+            const labelColspan = Math.max(1, Math.min(totalCols, Number(opts.labelColspan || 1)));
+            const label = AshanUI.escapeHtml(opts.label || "合计");
+            const cells = Array.isArray(opts.cells) ? opts.cells : [];
+            let usedCols = labelColspan;
+            const cellHtml = cells.map((c) => {
+                const span = Math.max(1, Number(c && c.colspan ? c.colspan : 1));
+                usedCols += span;
+                const cls = c && c.cls ? ` class="${AshanUI.escapeHtml(c.cls)}"` : "";
+                const spanAttr = span > 1 ? ` colspan="${span}"` : "";
+                const body = c && c.html !== undefined ? String(c.html) : AshanUI.escapeHtml(c && c.text != null ? c.text : "");
+                return `<td${spanAttr}${cls}>${body}</td>`;
+            }).join("");
+            const trailingCols = Math.max(0, totalCols - usedCols);
+            const trailingHtml = trailingCols > 0 ? `<td${trailingCols > 1 ? ` colspan="${trailingCols}"` : ""}></td>` : "";
+            return `<tr><td${labelColspan > 1 ? ` colspan="${labelColspan}"` : ""} class="ashan-text-right font-weight-bold">${label}</td>${cellHtml}${trailingHtml}</tr>`;
         },
 
         /**
@@ -1981,28 +2211,60 @@
         return "单号视图";
     }
 
-        const SEMANTIC_COLUMN_WIDTHS = {
-        "picker-col-sticky-1": 44,
-        "picker-col-sticky-2": 40,
-        "col-w-seq": 44,
-        "col-w-check": 40,
-        "picker-col-company": 76,
-        "picker-col-docname": 155,
-        "picker-col-supplier": 200,
-        "picker-col-date": 110,
+    const SEMANTIC_COLUMN_WIDTHS = {
+        "picker-col-company": 72,
+        "col-w-company": 205,
+        "col-w-company-badge": 78,
+        "col-w-company-short": 78,
+        "col-w-docname": 135,
+        "picker-col-docname": 135,
+        "col-w-date": 108,
+        "picker-col-date": 108,
+        "col-w-period": 108,
+        "col-w-biz-mode": 120,
+        "col-w-tax-rate": 84,
+        "col-w-status": 108,
+        "picker-col-status": 88,
+        "col-w-bill-no": 200,
+        "col-w-invoice-no": 200,
+        "picker-col-bill-no": 180,
+        "col-w-supplier": 205,
+        "picker-col-supplier": 205,
+        "col-w-code": 120,
+        "col-w-item-code": 120,
         "picker-col-item-code": 125,
-        "picker-col-name": 180,
-        "picker-col-spec": 150,
-        "picker-col-uom": 60,
+        "col-w-name": 210,
+        "col-w-item-name": 210,
+        "col-w-spec": 170,
+        "picker-col-spec": 165,
+        "col-w-uom": 76,
+        "picker-col-uom": 64,
+        "col-w-tax-inv-type": 104,
+        "col-w-pdf-link": 76,
+        "col-w-dept": 105,
         "picker-col-dept": 110,
-        "picker-col-warehouse": 130,
-        "picker-col-item-count": 80,
-        "picker-col-qty-val": 90,
-        "picker-col-rate": 95,
-        "picker-col-money": 115,
-        "picker-col-status": 95,
-        "picker-col-linked-doc": 150,
-        "picker-col-user": 100,
+        "col-w-bank": 165,
+        "picker-col-warehouse": 145,
+        "col-w-item-count": 78,
+        "picker-col-item-count": 78,
+        "col-w-qty": 96,
+        "picker-col-qty-val": 92,
+        "col-w-rate": 118,
+        "picker-col-rate": 100,
+        "col-w-tax-amount": 118,
+        "col-w-money": 118,
+        "col-w-amount": 128,
+        "col-w-total": 136,
+        "picker-col-money": 118,
+        "col-w-linked-doc": 155,
+        "picker-col-linked-doc": 155,
+        "col-w-details": 260,
+        "col-w-remarks": 220,
+        "picker-col-remarks": 220,
+        "col-w-user": 92,
+        "picker-col-user": 92,
+        "col-w-action": 118,
+        "picker-col-action": 118,
     };
 
     function inferColumns(table) {
@@ -2010,7 +2272,11 @@
         return headerCells(table).map((th, index) => {
             const raw = th.innerText || th.textContent || "";
             const cls = String(th.className || "");
-            const isCheckbox = Boolean(th.querySelector('input[type="checkbox"]')) || /checkbox|col-w-check/.test(cls);
+            const tokens = cls.split(/\s+/).filter(Boolean);
+            const isCheckbox = Boolean(th.querySelector('input[type="checkbox"]'))
+                || tokens.includes("col-w-check")
+                || tokens.includes("picker-col-checkbox-th")
+                || /\bcheckbox\b/.test(cls);
             let label = normalizeLabel(raw);
             if (isCheckbox && (label === "未命名列" || !raw.trim())) {
                 label = "选择";
@@ -2022,28 +2288,55 @@
             const count = (seen.get(base) || 0) + 1;
             seen.set(base, count);
             const key = count === 1 ? base : `${base}-${count}`;
-            const isSequence = label === "#" || label === "序号" || /col-w-seq|picker-col-sticky-1/.test(cls);
-            const isFixedSticky = isSequence || isCheckbox || /picker-col-sticky-1|picker-col-sticky-2/.test(cls);
-            const stickyPx = isCheckbox ? 40 : 44;
+            const isElastic = /\b(picker-col-doc-details|picker-col-remarks|col-w-(?:fluid|expand|fill))\b/.test(cls);
 
+            // Semantic col-w-* / picker-col-* width classes (excluding picker-col-sticky-*, col-w-seq, col-w-check)
+            // take precedence over picker-col-sticky-1 / picker-col-sticky-2.
             let fixedPx = null;
-            if (isFixedSticky) {
-                fixedPx = stickyPx;
-            } else {
-                for (const [clsName, px] of Object.entries(SEMANTIC_COLUMN_WIDTHS)) {
-                    if (cls.includes(clsName)) {
-                        fixedPx = px;
-                        break;
-                    }
+            let hasSemanticWidthClass = false;
+            for (let i = 0; i < tokens.length; i += 1) {
+                const tok = tokens[i];
+                if (/^picker-col-sticky-/.test(tok) || tok === "col-w-seq" || tok === "col-w-check") continue;
+                if (Object.prototype.hasOwnProperty.call(SEMANTIC_COLUMN_WIDTHS, tok)) {
+                    fixedPx = SEMANTIC_COLUMN_WIDTHS[tok];
+                    hasSemanticWidthClass = true;
+                    break;
+                }
+            }
+            if (!hasSemanticWidthClass) {
+                hasSemanticWidthClass = isElastic || tokens.some((tok) => (
+                    !/^picker-col-sticky-/.test(tok)
+                    && tok !== "col-w-seq"
+                    && tok !== "col-w-check"
+                    && tok !== "picker-col-checkbox-th"
+                    && tok !== "picker-col-company-sticky"
+                    && (/^col-w-/.test(tok) || /^picker-col-/.test(tok))
+                ));
+            }
+            if (fixedPx === null && hasSemanticWidthClass && !isElastic
+                && window.AshanUI && AshanUI.keyedTable && typeof AshanUI.keyedTable.resolveCanonicalColSpec === "function") {
+                const spec = AshanUI.keyedTable.resolveCanonicalColSpec(th);
+                if (spec && !spec.elastic && Number.isFinite(spec.px)) {
+                    fixedPx = spec.px;
                 }
             }
 
-            const isElastic = /picker-col-doc-details|picker-col-remarks|col-w-fluid/.test(cls);
+            const isSequence = !hasSemanticWidthClass && (
+                label === "#"
+                || label === "序号"
+                || tokens.includes("col-w-seq")
+                || tokens.includes("picker-col-sticky-1")
+            );
+            const isPureCheckbox = isCheckbox && !hasSemanticWidthClass;
+            const isPureSticky = (tokens.includes("picker-col-sticky-1") || tokens.includes("picker-col-sticky-2"))
+                && !hasSemanticWidthClass;
+            const isFixedSticky = isSequence || isPureCheckbox || isPureSticky;
+            const stickyPx = (isPureCheckbox || (tokens.includes("picker-col-sticky-2") && !isSequence)) ? 40 : 44;
 
             if (isFixedSticky) {
                 return {
-                    key: isSequence ? "seq" : (isCheckbox ? "checkbox" : key),
-                    label: isSequence ? "#" : (isCheckbox ? "选择" : label),
+                    key: isSequence ? "seq" : (isPureCheckbox ? "checkbox" : key),
+                    label: isSequence ? "#" : (isPureCheckbox ? "选择" : label),
                     index,
                     visible: true,
                     isFixedSticky: true,
@@ -2059,22 +2352,21 @@
             const isStatus = /状态|类型/.test(label) || /picker-col-status|col-w-status/.test(cls);
             const isCount = /项数|张数/.test(label) || /item-count/.test(cls);
             const isAction = /操作|动作/.test(label) || /picker-col-user|action/.test(cls);
-            const isAmount = /金额|总额|税额|价格|单价|含税|未付|已付|合计/.test(label) || /money|rate/.test(cls);
+            const isAmount = /金额|总额|税额|价格|单价|含税|未付|已付|合计/.test(label) || /money|rate|amount|total/.test(cls);
             const isFluid = /明细|备注/.test(label) || /col-w-fluid|doc-details|remarks/.test(cls);
             const isLongText = /规格|名称|供应商|关联|仓库|部门/.test(label) || /spec|name|supplier|linked|warehouse|dept/.test(cls);
 
-            let width = fixedPx || 8;
-            if (!fixedPx) {
-                if (isCompany) width = 5.2;
-                else if (isCount) width = 5.5;
-                else if (isStatus) width = 6.5;
-                else if (isDate) width = 7.5;
-                else if (isDocname) width = 10.5;
-                else if (isAction) width = 7.5;
-                else if (isAmount) width = 8.5;
-                else if (isFluid) width = 25;
-                else if (isLongText) width = 14;
-            }
+            let width = 8;
+            if (isCompany) width = 5.2;
+            else if (isCount) width = 5.5;
+            else if (isStatus) width = 6.5;
+            else if (isDate) width = 7.5;
+            else if (isDocname) width = 10.5;
+            else if (isAction) width = 7.5;
+            else if (isAmount) width = 8.5;
+            else if (isFluid) width = 25;
+            else if (isLongText) width = 14;
+
             return {
                 key,
                 label,
@@ -2108,13 +2400,17 @@
                 wrap: parsed.wrap !== false,
                 columns: defaults.map((column) => {
                     const item = saved.get(column.key) || {};
-                    const isFixed = column.isFixedSticky || item.isFixedSticky;
+                    const isFixed = Boolean(column.isFixedSticky);
+                    const fixedFallback = column.fixedPx || (column.key === "checkbox" ? 40 : 44);
+                    const restoredWidth = (!item.isFixedSticky && Number.isFinite(Number(item.width)))
+                        ? Math.max(2, Math.min(60, Number(item.width)))
+                        : column.width;
                     return {
                         ...column,
                         isFixedSticky: isFixed,
-                        fixedPx: isFixed ? 44 : undefined,
+                        fixedPx: isFixed ? fixedFallback : column.fixedPx,
                         visible: (column.lockedVisible || isFixed) ? true : item.visible !== false,
-                        width: isFixed ? 44 : (Number.isFinite(Number(item.width)) ? Math.max(2, Math.min(60, Number(item.width))) : column.width),
+                        width: isFixed ? fixedFallback : restoredWidth,
                     };
                 }),
             };
@@ -2668,8 +2964,8 @@
             document.addEventListener("shown.bs.modal", reconcileModalLayers, true);
             document.addEventListener("hidden.bs.modal", () => {
                 reconcileModalLayers();
-                if (window.ashan_ui_kit && typeof ashan_ui_kit.cleanOrphanedBackdrops === "function") {
-                    ashan_ui_kit.cleanOrphanedBackdrops();
+                if (window.AshanUI && typeof window.AshanUI.cleanOrphanedBackdrops === "function") {
+                    window.AshanUI.cleanOrphanedBackdrops();
                 }
             }, true);
         }
@@ -2726,9 +3022,7 @@
                     if (opts.width !== undefined) inst.layout.columns[colIndex].width = parseFloat(opts.width);
                     if (opts.hidden !== undefined) inst.layout.columns[colIndex].visible = !opts.hidden;
                 }
-                if (typeof inst.applyLayout === "function") {
-                    inst.applyLayout();
-                }
+                applyLayout(inst);
             }
             return { table, colIndex, options: opts };
         },
@@ -4089,7 +4383,7 @@
                 escBound = true;
                 $(document).on("keydown.ashanWsDrawer", function (e) {
                     if (e.key !== "Escape" || !AshanUI.workspaceDrawer.isOpen()) return;
-                    if ($("#ashan-reim-print-preview-overlay").length) return;
+                    if ($("#ashan-reim-print-preview-overlay, #ashan-schema-print-preview-overlay").length) return;
                     if (document.querySelector(".modal.in, .modal.show")) return;
                     if (document.querySelector(".ashan-suggest-dropdown.is-open, .picker-suggest-dropdown.is-open")) return;
                     const $audit = dom && dom.$drawer ? dom.$drawer.find("#picker-audit-drawer.is-open") : $();
@@ -5929,17 +6223,18 @@
         }
 
         const CANONICAL_CLASS_WIDTHS = [
-            ["picker-col-sticky-1", 44],
             ["col-w-seq", 44],
-            ["picker-col-sticky-2", 40],
             ["col-w-check", 40],
             ["picker-col-company", 72],
-            ["col-w-company-badge", 72],
+            ["col-w-company", 205],
+            ["col-w-company-badge", 78],
             ["col-w-company-short", 78],
             ["col-w-docname", 135],
             ["picker-col-docname", 135],
             ["col-w-date", 108],
             ["picker-col-date", 108],
+            ["col-w-period", 108],
+            ["col-w-biz-mode", 120],
             ["col-w-tax-rate", 84],
             ["col-w-status", 108],
             ["picker-col-status", 88],
@@ -5948,30 +6243,35 @@
             ["picker-col-bill-no", 180],
             ["col-w-supplier", 205],
             ["picker-col-supplier", 205],
-            ["col-w-item-code", 125],
+            ["col-w-code", 120],
+            ["col-w-item-code", 120],
             ["picker-col-item-code", 125],
-            ["col-w-spec", 165],
+            ["col-w-name", 210],
+            ["col-w-item-name", 210],
+            ["col-w-spec", 170],
             ["picker-col-spec", 165],
-            ["col-w-uom", 64],
+            ["col-w-uom", 76],
             ["picker-col-uom", 64],
             ["col-w-tax-inv-type", 104],
             ["col-w-pdf-link", 76],
-            ["col-w-dept", 110],
+            ["col-w-dept", 105],
             ["picker-col-dept", 110],
             ["col-w-bank", 165],
             ["picker-col-warehouse", 145],
             ["col-w-item-count", 78],
             ["picker-col-item-count", 78],
-            ["col-w-qty", 92],
+            ["col-w-qty", 96],
             ["picker-col-qty-val", 92],
-            ["col-w-rate", 100],
+            ["col-w-rate", 118],
             ["picker-col-rate", 100],
             ["col-w-tax-amount", 118],
             ["col-w-money", 118],
-            ["col-w-amount", 118],
+            ["col-w-amount", 128],
+            ["col-w-total", 136],
             ["picker-col-money", 118],
             ["col-w-linked-doc", 155],
             ["picker-col-linked-doc", 155],
+            ["col-w-details", 260],
             ["col-w-remarks", 220],
             ["picker-col-remarks", 220],
             ["col-w-user", 92],
@@ -5980,8 +6280,14 @@
             ["picker-col-action", 118],
         ];
 
+        const STICKY_FALLBACK_WIDTHS = [
+            ["picker-col-sticky-1", 44],
+            ["picker-col-sticky-2", 40],
+        ];
+
         function resolveCanonicalColSpec(th) {
             const cls = String((th && th.className) || "");
+            const tokens = cls.split(/\s+/).filter(Boolean);
             const isFluid = /\bcol-w-(fluid|expand|fill)\b/.test(cls);
             if (isFluid) {
                 const isName = /\bpicker-col-name\b/.test(cls);
@@ -5989,7 +6295,14 @@
             }
             for (let i = 0; i < CANONICAL_CLASS_WIDTHS.length; i += 1) {
                 const [name, px] = CANONICAL_CLASS_WIDTHS[i];
-                if (cls.split(/\s+/).includes(name)) {
+                if (/^picker-col-sticky-/.test(name)) continue;
+                if (tokens.includes(name)) {
+                    return { elastic: false, px };
+                }
+            }
+            for (let i = 0; i < STICKY_FALLBACK_WIDTHS.length; i += 1) {
+                const [name, px] = STICKY_FALLBACK_WIDTHS[i];
+                if (tokens.includes(name)) {
                     return { elastic: false, px };
                 }
             }
@@ -6443,6 +6756,7 @@
             syncFooter,
             syncCanonicalColgroup,
             syncStickyOffsets,
+            resolveCanonicalColSpec,
             resetSort,
             applySortState,
             reconcileBody,
@@ -6495,10 +6809,18 @@
                     kt.bindWheelScroll(sel.scrollEl, sel.thead);
                 }
                 if (profile.hoverTooltip !== false) {
-                    const tooltipRoot = sel.scrollEl || (sel.tbody && typeof sel.tbody === "string"
-                        ? document.querySelector(sel.tbody)?.closest("table")
-                        : (sel.tbody && sel.tbody.closest ? sel.tbody.closest("table") : null));
-                    if (tooltipRoot && !tooltipRoot._ashanHoverTooltipBound) {
+                    const scrollNode = typeof sel.scrollEl === "string"
+                        ? (typeof document !== "undefined" && typeof document.querySelector === "function"
+                            ? document.querySelector(sel.scrollEl)
+                            : null)
+                        : (sel.scrollEl && sel.scrollEl.jquery ? sel.scrollEl[0] || null : sel.scrollEl);
+                    const tbodyNode = typeof sel.tbody === "string"
+                        ? (typeof document !== "undefined" && typeof document.querySelector === "function"
+                            ? document.querySelector(sel.tbody)
+                            : null)
+                        : (sel.tbody && sel.tbody.jquery ? sel.tbody[0] || null : sel.tbody);
+                    const tooltipRoot = scrollNode || (tbodyNode && tbodyNode.closest ? tbodyNode.closest("table") : null);
+                    if (tooltipRoot && typeof tooltipRoot === "object" && !tooltipRoot._ashanHoverTooltipBound) {
                         tooltipRoot._ashanHoverTooltipBound = true;
                         AshanUI.bindHoverTooltip($(tooltipRoot), profile.tooltipOptions);
                     }
@@ -6532,20 +6854,24 @@
             bindResize() {
                 if (this._resizeBound) return;
                 this._resizeBound = true;
-                const onResize = () => this.adjustHeight();
-                window.addEventListener("resize", onResize);
-                document.addEventListener("ashan-layout-resize", onResize);
+                this._onResizeHandler = () => this.adjustHeight();
+                this._onSidebarExpandHandler = () => window.requestAnimationFrame(this._onResizeHandler);
+                window.addEventListener("resize", this._onResizeHandler);
+                document.addEventListener("ashan-layout-resize", this._onResizeHandler);
                 if (window.jQuery) {
-                    jQuery(document).on("sidebar-expand", () => window.requestAnimationFrame(onResize));
+                    jQuery(document).on("sidebar-expand", this._onSidebarExpandHandler);
                 }
             },
 
             bindCompanySync(opts) {
                 opts = opts || {};
                 const ns = opts.namespace || profile.name || "workbench";
+                this._companySyncOpts = opts;
+                this._companySyncNs = ns;
                 if (opts.selectEl) {
-                    $(opts.selectEl).off(`change.${ns}Comp`).on(`change.${ns}Comp`, function () {
-                        const val = $(this).val();
+                    this._companySelectEl = opts.selectEl;
+                    jQuery(opts.selectEl).off(`change.${ns}Comp`).on(`change.${ns}Comp`, function () {
+                        const val = jQuery(this).val();
                         if (typeof opts.onSelectCompany === "function") {
                             opts.onSelectCompany(val);
                         }
@@ -6553,17 +6879,75 @@
                 }
                 if (!this._ctxBound) {
                     this._ctxBound = true;
-                    document.addEventListener("ashan-work-context-changed", (event) => {
+                    this._onWorkContextChangedHandler = (event) => {
+                        const activeOpts = this._companySyncOpts || opts;
                         const selectedCompany = event.detail && event.detail.company ? event.detail.company : "All";
                         const workDate = event.detail && event.detail.work_date ? event.detail.work_date : "";
-                        if (typeof opts.onContextChange === "function") {
-                            opts.onContextChange(selectedCompany, event.detail);
+                        if (typeof activeOpts.onContextChange === "function") {
+                            activeOpts.onContextChange(selectedCompany, event.detail);
                         }
-                        if (typeof opts.onWorkDateChange === "function" && workDate) {
-                            opts.onWorkDateChange(workDate, event.detail);
+                        if (typeof activeOpts.onWorkDateChange === "function" && workDate) {
+                            activeOpts.onWorkDateChange(workDate, event.detail);
                         }
-                    });
+                    };
+                    document.addEventListener("ashan-work-context-changed", this._onWorkContextChangedHandler);
                 }
+            },
+
+            destroy() {
+                if (this._onResizeHandler) {
+                    const win = typeof window !== "undefined" ? window : null;
+                    if (win && typeof win.removeEventListener === "function") {
+                        win.removeEventListener("resize", this._onResizeHandler);
+                    }
+                    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+                        document.removeEventListener("ashan-layout-resize", this._onResizeHandler);
+                    }
+                    this._onResizeHandler = null;
+                }
+                if (this._onSidebarExpandHandler && typeof window !== "undefined" && window.jQuery) {
+                    jQuery(document).off("sidebar-expand", this._onSidebarExpandHandler);
+                    this._onSidebarExpandHandler = null;
+                }
+                if (this._onWorkContextChangedHandler) {
+                    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+                        document.removeEventListener("ashan-work-context-changed", this._onWorkContextChangedHandler);
+                    }
+                    this._onWorkContextChangedHandler = null;
+                }
+                if (this._companySelectEl && this._companySyncNs && typeof window !== "undefined" && window.jQuery) {
+                    jQuery(this._companySelectEl).off(`change.${this._companySyncNs}Comp`);
+                }
+                this._companySelectEl = null;
+                this._companySyncNs = null;
+                this._companySyncOpts = null;
+
+                const sel = typeof profile.getSelectors === "function" ? profile.getSelectors() : (profile.selectors || {});
+                let scrollEl = null;
+                if (sel && sel.scrollEl) {
+                    if (typeof sel.scrollEl === "string") {
+                        scrollEl = (typeof document !== "undefined" && typeof document.querySelector === "function")
+                            ? document.querySelector(sel.scrollEl)
+                            : null;
+                    } else if (sel.scrollEl.jquery) {
+                        scrollEl = sel.scrollEl[0] || null;
+                    } else {
+                        scrollEl = sel.scrollEl;
+                    }
+                }
+                if (scrollEl) {
+                    if (scrollEl._ashanHeightRaf && typeof cancelAnimationFrame === "function") {
+                        cancelAnimationFrame(scrollEl._ashanHeightRaf);
+                        scrollEl._ashanHeightRaf = 0;
+                    }
+                    if (scrollEl._ashanResizeObserver && typeof scrollEl._ashanResizeObserver.disconnect === "function") {
+                        scrollEl._ashanResizeObserver.disconnect();
+                        scrollEl._ashanResizeObserver = null;
+                    }
+                }
+
+                this._resizeBound = false;
+                this._ctxBound = false;
             },
         };
     };
