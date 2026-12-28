@@ -28,6 +28,8 @@
 
 .ashan-print-studio-page .pts-topbar-left {
     display: flex;
+    min-width: 0;
+    flex: 1 1 520px;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
@@ -43,6 +45,7 @@
 
 .ashan-print-studio-page .pts-meta-controls {
     display: flex;
+    min-width: 0;
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
@@ -61,11 +64,14 @@
 }
 
 .ashan-print-studio-page .pts-select-title {
-    min-width: 170px;
+    min-width: min(170px, 40vw);
+    max-width: min(300px, 40vw);
 }
 
 .ashan-print-studio-page .pts-topbar-actions {
     display: flex;
+    flex: 0 1 auto;
+    justify-content: flex-end;
     align-items: center;
     flex-wrap: wrap;
     gap: 5px;
@@ -95,6 +101,18 @@
 .ashan-print-studio-page .pts-btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+}
+
+.ashan-print-studio-page :is(.pts-btn, .pts-tool-btn, .pts-mode-btn, .pts-field-chip, .pts-console-chip, .pts-ctx-item, .pts-select, .pts-input, .pts-font-select, .pts-num-input, .pts-textarea, .pts-console-search, .pts-margin-item input):focus-visible {
+    outline: 2px solid var(--ashan-color-blue-700, #1d4ed8);
+    outline-offset: 2px;
+    position: relative;
+    z-index: 2;
+}
+
+.ashan-print-studio-page .pts-inline-editor:focus-visible {
+    outline: 2px solid var(--ashan-color-blue-700, #1d4ed8);
+    outline-offset: 1px;
 }
 
 .ashan-print-studio-page .pts-btn.is-primary {
@@ -142,6 +160,124 @@
     background: #fef2f2;
     border-color: #fca5a5;
     color: #b91c1c;
+}
+
+
+.ashan-print-studio-page .pts-primary-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.ashan-print-studio-page .pts-action-disclosure,
+.ashan-print-studio-page .pts-tools-disclosure {
+    position: relative;
+}
+
+.ashan-print-studio-page .pts-action-disclosure > summary,
+.ashan-print-studio-page .pts-tools-disclosure > summary {
+    min-height: 36px;
+    padding: 7px 12px;
+    border: 1px solid var(--ashan-border, #cbd5e1);
+    border-radius: var(--ashan-radius-sm, 6px);
+    background: #fff;
+    color: var(--ashan-text, #0f172a);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    list-style: none;
+    user-select: none;
+}
+
+.ashan-print-studio-page .pts-action-disclosure > summary::-webkit-details-marker,
+.ashan-print-studio-page .pts-tools-disclosure > summary::-webkit-details-marker {
+    display: none;
+}
+
+.ashan-print-studio-page .pts-action-disclosure > summary::after,
+.ashan-print-studio-page .pts-tools-disclosure > summary::after {
+    content: "⌄";
+    margin-left: 8px;
+    color: var(--ashan-text-muted, #64748b);
+}
+
+.ashan-print-studio-page .pts-action-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(130px, 1fr));
+    gap: 6px;
+    width: min(440px, 88vw);
+    padding: 10px;
+    border: 1px solid var(--ashan-border-strong, #cbd5e1);
+    border-radius: var(--ashan-radius-sm, 6px);
+    background: #fff;
+    box-shadow: 0 3px 8px rgba(15, 23, 42, 0.14);
+}
+
+.ashan-print-studio-page .pts-action-menu-separator {
+    grid-column: 1 / -1;
+    height: 1px;
+    background: var(--ashan-border, #e2e8f0);
+}
+
+.ashan-print-studio-page .pts-tools-disclosure {
+    margin-bottom: 8px;
+    border: 1px solid var(--ashan-border, #cbd5e1);
+    border-radius: var(--ashan-radius-sm, 6px);
+    background: #fff;
+}
+
+.ashan-print-studio-page .pts-tools-disclosure > summary {
+    display: inline-flex;
+    width: fit-content;
+    align-items: center;
+    margin: 6px 8px;
+}
+
+.ashan-print-studio-page .pts-tools-disclosure[open] > summary {
+    margin-bottom: 2px;
+}
+
+.ashan-print-studio-page .pts-tools-disclosure .pts-ribbon {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+}
+
+
+.ashan-print-studio-page .pts-mode-switch[role="tablist"] {
+    padding: 4px;
+}
+
+.ashan-print-studio-page .pts-mode-btn {
+    min-height: 36px;
+    padding: 7px 12px;
+}
+
+.ashan-print-studio-page .pts-btn,
+.ashan-print-studio-page .pts-tool-btn {
+    min-height: 36px;
+}
+
+.ashan-print-studio-page .pts-tool-btn {
+    min-width: 36px;
+    padding-right: 8px;
+    padding-left: 8px;
+}
+
+@media (max-width: 960px) {
+    .ashan-print-studio-page .pts-topbar-actions {
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    .ashan-print-studio-page .pts-ribbon-group {
+        flex-wrap: wrap;
+    }
 }
 
 /* Format Ribbon */
@@ -228,7 +364,7 @@
     align-items: stretch;
     gap: 10px;
     height: calc(100vh - 176px);
-    min-height: 520px;
+    min-height: min(520px, calc(100vh - 176px));
 }
 
 /* Left Modular Fields Drawer */
@@ -240,6 +376,77 @@
     border-radius: 6px;
     padding: 10px;
     overflow-y: auto;
+}
+
+
+.ashan-print-studio-page .pts-modules-pane > summary,
+.ashan-print-studio-page .pts-inspector-pane > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 40px;
+    padding: 8px 10px;
+    border: 1px solid var(--ashan-border, #e2e8f0);
+    border-radius: var(--ashan-radius-sm, 6px);
+    background: var(--ashan-surface-subtle, #f8fafc);
+    color: var(--ashan-text, #0f172a);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 700;
+    list-style: none;
+}
+
+.ashan-print-studio-page .pts-modules-pane > summary::-webkit-details-marker,
+.ashan-print-studio-page .pts-inspector-pane > summary::-webkit-details-marker {
+    display: none;
+}
+
+.ashan-print-studio-page .pts-modules-pane > summary::after,
+.ashan-print-studio-page .pts-inspector-pane > summary::after {
+    content: "⌄";
+    margin-left: auto;
+    color: var(--ashan-text-muted, #64748b);
+}
+
+.ashan-print-studio-page .pts-modules-pane:not([open]) {
+    width: 52px;
+    flex-basis: 52px;
+    padding: 6px;
+    overflow: hidden;
+}
+
+.ashan-print-studio-page .pts-modules-pane:not([open]) > summary {
+    writing-mode: vertical-rl;
+    min-height: 150px;
+    justify-content: flex-start;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-modules-pane:not([open]) > :not(summary),
+.ashan-print-studio-page .pts-inspector-pane:not([open]) > :not(summary) {
+    display: none !important;
+}
+
+.ashan-print-studio-page .pts-inspector-pane:not([open]) {
+    width: 52px;
+    flex-basis: 52px;
+    padding: 6px;
+    overflow: hidden;
+}
+
+.ashan-print-studio-page .pts-inspector-pane:not([open]) > summary {
+    writing-mode: vertical-rl;
+    min-height: 170px;
+    justify-content: flex-start;
+    white-space: nowrap;
+}
+
+.ashan-print-studio-page .pts-field-summary-count {
+    color: var(--ashan-text-muted, #64748b);
+    font-size: 12px;
+    font-weight: 500;
+    writing-mode: horizontal-tb;
 }
 
 /* Center Physical Paper Slate Desk */
@@ -498,7 +705,6 @@
     font-size: 12px;
     padding: 1px 3px;
     box-sizing: border-box;
-    outline: none;
 }
 
 /* Visual Header & Footer Band Bars inside Paper Slot */
@@ -579,6 +785,52 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+}
+
+
+.ashan-print-studio-page .pts-modules-pane[open] > summary {
+    margin-bottom: 8px;
+}
+
+.ashan-print-studio-page .pts-inspector-pane {
+    display: block;
+    min-width: 0;
+}
+
+.ashan-print-studio-page .pts-inspector-pane[open] > summary {
+    margin-bottom: 10px;
+}
+
+.ashan-print-studio-page .pts-inspector-pane:not([open]) {
+    display: block;
+}
+
+
+.ashan-print-studio-page .pts-inspector-section {
+    margin-bottom: 8px;
+}
+
+.ashan-print-studio-page .pts-inspector-section > summary {
+    border: 0;
+    background: transparent;
+    border-bottom: 1px solid var(--ashan-border, #e2e8f0);
+    margin: -2px -2px 6px;
+    padding: 5px 2px;
+    min-height: 34px;
+}
+
+.ashan-print-studio-page .pts-inspector-section > summary::-webkit-details-marker {
+    display: none;
+}
+
+.ashan-print-studio-page .pts-inspector-section > summary::after {
+    content: "⌄";
+    margin-left: auto;
+    color: var(--ashan-text-muted, #64748b);
+}
+
+.ashan-print-studio-page .pts-inspector-section:not([open]) > :not(summary) {
+    display: none !important;
 }
 
 .ashan-print-studio-page .pts-card-sec {
@@ -1181,3 +1433,43 @@
 }
 
 
+
+
+@media (prefers-reduced-motion: reduce) {
+    .ashan-print-studio-page *,
+    .pts-ver-modal-root * {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+
+.ashan-print-studio-page .pts-preview-safety-note {
+    flex-basis: 100%;
+}
+
+.ashan-print-studio-page .pts-mode-btn[aria-selected="true"] {
+    background: var(--ashan-surface, #fff);
+    color: var(--ashan-action, #1d4ed8);
+}
+
+
+.ashan-print-studio-page .pts-live-status.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.ashan-print-studio-page .pts-editor-table td.pts-cell:focus-visible {
+    outline: 2px solid var(--ashan-color-blue-700, #1d4ed8);
+    outline-offset: -2px;
+    z-index: 2;
+}

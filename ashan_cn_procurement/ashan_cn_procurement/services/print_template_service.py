@@ -94,6 +94,34 @@ def _assert_template_write(action_label: str = "编辑打印模板") -> None:
         frappe.throw(_("仅系统管理员或财务主管有权{0}。").format(action_label), frappe.PermissionError)
 
 
+def _assert_template_scope(doc: Any, target_doctype: str | None = None, company: str | None = None) -> None:
+    """Validate that a selected template is compatible with the requested document scope."""
+    if target_doctype and doc.target_doctype != target_doctype:
+        frappe.throw(_("所选打印模板不适用于当前单据类型。"), frappe.PermissionError)
+
+    template_company = (getattr(doc, "company", None) or "").strip()
+    document_company = (company or "").strip()
+    if template_company:
+        assert_company_access(template_company)
+        if not document_company or template_company != document_company:
+            frappe.throw(_("所选打印模板不适用于当前公司。"), frappe.PermissionError)
+
+
+def _template_scope_list_kwargs() -> dict[str, Any]:
+    """Build explicit list filters so template catalogs respect company access."""
+    allowed = get_allowed_companies()
+    if allowed is None:
+        return {}
+
+    company_names = sorted(allowed) or ["__ASHAN_NO_COMPANY_ACCESS__"]
+    return {
+        "or_filters": [
+            {"company": ["in", company_names]},
+            {"company": ["is", "not set"]},
+        ]
+    }
+
+
 def _get_user_display_name(user_id: str | None) -> str:
     uid = (user_id or "").strip() or frappe.session.user or "Administrator"
     return (frappe.db.get_value("User", uid, "full_name") or "").strip() or uid
@@ -365,6 +393,8 @@ def _find_company_by_keyword(keyword: str) -> str:
 
 def _assert_payroll_doctype_company(target_doctype: str, company: str | None) -> None:
     comp = (company or "").strip()
+    if target_doctype in ("Payroll Jizhong", "Payroll Qifu") and not comp:
+        frappe.throw(_("薪资打印模板必须明确绑定所属公司。"), frappe.ValidationError)
     if target_doctype == "Payroll Jizhong":
         if comp and "吉众" not in comp:
             frappe.throw(_("【吉众月度薪资单】模板仅允许绑定吉众主体，严禁跨公司混用。"), frappe.ValidationError)
@@ -513,6 +543,7 @@ def resolve_active_print_template(
         fields=["name", "company", "is_default", "template_title", "modified"],
         order_by="is_default desc, modified desc",
         limit=20,
+        **_template_scope_list_kwargs(),
     )
     comp = (company or "").strip()
     if comp:
@@ -524,6 +555,8 @@ def resolve_active_print_template(
             candidate_names.append(row["name"])
     for row in all_active:
         row_comp = (row.get("company") or "").strip()
+        if target_doctype in ("Payroll Jizhong", "Payroll Qifu") and not row_comp:
+            continue
         if not row_comp or row_comp == comp:
             candidate_names.append(row["name"])
 
@@ -531,9 +564,14 @@ def resolve_active_print_template(
         if not cname:
             continue
         doc = frappe.get_doc("Ashan Print Template", cname)
+        doc.check_permission("read")
+        if not cint(doc.is_active):
+            continue
         if doc.target_doctype != target_doctype:
             continue
-        if doc.company and comp and doc.company != comp and template_name != cname:
+        if template_name == cname:
+            _assert_template_scope(doc, target_doctype=target_doctype, company=comp)
+        elif doc.company and doc.company != comp:
             continue
         schema = normalize_schema(doc.schema_json)
         return {
@@ -906,6 +944,10 @@ def render_doctype_voucher(
 ) -> dict[str, Any]:
     """Unified entry: bind document context to active Print Studio JSON schema (never Excel->HTML drift)."""
     watermark_html = ""
+    expected_company = (company_hint or "").strip()
+    if expected_company:
+        assert_company_access(expected_company)
+        _assert_payroll_doctype_company(target_doctype, expected_company)
     if detail_dict is not None and target_doctype == "Reimbursement Request":
         ctx, flat_items, watermark_html = _build_reimbursement_context_from_detail(
             detail_dict,
@@ -924,6 +966,8 @@ def render_doctype_voucher(
             assert_company_access(rr.company)
             if not frappe.has_permission("Reimbursement Request", "read", rr):
                 frappe.throw(_("您没有查看该整算单的权限。"), frappe.PermissionError)
+            if expected_company and rr.company != expected_company:
+                frappe.throw(_("当前模板或预览公司与所选整算单所属公司不一致。"), frappe.PermissionError)
             detail = _assemble_reimbursement_detail_dict(rr)
             ctx, flat_items, watermark_html = _build_reimbursement_context_from_detail(
                 detail,
@@ -940,6 +984,8 @@ def render_doctype_voucher(
             ctx, flat_items, watermark_html = _build_standard_doctype_context(target_doctype, doc_name)
             company = ctx.get("公司名称")
             doc_key = doc_name
+        if expected_company and company != expected_company:
+            frappe.throw(_("当前模板或预览公司与所选单据所属公司不一致。"), frappe.PermissionError)
     else:
         ctx, flat_items = _sample_context_for_doctype(target_doctype)
         company = company_hint or None
@@ -974,7 +1020,6 @@ def get_print_studio_bootstrap(
 ) -> dict[str, Any]:
     """Load template catalog, active schema, field catalog, sample docs, and capabilities."""
     _assert_template_read()
-    ensure_factory_print_templates()
 
     dt_filter = (target_doctype or "").strip()
     filters: dict[str, Any] = {}
@@ -1003,6 +1048,7 @@ def get_print_studio_bootstrap(
         fields=template_fields,
         order_by="is_default desc, modified desc",
         limit=100,
+        **_template_scope_list_kwargs(),
     )
     if not templates and dt_filter:
         all_templates = frappe.get_list(
@@ -1010,6 +1056,7 @@ def get_print_studio_bootstrap(
             fields=template_fields,
             order_by="is_default desc, modified desc",
             limit=100,
+            **_template_scope_list_kwargs(),
         )
     else:
         all_templates = templates
@@ -1023,6 +1070,7 @@ def get_print_studio_bootstrap(
         fields=template_fields,
         order_by="target_doctype asc, is_default desc, modified desc",
         limit=200,
+        **_template_scope_list_kwargs(),
     )
     for row in global_templates:
         row["current_version"] = max(1, cint(row.get("current_version") or 1))
@@ -1031,8 +1079,16 @@ def get_print_studio_bootstrap(
 
     active_doc = None
     picked_name = (template_name or "").strip()
-    if picked_name and frappe.db.exists("Ashan Print Template", picked_name):
+    if picked_name:
+        if not frappe.db.exists("Ashan Print Template", picked_name):
+            frappe.throw(_("所选打印模板不存在。"))
         active_doc = frappe.get_doc("Ashan Print Template", picked_name)
+        active_doc.check_permission("read")
+        _assert_template_scope(
+            active_doc,
+            target_doctype=dt_filter or None,
+            company=(active_doc.company or None),
+        )
     elif templates:
         active_doc = frappe.get_doc("Ashan Print Template", templates[0]["name"])
     elif all_templates and not dt_filter:
@@ -1067,6 +1123,8 @@ def get_print_studio_bootstrap(
         }
 
     samples = list_sample_documents(effective_dt).get("docs", [])
+    if active_doc and active_doc.company:
+        samples = [row for row in samples if row.get("company") == active_doc.company]
     allowed_scope = get_allowed_companies()
     allowed_companies_list = (
         sorted(allowed_scope)
@@ -1180,15 +1238,35 @@ def preview_print_schema(
     schema_json: str,
     target_doctype: str = "Reimbursement Request",
     doc_name: str | None = None,
+    template_name: str | None = None,
+    company: str | None = None,
 ) -> dict[str, Any]:
-    """Render an unsaved Studio JSON schema with real doc data (or sample data) for exact preview."""
+    """Render a draft Studio schema for an authorized company/template and optional permitted document."""
     _assert_template_read()
     dt = (target_doctype or "Reimbursement Request").strip()
     if dt not in PRINT_DOCTYPE_FIELD_CATALOG:
         frappe.throw(_("不支持的单据类型：{0}").format(dt))
+
+    comp = (company or "").strip()
+    if dt in ("Payroll Jizhong", "Payroll Qifu") and not comp:
+        frappe.throw(_("薪资模板预览必须明确指定所属公司。"), frappe.PermissionError)
+    if comp:
+        assert_company_access(comp)
+    _assert_payroll_doctype_company(dt, comp)
+
+    tname = (template_name or "").strip()
+    if tname:
+        if not frappe.db.exists("Ashan Print Template", tname):
+            frappe.throw(_("所选打印模板不存在。"))
+        template_doc = frappe.get_doc("Ashan Print Template", tname)
+        template_doc.check_permission("read")
+        _assert_template_scope(template_doc, target_doctype=dt, company=comp or None)
+
     schema = normalize_schema(schema_json)
     dname = (doc_name or "").strip() or None
-    return render_doctype_voucher(dt, dname, schema_override=schema)
+    rendered = render_doctype_voucher(dt, dname, schema_override=schema, template_name=tname or None, company_hint=comp or None)
+    rendered.update({"template_name": tname, "target_doctype": dt, "company": comp})
+    return rendered
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1429,6 +1507,7 @@ def get_print_template_versions(template_name: str) -> dict[str, Any]:
     if not tname or not frappe.db.exists("Ashan Print Template", tname):
         frappe.throw(_("打印模板不存在。"))
     doc = frappe.get_doc("Ashan Print Template", tname)
+    doc.check_permission("read")
     if doc.company:
         assert_company_access(doc.company)
 
@@ -1514,8 +1593,16 @@ def preview_print_template_version(
     if not tname or not frappe.db.exists("Ashan Print Template", tname):
         frappe.throw(_("打印模板不存在。"))
     doc = frappe.get_doc("Ashan Print Template", tname)
+    doc.check_permission("read")
     if doc.company:
         assert_company_access(doc.company)
+
+    if vname != "__virtual_current__":
+        if not vname or not frappe.db.exists("Ashan Print Template Version", vname):
+            frappe.throw(_("所选历史版本不存在或已被清理。"))
+        version_template = frappe.db.get_value("Ashan Print Template Version", vname, "template")
+        if version_template != doc.name:
+            frappe.throw(_("历史版本与当前模板不匹配。"), frappe.PermissionError)
 
     if vname == "__virtual_current__":
         schema = normalize_schema(doc.schema_json)
@@ -1527,8 +1614,6 @@ def preview_print_template_version(
             "change_summary": doc.last_change_summary or "初始基线",
         }
     else:
-        if not vname or not frappe.db.exists("Ashan Print Template Version", vname):
-            frappe.throw(_("所选历史版本不存在或已被清理。"))
         ver = frappe.get_doc("Ashan Print Template Version", vname)
         ver.check_permission("read")
         if ver.template != doc.name:
@@ -1546,6 +1631,7 @@ def preview_print_template_version(
         doc.target_doctype,
         (doc_name or "").strip() or None,
         schema_override=schema,
+        company_hint=doc.company or None,
     )
     rendered["version_info"] = ver_info
     return rendered
@@ -1568,14 +1654,15 @@ def rollback_print_template_version(
     doc.check_permission("write")
     if doc.company:
         assert_company_access(doc.company)
-    _assert_expected_modified(doc, expected_modified)
 
     if not vname or not frappe.db.exists("Ashan Print Template Version", vname):
         frappe.throw(_("所选历史版本不存在。"))
+    version_template = frappe.db.get_value("Ashan Print Template Version", vname, "template")
+    if version_template != doc.name:
+        frappe.throw(_("所选版本不属于当前模板。"), frappe.PermissionError)
+    _assert_expected_modified(doc, expected_modified)
     target_ver = frappe.get_doc("Ashan Print Template Version", vname)
     target_ver.check_permission("read")
-    if target_ver.template != doc.name:
-        frappe.throw(_("所选版本不属于当前模板。"))
 
     prev_meta = {
         "template_title": doc.template_title,
@@ -1635,6 +1722,7 @@ def delete_print_template(template_name: str) -> dict[str, Any]:
     if tname in FACTORY_SCHEMA_BUILDERS:
         frappe.throw(_("系统核心出厂母版【{0}】禁止删除，您可使用“恢复出厂”或“另存为新模板”。").format(tname))
     doc = frappe.get_doc("Ashan Print Template", tname)
+    doc.check_permission("read")
     if doc.company:
         assert_company_access(doc.company)
 
@@ -1726,6 +1814,7 @@ def export_print_template_json(template_name: str) -> dict[str, Any]:
     if not tname or not frappe.db.exists("Ashan Print Template", tname):
         frappe.throw(_("打印模板不存在。"))
     doc = frappe.get_doc("Ashan Print Template", tname)
+    doc.check_permission("read")
     if doc.company:
         assert_company_access(doc.company)
     return {
@@ -1783,7 +1872,6 @@ def get_print_preview_payload(
 ) -> dict[str, Any]:
     """Unified runtime preview API for Reimbursement, Payroll (Jizhong/Qifu isolated), and ERP DocTypes."""
     _assert_template_read()
-    ensure_factory_print_templates()
 
     dt = (target_doctype or "").strip()
     if dt not in PRINT_DOCTYPE_FIELD_CATALOG:
@@ -1800,11 +1888,24 @@ def get_print_preview_payload(
         fields=["name", "template_title", "company", "is_default", "pagination_mode", "paper_size", "orientation"],
         order_by="is_default desc, modified desc",
         limit=50,
+        **_template_scope_list_kwargs(),
     )
-    eligible = [r for r in t_rows if (not (r.get("company") or "").strip()) or (not comp) or r.get("company") == comp]
+    eligible = [
+        row
+        for row in t_rows
+        if not (row.get("company") or "").strip() or (comp and row.get("company") == comp)
+    ]
 
     picked = (template_name or "").strip()
-    if not picked and eligible:
+    if picked:
+        if not frappe.db.exists("Ashan Print Template", picked):
+            frappe.throw(_("所选打印模板不存在。"))
+        picked_doc = frappe.get_doc("Ashan Print Template", picked)
+        picked_doc.check_permission("read")
+        if not cint(picked_doc.is_active):
+            frappe.throw(_("所选打印模板已停用。"))
+        _assert_template_scope(picked_doc, target_doctype=dt, company=comp or None)
+    elif eligible:
         picked = eligible[0]["name"]
 
     rendered = render_doctype_voucher(
