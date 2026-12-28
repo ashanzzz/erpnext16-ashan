@@ -9141,7 +9141,10 @@
 
         // ── 1. 预加载当前公司最近税局发票（过滤红字） ─────────────────────────
         async preload(force = false) {
-            if (this._noPerm) return;
+            if (this._noPerm || !can_read_tax_invoices()) {
+                this._noPerm = true;
+                return;
+            }
             if (this._loaded && !force) return;
             if (this._loadingPromise && !force) return this._loadingPromise;
 
@@ -9238,7 +9241,10 @@
             }
 
             // Fallback: API query with invoice_no_contains
-            if (this._noPerm) return { rows: [], hint: "" };
+            if (this._noPerm || !can_read_tax_invoices()) {
+                this._noPerm = true;
+                return { rows: [], hint: "" };
+            }
             try {
                 const filters = { invoice_no_contains: q };
                 if (this.company) filters.company = this.company;
@@ -9654,6 +9660,11 @@
 
             const loadData = async () => {
                 const $tbody = $wrap.find("#ashan-ti-pm-tbody");
+                if (this._noPerm || !can_read_tax_invoices()) {
+                    this._noPerm = true;
+                    $tbody.html('<tr><td colspan="8" class="ashan-ti-pm-empty">当前账号未开通税局发票查看权限</td></tr>');
+                    return;
+                }
                 $tbody.html(`<tr><td colspan="8" class="ashan-ti-pm-loading">加载中...</td></tr>`);
                 const filters = { workflow_only: 1 };
                 if (currentCompMode === "current" && self.company) {
@@ -10229,6 +10240,15 @@
         }
     }
 
+    function can_read_tax_invoices() {
+        return Boolean(
+            window.frappe &&
+            frappe.model &&
+            typeof frappe.model.can_read === "function" &&
+            frappe.model.can_read("Tax Invoice")
+        );
+    }
+
     AshanUI.ITEM_AUTOCODE_PLACEHOLDER = ITEM_AUTOCODE_PLACEHOLDER;
     AshanUI.ITEM_NAMING_SERIES = ITEM_NAMING_SERIES;
     AshanUI.installItemAutoCodeStandardization = install_item_autocode_standardization;
@@ -10236,6 +10256,7 @@
     AshanUI.positionFloatingDropdown = position_floating_dropdown;
     AshanUI.rosterPrintColumnCss = roster_print_column_css;
     AshanUI.rosterPrintStatsHtml = roster_print_stats_html;
+    AshanUI.canReadTaxInvoices = can_read_tax_invoices;
 
     AshanUI.TaxInvoicePicker = TaxInvoicePicker;
 })();
