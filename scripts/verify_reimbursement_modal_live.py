@@ -1,4 +1,4 @@
-﻿import os
+import os
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
@@ -10,9 +10,12 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(PROJECT_ROOT / ".env")
 
-SITE_URL = os.getenv("ERPNEXT_SITE_URL", "http://192.168.8.11:6888")
-USERNAME = os.getenv("ERPNEXT_USERNAME", "dev@example.invalid")
-USER_PWD = os.getenv("ERPNEXT_PASSWORD", "")
+SITE_URL = os.getenv("ERPNEXT_SITE_URL")
+USERNAME = os.getenv("ERPNEXT_USERNAME")
+USER_PWD = os.getenv("ERPNEXT_PASSWORD")
+
+if not all((SITE_URL, USERNAME, USER_PWD)):
+    raise SystemExit("Set ERPNEXT_SITE_URL, ERPNEXT_USERNAME, and ERPNEXT_PASSWORD in .env before running this live verification.")
 BROWSER_EXECUTABLE_PATH = os.getenv("PLAYWRIGHT_BROWSER_EXECUTABLE_PATH")
 
 out_dir = PROJECT_ROOT / "temp_screenshots"
@@ -99,17 +102,11 @@ with sync_playwright() as p:
     assert create_btn.is_visible(), "Bottom quick-create button should be visible in payee dropdown"
     assert "快捷新增报销人" in (create_btn.text_content() or ""), f"Unexpected empty create text: {create_btn.text_content()}"
 
-    temp_quick_payee = "测试快捷新增_E2E"
+    temp_quick_payee = "只读验收候选-不创建"
     payee_input.fill(temp_quick_payee)
     page.wait_for_timeout(150)
-    if f"新增报销人「{temp_quick_payee}」" in (create_btn.text_content() or ""):
-        with page.expect_response(lambda r: "quick_create_reimbursement_payee" in r.url, timeout=10000):
-            create_btn.click()
-        page.wait_for_timeout(300)
-    else:
-        page.locator(f".ashan-payee-suggest-dropdown.is-open .ashan-payee-suggest-item[data-name='{temp_quick_payee}']").click()
-        page.wait_for_timeout(200)
-    assert payee_input.input_value() == temp_quick_payee, f"Expected auto-selected {temp_quick_payee}, got: {payee_input.input_value()}"
+    assert f"新增报销人「{temp_quick_payee}」" in (create_btn.text_content() or ""), "Quick-create affordance should describe the typed value"
+    assert payee_input.input_value() == temp_quick_payee, "Typing should remain local until an explicit business save"
 
     page.click('#modal-reim-expense-mode-segmented .reim-segment-btn[data-expense-mode="现金"]')
     assert not page.locator("#modal-reim-payee-group").is_visible(), "Payee field should hide in 现金 mode"
@@ -182,16 +179,7 @@ with sync_playwright() as p:
     assert page.locator(".modal.show #ashan-payee-add-btn").is_visible(), "Payee add button should be visible"
     page.screenshot(path=str(out_dir / "reimbursement_payee_manager.png"))
 
-    # 清理刚才快捷新增的测试报销人，并验证二次确认框也能正常置于最前不被遮挡
-    del_btn = page.locator(f".modal.show .ashan-payee-del-btn[data-name='{temp_quick_payee}']")
-    assert del_btn.is_visible(), "Temp quick payee row should be visible inside manager"
-    del_btn.click()
-    page.wait_for_selector(".modal.show .modal-footer .btn-primary:not(.hide)", timeout=8000)
-    with page.expect_response(lambda r: "delete_reimbursement_payee" in r.url, timeout=10000):
-        page.locator(".modal.show .modal-footer .btn-primary:not(.hide)").last.click()
-    page.wait_for_timeout(400)
-    assert page.locator(f".modal.show .ashan-payee-del-btn[data-name='{temp_quick_payee}']").count() == 0
-
+    # Read only: inspect stacking and close the manager; never add/delete payees in live verification.
     page.locator(".modal.show .btn-secondary:has-text('关闭')").last.click()
     page.wait_for_timeout(300)
     assert page.locator("#ashan-ws-drawer.is-open").is_visible(), "Workspace drawer should remain open after closing payee manager"
