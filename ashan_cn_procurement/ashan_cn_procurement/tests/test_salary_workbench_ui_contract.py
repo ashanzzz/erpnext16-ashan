@@ -14,9 +14,23 @@ if str(ROOT / "ashan_cn_procurement") not in sys.path:
     sys.path.insert(0, str(ROOT / "ashan_cn_procurement"))
 QIFU_JS = ROOT / "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/qifu_hr_salary_workbench/qifu_hr_salary_workbench.js"
 JIZHONG_JS = ROOT / "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/jizhong_hr_salary_workbench/jizhong_hr_salary_workbench.js"
+PAYROLL_SETTLEMENT_JS = ROOT / "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/payroll_settlement_workbench/payroll_settlement_workbench.js"
 
 
 class SalaryWorkbenchUiContractTests(unittest.TestCase):
+    def test_legacy_payroll_initial_load_waits_for_company_context(self):
+        source = PAYROLL_SETTLEMENT_JS.read_text(encoding="utf-8")
+        start = source.index("    load_data() {")
+        end = source.index("\n    render_all()", start)
+        load_data = source[start:end]
+
+        guard_index = load_data.index("if (!this.currentCompany")
+        request_index = load_data.index("frappe.call({")
+        self.assertLess(guard_index, request_index, "Do not call payroll RPC before company context is ready")
+        self.assertIn("period_month: requestedPeriod", load_data)
+        self.assertIn("company: requestedCompany", load_data)
+        self.assertIn("requestedCompany !== self.currentCompany", load_data)
+
     def test_qifu_employee_master_uses_single_row_detail_columns(self):
         source = QIFU_JS.read_text(encoding="utf-8")
         self.assertFalse("身份资料 (证件号/年龄/性别)" in source)
@@ -540,6 +554,198 @@ class SalaryWorkbenchUiContractTests(unittest.TestCase):
         # 2530 * 0.05 = 126.50 -> 必须进位为 127.0 (规避 Python 银行家舍入五成双陷阱)
         self.assertEqual(qifu_round_hf(2530.0, 0.05), 127.0)
         self.assertEqual(jizhong_round_hf(2530.0, 0.05), 127.0)
+
+    def test_jizhong_other_rehire_prioritizes_other_in_headcounts(self):
+        """验证含「其他」的用工性质（如 其他-返聘工）优先归入「其他」而非「返聘工」。"""
+        import importlib
+        import types
+        from unittest.mock import patch
+
+        inner = ROOT / "ashan_cn_procurement/ashan_cn_procurement"
+        import ashan_cn_procurement
+        if str(inner) not in ashan_cn_procurement.__path__:
+            ashan_cn_procurement.__path__.append(str(inner))
+
+        mock_frappe = types.ModuleType("frappe")
+        mock_frappe.throw = lambda msg: (_ for _ in ()).throw(ValueError(msg))
+        mock_frappe.whitelist = lambda *a, **k: (lambda fn: fn) if not (a and callable(a[0])) else a[0]
+        mock_frappe._ = lambda msg: msg
+        mock_frappe.db = types.SimpleNamespace(exists=lambda *a, **k: False, get_value=lambda *a, **k: None)
+        mock_utils = types.ModuleType("frappe.utils")
+        mock_utils.flt = lambda v=0: float(v or 0)
+        mock_utils.cint = lambda v=0: int(v or 0)
+        mock_utils.now_datetime = lambda: None
+        mock_utils.getdate = lambda v: v
+        mock_utils.today = lambda: "2026-10-22"
+        mock_frappe.utils = mock_utils
+
+        mock_pypdf = types.ModuleType("pypdf")
+        mock_pypdf.PdfReader = object
+
+        stub_modules = {
+            "frappe": mock_frappe,
+            "frappe.utils": mock_utils,
+            "pypdf": mock_pypdf,
+            "ashan_cn_procurement.services.employee_salary_service": types.SimpleNamespace(
+                get_insurance_setting=lambda *a, **k: {},
+                resolve_social_security_base=lambda *a, **k: 0,
+            ),
+            "ashan_cn_procurement.services.housing_fund_policy_service": types.SimpleNamespace(
+                EXCLUDED_EMPLOYEE_TYPES=set(),
+                effective_housing_fund_base=lambda *a, **k: {},
+                evaluate_housing_fund_policy=lambda *a, **k: {},
+                get_override_map=lambda *a, **k: {},
+                normalize_policy_setting=lambda *a, **k: {},
+                resolve_housing_fund_base=lambda *a, **k: 0,
+            ),
+            "ashan_cn_procurement.services.payroll_proof_validation": types.SimpleNamespace(
+                expected_proof_period=lambda p: p,
+                expand_upload_entries_to_pdfs=lambda *a, **k: [],
+                parse_social_security_pdf_stream=lambda *a, **k: {},
+                parse_housing_fund_pdf_stream=lambda *a, **k: {},
+                validate_proof_pdf_batch=lambda *a, **k: {},
+            ),
+            "ashan_cn_procurement.services.jizhong_payroll_service": types.SimpleNamespace(
+                _jizhong_statutory_exclusion_reason=lambda et, kind: "其他-返聘工" in str(et),
+                _apply_jizhong_effective_bases=lambda p, *a, **k: p,
+                _evaluate_jizhong_housing_fund_policy=lambda p, *a, **k: {"effective_base": 0 if "其他" in str(p.get("employee_type")) else 2320},
+                get_jizhong_insurance_setting=lambda *a, **k: {},
+            ),
+            "ashan_cn_procurement.services.permission_query_service": types.SimpleNamespace(
+                assert_doctype_permission=lambda *a, **k: True,
+            ),
+        }
+
+        with patch.dict(sys.modules, stub_modules):
+            import importlib
+            pss = importlib.import_module("ashan_cn_procurement.services.payroll_settlement_service")
+            importlib.reload(pss)
+
+            jz_rows = (
+                [{"employee_type": "正式工", "ss_base": 5013, "hf_base": 2320}] * 17
+                + [{"employee_type": "其他-返聘工", "ss_base": 0, "hf_base": 0}] * 4
+                + [{"employee_type": "其他-正式工", "ss_base": 5013, "hf_base": 0}] * 2
+            )
+            jz_stats = pss._roster_stat_groups(jz_rows)
+            jz_map = {g["label"]: g["count"] for g in jz_stats["groups"]}
+            self.assertEqual(jz_map, {"正式工": 17, "返聘工": 0, "其他": 6})
+            self.assertEqual(jz_stats["other_groups"], [{"label": "其他-返聘工", "count": 4}, {"label": "其他-正式工", "count": 2}])
+            self.assertEqual(pss._roster_other_stats_text(jz_stats), "其他类型：其他-返聘工 4 人 ｜ 其他-正式工 2 人")
+            self.assertEqual(jz_stats["total"], 23)
+
+            self.assertEqual(pss._roster_employee_category("正式工", "在职"), "正式工")
+            self.assertEqual(pss._roster_employee_category("其他-正式工", "在职"), "其他-正式工")
+            self.assertEqual(pss._roster_employee_category("其他-返聘工", "在职"), "其他-返聘工")
+            self.assertEqual(len(pss._filter_roster_rows(jz_rows, employee_category="regular")), 17)
+            self.assertEqual(len(pss._filter_roster_rows(jz_rows, employee_category="other")), 6)
+
+            qf_rows = (
+                [{"employee_type": "正式工", "ss_base": 5013, "hf_base": 2320}] * 18
+                + [{"employee_type": "返聘工", "ss_base": 0, "hf_base": 0}] * 5
+                + [{"employee_type": "其他-外籍工", "ss_base": 0, "hf_base": 0}]
+                + [{"employee_type": "临时工", "ss_base": 0, "hf_base": 0}]
+            )
+            qf_stats = pss._roster_stat_groups(qf_rows)
+            qf_map = {g["label"]: g["count"] for g in qf_stats["groups"]}
+            self.assertEqual(qf_map, {"正式工": 18, "返聘工": 5, "其他": 2})
+            self.assertEqual(qf_stats["other_groups"], [{"label": "其他-外籍工", "count": 1}, {"label": "临时工", "count": 1}])
+            self.assertEqual(qf_stats["total"], 25)
+
+            import openpyxl
+            import io
+            import base64
+            mock_frappe.form_dict = {}
+            mock_frappe.get_meta = lambda *a, **k: types.SimpleNamespace(
+                fields=[types.SimpleNamespace(fieldname=fn) for fn in (
+                    "base_salary", "house_rent_allowance", "performance_base",
+                    "post_allowance", "meal_allowance", "salary_adjustment",
+                )]
+            )
+            mock_frappe.get_list = lambda *a, **k: [
+                *[
+                    {
+                        "employee_no": f"JZ{i:04d}",
+                        "employee_name": f"正式{i}",
+                        "gender": "男",
+                        "id_card": "120111199001010011",
+                        "employee_type": "正式工",
+                        "employment_status": "在职",
+                        "effective_social_security_base": 5013,
+                        "effective_housing_fund_base": 2320,
+                    }
+                    for i in range(1, 18)
+                ],
+                *[
+                    {
+                        "employee_no": f"JZ{17 + i:04d}",
+                        "employee_name": f"返聘{i}",
+                        "gender": "男",
+                        "id_card": "120111196001010011",
+                        "employee_type": "其他-返聘工",
+                        "employment_status": "在职",
+                        "effective_social_security_base": 0,
+                        "effective_housing_fund_base": 0,
+                    }
+                    for i in range(1, 5)
+                ],
+                *[
+                    {
+                        "employee_no": f"JZ{21 + i:04d}",
+                        "employee_name": f"他正{i}",
+                        "gender": "男",
+                        "id_card": "120111198501010011",
+                        "employee_type": "其他-正式工",
+                        "employment_status": "在职",
+                        "effective_social_security_base": 5013,
+                        "effective_housing_fund_base": 0,
+                    }
+                    for i in range(1, 3)
+                ],
+            ]
+            with patch.object(pss, "check_payroll_workbench_permission", return_value=True), \
+                 patch.object(pss, "_locked_roster_rows", return_value=None), \
+                 patch("ashan_cn_procurement.services.jizhong_payroll_service.get_jizhong_insurance_setting", return_value={}), \
+                 patch("ashan_cn_procurement.services.jizhong_payroll_service._apply_jizhong_effective_bases", side_effect=lambda p, *a, **k: p), \
+                 patch("ashan_cn_procurement.services.jizhong_payroll_service._jizhong_statutory_exclusion_reason", side_effect=lambda et, kind: "其他-返聘工" in str(et)), \
+                 patch("ashan_cn_procurement.services.jizhong_payroll_service._evaluate_jizhong_housing_fund_policy", side_effect=lambda p, *a, **k: {"effective_base": 0 if "其他" in str(p.get("employee_type")) else 2320}):
+                res_all = pss.export_qifu_payroll_excel(company="天津吉众科技有限公司", period_month="2026-11", sheet_type="employee_roster")
+                wb_all = openpyxl.load_workbook(io.BytesIO(base64.b64decode(res_all["file_base64"])))
+                ws_all = wb_all["员工薪酬档案"]
+                self.assertIn("正式工 17 人 ｜ 返聘工 0 人 ｜ 其他 6 人 ｜ 合计 23 人", ws_all["A1"].value)
+                self.assertEqual(ws_all["A2"].value, "其他类型：其他-返聘工 4 人 ｜ 其他-正式工 2 人")
+                self.assertEqual(ws_all["A3"].value, "序号")
+                self.assertEqual(ws_all["B4"].value, "JZ0001")
+                self.assertEqual(ws_all.freeze_panes, "D4")
+                self.assertEqual(ws_all.print_title_rows, "$1:$3")
+
+                mock_frappe.form_dict = {"employee_category": "regular"}
+                res_reg = pss.export_qifu_payroll_excel(company="天津吉众科技有限公司", period_month="2026-11", sheet_type="employee_roster")
+                wb_reg = openpyxl.load_workbook(io.BytesIO(base64.b64decode(res_reg["file_base64"])))
+                ws_reg = wb_reg["员工薪酬档案"]
+                self.assertIn("正式工 17 人 ｜ 返聘工 0 人 ｜ 其他 0 人 ｜ 合计 17 人", ws_reg["A1"].value)
+                self.assertEqual(ws_reg["A2"].value, "序号")
+                self.assertEqual(ws_reg.freeze_panes, "D3")
+                self.assertEqual(ws_reg.print_title_rows, "$1:$2")
+
+                mock_frappe.form_dict = {"employee_category": "other"}
+                res_oth = pss.export_qifu_payroll_excel(company="天津吉众科技有限公司", period_month="2026-11", sheet_type="employee_roster")
+                wb_oth = openpyxl.load_workbook(io.BytesIO(base64.b64decode(res_oth["file_base64"])))
+                ws_oth = wb_oth["员工薪酬档案"]
+                self.assertIn("正式工 0 人 ｜ 返聘工 0 人 ｜ 其他 6 人 ｜ 合计 6 人", ws_oth["A1"].value)
+                self.assertEqual(ws_oth["A2"].value, "其他类型：其他-返聘工 4 人 ｜ 其他-正式工 2 人")
+                self.assertEqual(ws_oth["A3"].value, "序号")
+                self.assertEqual(len(res_oth["roster_rows"]), 6)
+
+        kit_js = (ROOT / "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_ui_kit.js").read_text(encoding="utf-8")
+        self.assertIn("Array.isArray(stats.other_groups)", kit_js)
+        self.assertIn("<tr><th>其他类型</th><td>", kit_js)
+
+        jz_js = JIZHONG_JS.read_text(encoding="utf-8")
+        self.assertIn("function classify_jizhong_headcount_bucket(etype)", jz_js)
+        fn_start = jz_js.index("function classify_jizhong_headcount_bucket(etype)")
+        fn_end = jz_js.index("}", fn_start)
+        fn_body = jz_js[fn_start:fn_end]
+        self.assertLess(fn_body.index("includes('其他')"), fn_body.index("includes('返聘')"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,7 @@ class AshanPayrollWorkbench {
         this.data = null;
         this._autoSaveTimer = null;
         this._lastSavedTime = null;
+        this._loadRequestId = 0;
 
         this.load_context();
     }
@@ -148,9 +149,6 @@ class AshanPayrollWorkbench {
                         <button type="button" class="payroll-btn-compact payroll-btn-secondary" id="btn-manual-save">
                             保存草稿
                         </button>
-                        <button type="button" class="payroll-btn-compact payroll-btn-success" id="btn-finalize">
-                            核定锁定
-                        </button>
                     </div>
                 </div>
 
@@ -256,10 +254,6 @@ class AshanPayrollWorkbench {
             self.auto_save_settlement(true);
         });
 
-        // 核定锁定
-        this.page.main.find('#btn-finalize').on('click', function() {
-            self.open_finalize_confirm();
-        });
     }
 
     shift_month(offset) {
@@ -276,23 +270,35 @@ class AshanPayrollWorkbench {
     }
 
     load_data() {
+        // on_page_show may fire before the asynchronous company context has loaded.
+        // Never issue a company-scoped payroll request until the authorized context is ready.
+        if (!this.currentCompany || !/^\d{4}-(0[1-9]|1[0-2])$/.test(this.currentPeriod || '')) {
+            return;
+        }
+
         const self = this;
+        const requestId = ++this._loadRequestId;
+        const requestedPeriod = this.currentPeriod;
+        const requestedCompany = this.currentCompany;
+        const requestedTaxCycleStartMonth = this.taxCycleStartMonth;
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.payroll_settlement_workbench.payroll_settlement_workbench.get_payroll_workbench_data',
             args: {
-                period_month: self.currentPeriod,
-                company: self.currentCompany,
-                tax_cycle_start_month: self.taxCycleStartMonth
+                period_month: requestedPeriod,
+                company: requestedCompany,
+                tax_cycle_start_month: requestedTaxCycleStartMonth
             },
             callback(r) {
-                if (r.message) {
-                    self.data = r.message;
-                    if (r.message.tax_cycle_start_month) {
-                        self.taxCycleStartMonth = r.message.tax_cycle_start_month;
-                        self.page.main.find('#sel-tax-start-month').val(self.taxCycleStartMonth);
-                    }
-                    self.render_all();
+                if (requestId !== self._loadRequestId
+                    || requestedPeriod !== self.currentPeriod
+                    || requestedCompany !== self.currentCompany
+                    || !r.message) return;
+                self.data = r.message;
+                if (r.message.tax_cycle_start_month) {
+                    self.taxCycleStartMonth = r.message.tax_cycle_start_month;
+                    self.page.main.find('#sel-tax-start-month').val(self.taxCycleStartMonth);
                 }
+                self.render_all();
             }
         });
     }
@@ -305,7 +311,7 @@ class AshanPayrollWorkbench {
 
     render_status_capsule() {
         const $cap = this.page.main.find('#payroll-status-capsule');
-        const isLocked = (this.data?.status === '已核定锁定');
+        const isLocked = this.is_settlement_locked();
 
         if (isLocked) {
             $cap.attr('class', 'payroll-save-status-capsule locked')
@@ -374,6 +380,19 @@ class AshanPayrollWorkbench {
         this.page.main.find('#payroll-table-container').html(html);
         this.bind_table_inputs();
         this.bind_workflow_clicks();
+        this.sync_settlement_action_states();
+    }
+
+    is_settlement_locked() {
+        return Boolean(this.data?.locked)
+            || ['已核定锁定', '已发放', '已归档发放'].includes(this.data?.status);
+    }
+
+    sync_settlement_action_states() {
+        const isLocked = this.is_settlement_locked();
+        this.page.main.find('#btn-manual-save, #btn-import-boss-sheet, .payroll-adjust-input')
+            .prop('disabled', isLocked)
+            .attr('aria-disabled', String(isLocked));
     }
 
     render_workflow_map_html() {
@@ -778,6 +797,10 @@ class AshanPayrollWorkbench {
     bind_table_inputs() {
         const self = this;
         this.page.main.find('.payroll-adjust-input').on('change blur keyup', function(e) {
+            if (self.is_settlement_locked()) {
+                self.sync_settlement_action_states();
+                return;
+            }
             if (e.type === 'keyup' && e.keyCode !== 13) return;
             const empNo = $(this).attr('data-emp');
             const val = parseFloat($(this).val() || 0);
@@ -794,6 +817,10 @@ class AshanPayrollWorkbench {
     }
 
     auto_save_settlement(isManual = false) {
+        if (this.is_settlement_locked() || !this.data) {
+            this.sync_settlement_action_states();
+            return false;
+        }
         const self = this;
         const $cap = this.page.main.find('#payroll-status-capsule');
         $cap.attr('class', 'payroll-save-status-capsule saving')
@@ -821,6 +848,11 @@ class AshanPayrollWorkbench {
     }
 
     open_boss_sheet_upload_dialog() {
+        if (this.is_settlement_locked()) {
+            frappe.msgprint('该账期已核定或发放，旧版工作台只允许查看。');
+            this.sync_settlement_action_states();
+            return;
+        }
         const self = this;
         const dlg = new frappe.ui.Dialog({
             title: '上传并导入老板娘工资表 (祺富车间发薪)',

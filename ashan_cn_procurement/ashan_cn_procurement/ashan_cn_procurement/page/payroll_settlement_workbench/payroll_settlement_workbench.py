@@ -14,6 +14,26 @@ from ashan_cn_procurement.services.payroll_settlement_service import check_payro
 from ashan_cn_procurement.services.authorization_service import get_allowed_companies, assert_payroll_access
 
 
+def _is_legacy_settlement_locked(settlement_doc):
+    """Return whether a legacy payroll settlement is in a read-only terminal state."""
+    if not settlement_doc:
+        return False
+    return bool(
+        getattr(settlement_doc, "locked", 0)
+        or getattr(settlement_doc, "status", "") in {"已核定锁定", "已发放", "已归档发放"}
+    )
+
+
+def _assert_legacy_settlement_editable(settlement_doc):
+    """Reject writes to a legacy settlement after it has been locked or issued."""
+    if _is_legacy_settlement_locked(settlement_doc):
+        frappe.throw(
+            f"薪酬账期已处于【{settlement_doc.status}】状态，旧版工作台只允许查看，不能覆盖。",
+            frappe.ValidationError,
+        )
+    return settlement_doc
+
+
 @frappe.whitelist(methods=["GET", "POST"])
 def get_payroll_workbench_context():
     """Return the caller's dynamic payroll company and period defaults."""
@@ -125,7 +145,7 @@ def get_payroll_workbench_data(period_month=None, company=None, tax_cycle_start_
 
     # 4. 如果已有保存的子表记录且处于锁定状态，直接返回保存的数据；否则执行计算引擎
     items = []
-    if settle_doc and settle_doc.status == "已核定锁定":
+    if _is_legacy_settlement_locked(settle_doc):
         for item in settle_doc.settlement_items:
             items.append(item.as_dict())
     else:
@@ -263,7 +283,12 @@ def upload_boss_payroll_file(filedata, filename, period_month, company="天津�
     """
     智能解析并导入【老板娘工资表】(Excel: .xlsx / .xls / .xlsm)
     """
-    check_payroll_workbench_permission("write")
+    check_payroll_workbench_permission("write", company)
+    if not period_month:
+        frappe.throw("导入薪酬明细必须指定核算期间。", frappe.ValidationError)
+    settlement_name = f"{company}-薪资月结-{period_month}"
+    if frappe.db.exists("Ashan Payroll Settlement", settlement_name):
+        _assert_legacy_settlement_editable(frappe.get_doc("Ashan Payroll Settlement", settlement_name))
     if "," in filedata:
         filedata = filedata.split(",", 1)[1]
 
@@ -412,7 +437,7 @@ def save_payroll_settlement(data):
     name = f"{company}-薪资月结-{period_month}"
 
     if frappe.db.exists("Ashan Payroll Settlement", name):
-        doc = frappe.get_doc("Ashan Payroll Settlement", name)
+        doc = _assert_legacy_settlement_editable(frappe.get_doc("Ashan Payroll Settlement", name))
     else:
         doc = frappe.new_doc("Ashan Payroll Settlement")
         doc.name = name

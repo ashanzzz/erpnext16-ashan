@@ -147,16 +147,25 @@ class TestRpcAndImportContracts(unittest.TestCase):
 
         # Both WL-###### autocode and fuel mapping/immutability must coexist in service & UI
         self.assertIn("_apply_wl_autonaming", svc_src)
-        self.assertIn("from ashan_cn_procurement.services.reimbursement_fuel_grade import normalize_fuel_line", svc_src)
-        self.assertIn('"qty": flt(qty, 4) if fuel_line else flt(qty, 2)', svc_src)
-        self.assertIn('"rate": flt(rate, 6) if fuel_line else flt(rate, 4)', svc_src)
+        self.assertIn("consolidate_fuel_invoice_items", svc_src)
+        self.assertIn("normalize_fuel_line", svc_src)
+        self.assertIn("_extract_consolidated_tax_invoice_entries", svc_src)
+        self.assertIn('"qty": flt(qty, 4) if fuel_line else flt(qty, 6)', svc_src)
+        self.assertIn('"rate": flt(rate, 6) if fuel_line else flt(rate, 9)', svc_src)
         self.assertIn("tax_invoice_no and not explicit_source_pi", svc_src)
         self.assertIn("raw_item_name", svc_src)
 
+        self.assertIn("_resolve_configured_fuel_display", svc_src)
+        self.assertIn('"remark_locked": False', svc_src)
+        self.assertIn('"remark_locked": bool(effective_source_pi or effective_source_pi_item)', svc_src)
+        self.assertNotIn("成品油明细备注已被修改", svc_src)
+
         self.assertIn('default: "WL-######"', js_src)
         self.assertIn("is_row_fuel_locked", js_src)
+        self.assertIn("const isRemarkLocked = Boolean(rowSourcePi || rowSourcePiItem", js_src)
         self.assertIn("line_total: lineTotal", js_src)
-        self.assertIn("flt(initItem.rate, 6)", js_src)
+        self.assertIn("flt(initItem.rate, 9)", js_src)
+        self.assertIn("flt(rawRate, 6)", js_src)
         self.assertIn("source_tax_invoice", js_src)
         self.assertIn("source_tax_item", js_src)
 
