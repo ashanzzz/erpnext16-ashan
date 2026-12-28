@@ -18,6 +18,12 @@ frappe.pages['stock-ledger-workbench'].on_page_show = function (wrapper) {
     }
 };
 
+frappe.pages['stock-ledger-workbench'].on_page_hide = function (wrapper) {
+    if (wrapper.stock_ledger_wb) {
+        wrapper.stock_ledger_wb.destroy();
+    }
+};
+
 class StockLedgerWorkbench {
     constructor(wrapper) {
         this.wrapper = wrapper;
@@ -59,8 +65,23 @@ class StockLedgerWorkbench {
         this.summary_data = { items: [], groups: [], kpis: {}, count: 0 };
         this.collapsed_groups = new Set();
         this.available_warehouses = [];
+        this._searchTimeout = null;
 
         this.init();
+    }
+
+    destroy() {
+        if (this._searchTimeout) {
+            clearTimeout(this._searchTimeout);
+            this._searchTimeout = null;
+        }
+        $(document).off('.stock_ledger');
+        $(window).off('.stock_ledger');
+        if (this.$body) {
+            this.$body.find('.sl-table-scroll-container').off('.stock_ledger');
+            this.$body.off('.stock_ledger');
+        }
+        this.close_detail_modal();
     }
 
     init() {
@@ -72,6 +93,8 @@ class StockLedgerWorkbench {
     }
 
     on_show() {
+        this.bind_events();
+        this.bind_scroll_hints();
         this.adjust_table_height();
         this.sync_freeze_offsets();
     }
@@ -398,11 +421,27 @@ class StockLedgerWorkbench {
         this.bind_events();
     }
 
+    bind_global_listeners() {
+        const me = this;
+        $(document).off('keydown.stock_ledger').on('keydown.stock_ledger', function (e) {
+            if (e.key === 'Escape') me.close_detail_modal();
+        });
+
+        // 视口变化：重算表格高度与冻结列偏移
+        $(window).off('resize.stock_ledger').on('resize.stock_ledger', () => {
+            me.adjust_table_height();
+            me.sync_freeze_offsets();
+        });
+    }
+
     bind_events() {
         const me = this;
+        if (this.$body) {
+            this.$body.off('.stock_ledger');
+        }
 
         // 1. 显示口径切换 (实物数量 vs 含金额)
-        this.$body.find('.sl-mode-seg .ashan-segment-btn').on('click', function () {
+        this.$body.on('click.stock_ledger', '.sl-mode-seg .ashan-segment-btn', function () {
             const mode = $(this).attr('data-mode');
             if (mode === me.display_mode) return;
             me.$body.find('.sl-mode-seg .ashan-segment-btn').removeClass('active');
@@ -413,17 +452,17 @@ class StockLedgerWorkbench {
         });
 
         // 2. 期间快捷胶囊
-        this.$body.find('.sl-preset-seg .ashan-segment-btn').on('click', function () {
+        this.$body.on('click.stock_ledger', '.sl-preset-seg .ashan-segment-btn', function () {
             const preset = $(this).attr('data-preset');
             me.apply_preset(preset);
         });
 
         // 3. 期间步进器（上一月 / 下一月）
-        this.$body.find('.sl-step-prev').on('click', () => me.step_month(-1));
-        this.$body.find('.sl-step-next').on('click', () => me.step_month(1));
+        this.$body.on('click.stock_ledger', '.sl-step-prev', () => me.step_month(-1));
+        this.$body.on('click.stock_ledger', '.sl-step-next', () => me.step_month(1));
 
         // 4. 自定义区间展开/收起
-        this.$body.find('.sl-toggle-custom-btn').on('click', function () {
+        this.$body.on('click.stock_ledger', '.sl-toggle-custom-btn', function () {
             me.custom_range_open = !me.custom_range_open;
             me.$body.find('.sl-period-bar').toggleClass('is-custom', me.custom_range_open);
             $(this).toggleClass('active', me.custom_range_open);
@@ -434,7 +473,7 @@ class StockLedgerWorkbench {
         });
 
         // 5. 自定义日期变更
-        this.$body.find('.sl-input-from-date, .sl-input-to-date').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-input-from-date, .sl-input-to-date', function () {
             const from = me.$body.find('.sl-input-from-date').val();
             const to = me.$body.find('.sl-input-to-date').val();
             if (!from || !to) return;
@@ -446,72 +485,71 @@ class StockLedgerWorkbench {
         });
 
         // 6. 公司切换联动仓库
-        this.$body.find('.sl-select-company').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-select-company', function () {
             me.filters.company = $(this).val();
             me.reload_warehouses_for_company();
         });
 
         // 7. 仓库 / 物料类型
-        this.$body.find('.sl-select-warehouse').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-select-warehouse', function () {
             me.filters.warehouse = $(this).val();
         });
-        this.$body.find('.sl-select-group').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-select-group', function () {
             me.filters.item_group = $(this).val();
         });
 
         // 8. 关键字防抖与 Enter
-        let searchTimeout = null;
-        this.$body.find('.sl-input-search').on('input', function () {
-            clearTimeout(searchTimeout);
+        this.$body.on('input.stock_ledger', '.sl-input-search', function () {
+            clearTimeout(me._searchTimeout);
             const val = $(this).val();
-            searchTimeout = setTimeout(() => {
+            me._searchTimeout = setTimeout(() => {
                 me.filters.search_text = val;
                 me.fetch_data();
             }, 320);
         });
-        this.$body.find('.sl-input-search').on('keydown', function (e) {
+        this.$body.on('keydown.stock_ledger', '.sl-input-search', function (e) {
             if (e.key === 'Enter') {
-                clearTimeout(searchTimeout);
+                clearTimeout(me._searchTimeout);
                 me.filters.search_text = $(this).val();
                 me.fetch_data();
             }
         });
 
         // 9. 零库存开关
-        this.$body.find('.sl-check-zero-stock').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-check-zero-stock', function () {
             me.filters.show_zero_stock = $(this).is(':checked') ? 1 : 0;
             me.fetch_data();
         });
 
         // 10. 展开 / 折叠 / 查询 / 刷新 / 导出
-        this.$body.find('.sl-expand-all-btn').on('click', () => me.expand_all_groups());
-        this.$body.find('.sl-collapse-all-btn').on('click', () => me.collapse_all_groups());
-        this.$body.find('.sl-query-btn, .sl-refresh-btn').on('click', () => me.fetch_data());
-        this.$body.find('.sl-export-btn').on('click', () => me.export_table_data());
+        this.$body.on('click.stock_ledger', '.sl-expand-all-btn', () => me.expand_all_groups());
+        this.$body.on('click.stock_ledger', '.sl-collapse-all-btn', () => me.collapse_all_groups());
+        this.$body.on('click.stock_ledger', '.sl-query-btn, .sl-refresh-btn', () => me.fetch_data());
+        this.$body.on('click.stock_ledger', '.sl-export-btn', () => me.export_table_data());
 
         // ============================================================
         // 弹窗内部交互
         // ============================================================
-        this.$body.find('.sl-modal-presets .sl-preset-pill').on('click', function () {
+        this.$body.on('click.stock_ledger', '.sl-modal-presets .sl-preset-pill', function () {
             me.$body.find('.sl-modal-presets .sl-preset-pill').removeClass('active');
             $(this).addClass('active');
             me.apply_modal_date_preset($(this).attr('data-mpreset'));
         });
 
-        this.$body.find('.sl-modal-from-date, .sl-modal-to-date').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-modal-from-date, .sl-modal-to-date', function () {
             me.$body.find('.sl-modal-presets .sl-preset-pill').removeClass('active');
             me.modal_context.from_date = me.$body.find('.sl-modal-from-date').val();
             me.modal_context.to_date = me.$body.find('.sl-modal-to-date').val();
         });
 
-        this.$body.find('.sl-modal-warehouse-select').on('change', function () {
+        this.$body.on('change.stock_ledger', '.sl-modal-warehouse-select', function () {
             me.modal_context.warehouse = $(this).val();
         });
 
-        this.$body.find('.sl-modal-refresh-btn').on('click', () => me.fetch_modal_history());
-        this.$body.find('.sl-modal-export-btn').on('click', () => me.export_modal_ledger_csv());
+        this.$body.on('click.stock_ledger', '.sl-modal-refresh-btn', () => me.fetch_modal_history());
+        this.$body.on('click.stock_ledger', '.sl-modal-export-btn', () => me.export_modal_ledger_csv());
 
-        this.$body.find('.sl-modal-quick-issue-btn, .sl-modal-footer-issue-btn').on('click', () => {
+        this.$body.on('click.stock_ledger', '.sl-modal-quick-issue-btn, .sl-modal-footer-issue-btn', () => {
             const raw = me.modal_context.raw_data || {};
             const cl = raw.closing || {};
             const info = me.modal_context.item_info || {};
@@ -524,17 +562,17 @@ class StockLedgerWorkbench {
             );
         });
 
-        this.$body.find('.sl-modal-close-btn, .sl-modal-close-action-btn').on('click', () => me.close_detail_modal());
+        this.$body.on('click.stock_ledger', '.sl-modal-close-btn, .sl-modal-close-action-btn', () => me.close_detail_modal());
 
         // 凭证单号快速预览
-        this.$body.off('click', '.sl-trigger-voucher-preview').on('click', '.sl-trigger-voucher-preview', function (e) {
+        this.$body.on('click.stock_ledger', '.sl-trigger-voucher-preview', function (e) {
             e.preventDefault();
             e.stopPropagation();
             me.open_voucher_quick_dialog($(this).attr('data-vtype'), $(this).attr('data-vno'));
         });
 
         // 行点击穿透全景流水
-        this.$body.off('click', '.sl-item-row').on('click', '.sl-item-row', function (e) {
+        this.$body.on('click.stock_ledger', '.sl-item-row', function (e) {
             if ($(e.target).closest('.sl-trigger-quick-issue, .sl-btn-issue-action, .sl-row-action-btn').length) {
                 return;
             }
@@ -544,7 +582,7 @@ class StockLedgerWorkbench {
         });
 
         // 显式点击物料编码 / 名称链接
-        this.$body.off('click', '.sl-trigger-modal').on('click', '.sl-trigger-modal', function (e) {
+        this.$body.on('click.stock_ledger', '.sl-trigger-modal', function (e) {
             e.preventDefault();
             e.stopPropagation();
             const code = $(this).attr('data-code') || $(this).closest('[data-code]').attr('data-code');
@@ -553,7 +591,7 @@ class StockLedgerWorkbench {
         });
 
         // 行内快捷出库
-        this.$body.off('click', '.sl-trigger-quick-issue').on('click', '.sl-trigger-quick-issue', function (e) {
+        this.$body.on('click.stock_ledger', '.sl-trigger-quick-issue', function (e) {
             e.preventDefault();
             e.stopPropagation();
             me.open_quick_issue_dialog(
@@ -565,15 +603,7 @@ class StockLedgerWorkbench {
             );
         });
 
-        $(document).off('keydown.stock_ledger').on('keydown.stock_ledger', function (e) {
-            if (e.key === 'Escape') me.close_detail_modal();
-        });
-
-        // 视口变化：重算表格高度与冻结列偏移
-        $(window).off('resize.stock_ledger').on('resize.stock_ledger', () => {
-            me.adjust_table_height();
-            me.sync_freeze_offsets();
-        });
+        this.bind_global_listeners();
     }
 
     // ============================================================
@@ -786,6 +816,9 @@ class StockLedgerWorkbench {
                         $grpSelect.append($('<option>').val(ig).text(ig));
                     }
                 });
+            },
+            error: function () {
+                frappe.show_alert({ message: __('加载库存筛选项失败，请稍后重试'), indicator: 'red' }, 4);
             }
         });
     }
@@ -799,6 +832,9 @@ class StockLedgerWorkbench {
                 if (!r.message) return;
                 me.render_warehouse_options(r.message.warehouses || []);
                 me.fetch_data();
+            },
+            error: function () {
+                frappe.show_alert({ message: __('切换公司加载仓库失败，请稍后重试'), indicator: 'red' }, 4);
             }
         });
     }
@@ -853,6 +889,9 @@ class StockLedgerWorkbench {
                 me.summary_data = data;
                 me.render_kpi(data);
                 me.render_summary_table(data);
+            },
+            error: function () {
+                $mount.html('<div class="sl-empty-state">数据获取失败，请检查参数或网络连接后重试。</div>');
             }
         });
     }
@@ -1254,7 +1293,7 @@ class StockLedgerWorkbench {
 
     bind_table_interactions($mount) {
         const me = this;
-        $mount.find('.sl-group-row').off('click').on('click', function (e) {
+        $mount.find('.sl-group-row').off('click.stock_ledger').on('click.stock_ledger', function (e) {
             if ($(e.target).closest('.sl-row-action-btn').length) return;
             me.toggle_group_collapse($(this).attr('data-group-name'));
         });
@@ -1410,11 +1449,13 @@ class StockLedgerWorkbench {
                 }
 
                 const d = r.message;
+                me.modal_ledger_data = d;
                 me.modal_context.raw_data = d;
                 me.modal_context.item_info = d.item_info;
                 me.modal_context.movements = d.movements || [];
 
                 const uom = d.item_info.stock_uom || '件';
+                const escUom = frappe.utils.escape_html(uom);
 
                 // 1. 微更新顶部标题与期间
                 me.$body.find('.sl-modal-title').text(`${d.item_info.item_name} (${d.item_info.item_code})`);
@@ -1446,7 +1487,7 @@ class StockLedgerWorkbench {
                         <td class="sl-td">${frappe.utils.escape_html(me.modal_context.warehouse || '全部仓库')}</td>
                         <td class="sl-td sl-td-num text-muted sl-col-group-in">-</td>
                         <td class="sl-td sl-td-num text-muted sl-col-group-out">-</td>
-                        <td class="sl-td sl-td-num sl-col-group-closing sl-val-opening"><strong>${me.format_num(op.qty)} ${uom}</strong></td>
+                        <td class="sl-td sl-td-num sl-col-group-closing sl-val-opening"><strong>${me.format_num(op.qty)} ${escUom}</strong></td>
                     </tr>
                 `;
 
@@ -1475,7 +1516,7 @@ class StockLedgerWorkbench {
                             <td class="sl-td">${frappe.utils.escape_html(m.warehouse)}</td>
                             <td class="sl-td sl-td-num sl-col-group-in">${inQtyHtml}</td>
                             <td class="sl-td sl-td-num sl-col-group-out">${outQtyHtml}</td>
-                            <td class="sl-td sl-td-num sl-col-group-closing"><strong>${me.format_num(m.balance_qty)} ${uom}</strong></td>
+                            <td class="sl-td sl-td-num sl-col-group-closing"><strong>${me.format_num(m.balance_qty)} ${escUom}</strong></td>
                         </tr>
                     `;
                 });
@@ -1503,7 +1544,7 @@ class StockLedgerWorkbench {
                             <strong>${cout.qty > 0 ? '-' + me.format_num(cout.qty) : '0.00'}</strong>
                         </td>
                         <td class="sl-tf-td sl-td-num sl-col-group-closing sl-val-closing">
-                            <strong>${me.format_num(cl.qty)} ${uom}</strong>
+                            <strong>${me.format_num(cl.qty)} ${escUom}</strong>
                         </td>
                     </tr>
                 `;
@@ -1514,7 +1555,7 @@ class StockLedgerWorkbench {
                     tfootHtml += `
                         <tr class="sl-modal-tfoot-note">
                             <td class="sl-tf-td" colspan="8">
-                                系统现存量 ${me.format_num(d.bin_qty)} ${uom}，本台账流水期末 ${me.format_num(cl.qty)} ${uom}，
+                                系统现存量 ${me.format_num(d.bin_qty)} ${escUom}，本台账流水期末 ${me.format_num(cl.qty)} ${escUom}，
                                 差额 ${me.format_num(binDiff)} ${uom}。差额通常来自未记录数量变动的单据（只调金额的盘点调账、取消后未重算），
                                 请复查该物料的盘点调账与入库单据并补录/重算库存估值。
                             </td>
@@ -1538,22 +1579,31 @@ class StockLedgerWorkbench {
     }
 
     export_modal_ledger_csv() {
-        const movements = this.modal_context.movements || [];
+        const raw = this.modal_context.raw_data || this.modal_ledger_data || {};
+        const movements = (this.modal_context.movements && this.modal_context.movements.length)
+            ? this.modal_context.movements
+            : (raw.movements || []);
         if (!movements.length) {
             frappe.msgprint('当前物料在选定期间暂无流水可导出');
             return;
         }
 
-        const info = this.modal_context.item_info || {};
+        const info = (this.modal_context.item_info && Object.keys(this.modal_context.item_info).length)
+            ? this.modal_context.item_info
+            : (raw.item_info || {});
         const uom = info.stock_uom || '件';
+        const normQty = (v) => {
+            const n = flt(v);
+            return Math.abs(n) < 1e-9 ? 0 : n;
+        };
         const headers = ['序号', '记账日期', '记账时间', '业务类型', '凭证单号', '发生仓库', '入库数量', '出库数量', `结存数量 (${uom})`];
         const rows = [headers];
 
         // 第一行：上期结转 (期初)
-        const op = this.modal_context.raw_data ? this.modal_context.raw_data.opening : {};
-        const cin = this.modal_context.raw_data ? this.modal_context.raw_data.current_in : {};
-        const cout = this.modal_context.raw_data ? this.modal_context.raw_data.current_out : {};
-        const cl = this.modal_context.raw_data ? this.modal_context.raw_data.closing : {};
+        const op = raw.opening || {};
+        const cin = raw.current_in || {};
+        const cout = raw.current_out || {};
+        const cl = raw.closing || {};
 
         rows.push([
             '期初',
@@ -1564,11 +1614,12 @@ class StockLedgerWorkbench {
             this.modal_context.warehouse || '全部仓库',
             '-',
             '-',
-            `${op.qty || 0} ${uom}`
+            `${normQty(op.qty)} ${uom}`
         ]);
 
         movements.forEach((m, idx) => {
             const isPlus = m.is_in;
+            const bal = normQty(m.balance_qty !== undefined ? m.balance_qty : m.qty_after_transaction);
             rows.push([
                 idx + 1,
                 m.posting_date,
@@ -1576,9 +1627,9 @@ class StockLedgerWorkbench {
                 m.voucher_type_label,
                 m.voucher_no,
                 m.warehouse,
-                isPlus ? `+${Math.abs(m.actual_qty)}` : '-',
-                !isPlus ? `-${Math.abs(m.actual_qty)}` : '-',
-                `${m.qty_after_transaction} ${uom}`
+                isPlus ? `+${Math.abs(flt(m.actual_qty))}` : '-',
+                !isPlus ? `-${Math.abs(flt(m.actual_qty))}` : '-',
+                `${bal} ${uom}`
             ]);
         });
 
@@ -1590,8 +1641,8 @@ class StockLedgerWorkbench {
             '本期发生额合计',
             '-',
             this.modal_context.warehouse || '全部仓库',
-            `+${Math.abs(cin.qty || 0)}`,
-            `-${Math.abs(cout.qty || 0)}`,
+            `+${Math.abs(flt(cin.qty))}`,
+            `-${Math.abs(flt(cout.qty))}`,
             '-'
         ]);
 
@@ -1604,7 +1655,7 @@ class StockLedgerWorkbench {
             this.modal_context.warehouse || '全部仓库',
             '-',
             '-',
-            `${cl.qty || 0} ${uom}`
+            `${normQty(cl.qty)} ${uom}`
         ]);
 
         const filename = `${this.filters.company}_${info.item_code}_${info.item_name}_实物流水_${this.modal_context.from_date}_至_${this.modal_context.to_date}.csv`;
@@ -1720,7 +1771,7 @@ class StockLedgerWorkbench {
                             <div class="sl-voucher-meta-row">
                                 <div class="sl-voucher-meta-item">
                                     <span class="sl-voucher-meta-lbl">当前结存参考:</span>
-                                    <span class="sl-voucher-meta-val text-success"><strong>${me.format_num(current_stock)}</strong> ${uom || ''}</span>
+                                    <span class="sl-voucher-meta-val text-success"><strong>${me.format_num(current_stock)}</strong> ${frappe.utils.escape_html(uom || '')}</span>
                                 </div>
                                 <div class="sl-voucher-meta-item">
                                     <span class="sl-voucher-meta-lbl">所属公司:</span>
@@ -1774,6 +1825,7 @@ class StockLedgerWorkbench {
             ],
             primary_action_label: '确认出库 (直接提交生效)',
             primary_action: function (values) {
+                if (d._isSubmitting) return;
                 const qtyVal = parseFloat(values.qty);
                 if (isNaN(qtyVal) || qtyVal <= 0) {
                     frappe.msgprint('出库数量必须大于 0');
@@ -1782,6 +1834,7 @@ class StockLedgerWorkbench {
 
                 const isDirectSubmit = values.submit_direct ? 1 : 0;
 
+                d._isSubmitting = true;
                 d.get_primary_btn().prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.stock_ledger_workbench.stock_ledger_workbench.create_quick_stock_issue',
@@ -1790,12 +1843,13 @@ class StockLedgerWorkbench {
                         item_code: item_code,
                         warehouse: values.warehouse,
                         qty: qtyVal,
-                        purpose: 'Material Issue',
+                        purpose: values.purpose || 'Material Issue',
                         posting_date: values.posting_date,
                         remarks: values.remarks,
                         submit_doc: isDirectSubmit
                     },
                     callback: function (res) {
+                        d._isSubmitting = false;
                         d.get_primary_btn().prop('disabled', false);
                         if (res && res.message) {
                             d.hide();
@@ -1816,6 +1870,7 @@ class StockLedgerWorkbench {
                         }
                     },
                     error: function () {
+                        d._isSubmitting = false;
                         d.get_primary_btn().prop('disabled', false);
                     }
                 });
@@ -2032,6 +2087,9 @@ class StockLedgerWorkbench {
                     </div>
                 `;
                 d.fields_dict.preview_html.$wrapper.html(previewContent);
+            },
+            error: function () {
+                d.fields_dict.preview_html.$wrapper.html('<div class="sl-empty-state">加载单据明细失败，请稍后重试。</div>');
             }
         });
     }
