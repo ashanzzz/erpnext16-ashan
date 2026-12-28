@@ -592,14 +592,33 @@ def _get_baseline_page_tier(page_name: str, user: str) -> int:
             return 3
         if role_pair["operator_role"] in roles:
             return 2
-        if page_name == "meal-settlement-workbench" and "Accounts Manager" in roles:
-            return 3
+        if page_name == "meal-settlement-workbench":
+            if roles & {"Accounts Manager", "HR Manager"}:
+                return 3
+            if "HR User" in roles:
+                return 2
         return 0
 
     if module_key == "closing":
-        if roles & {"Payroll Manager", "Tax Invoice Manager", "Property Manager", "Oil Card Manager", "Accounts Manager"}:
+        if roles & {
+            "Payroll Manager",
+            "Tax Invoice Manager",
+            "Property Manager",
+            "Oil Card Manager",
+            "Compliance Manager",
+            "Accounts Manager",
+            "HR Manager",
+        }:
             return 3
-        if roles & {"Payroll Operator", "Tax Invoice Operator", "Property Operator", "Oil Card Operator", "Accounts User"}:
+        if roles & {
+            "Payroll Operator",
+            "Tax Invoice Operator",
+            "Property Operator",
+            "Oil Card Operator",
+            "Compliance Operator",
+            "Accounts User",
+            "HR User",
+        }:
             return 2
         return 0
 
@@ -1353,6 +1372,7 @@ def _ensure_initial_company_scope(user_id: str) -> str | None:
     up.user = uid
     up.allow = "Company"
     up.for_value = emp_company
+    up.is_default = 1
     up.apply_to_all_doctypes = 1
     up.insert()
     return emp_company
@@ -1929,21 +1949,31 @@ def save_user_permission_scope(
         existing_rows = frappe.get_all(
             "User Permission",
             filters={"user": uid, "allow": "Company"},
-            fields=["name", "for_value"],
+            fields=["name", "for_value", "is_default"],
         )
         existing_by_val = {row["for_value"]: row["name"] for row in existing_rows}
+        has_kept_default = any(
+            int(row.get("is_default") or 0) == 1 and row["for_value"] in set(target_companies)
+            for row in existing_rows
+        )
         target_set = set(target_companies)
         for val, row_name in existing_by_val.items():
             if val not in target_set:
                 frappe.delete_doc("User Permission", row_name)
-        for cname in target_companies:
+        for idx, cname in enumerate(target_companies):
             if cname not in existing_by_val:
                 up = frappe.new_doc("User Permission")
                 up.user = uid
                 up.allow = "Company"
                 up.for_value = cname
+                if not has_kept_default and idx == 0:
+                    up.is_default = 1
+                    has_kept_default = True
                 up.apply_to_all_doctypes = 1
                 up.insert()
+            elif not has_kept_default and idx == 0:
+                frappe.db.set_value("User Permission", existing_by_val[cname], "is_default", 1)
+                has_kept_default = True
 
     # 2. Update Restricted Access Group membership rows when group_assignments is supplied.
     if group_assignments is not None and _table_exists_safe("Restricted Access Group"):
