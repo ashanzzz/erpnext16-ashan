@@ -10,6 +10,7 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
 
   const $parent = $(wrapper).find('.layout-main-section');
   $parent.empty();
+  const esc = frappe.utils.escape_html;
 
   let currentTab = 'matrix'; // 'matrix' | 'timeline' | 'compliance'
   let currentCompanyFilter = 'all'; // 'all' | 'jizhong' | 'qifu'
@@ -118,25 +119,52 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
   });
 
   function loadAllData() {
+    const $refreshBtn = $parent.find('#btn-mcc-refresh');
+    if (loadAllData._inFlightCount > 0) return;
+    loadAllData._inFlightCount = 3;
+    $refreshBtn.prop('disabled', true);
+
+    const onOneDone = () => {
+      loadAllData._inFlightCount = Math.max(0, (loadAllData._inFlightCount || 1) - 1);
+      if (loadAllData._inFlightCount === 0) {
+        $refreshBtn.prop('disabled', false);
+      }
+    };
+
     frappe.call({
       method: 'ashan_cn_procurement.services.monthly_closing_service.get_monthly_closing_dashboard',
       callback: function(r) {
+        onOneDone();
         if (r && r.message) {
           dashboardData = r.message;
           updateKPICards(dashboardData);
           renderActiveTab();
         }
+      },
+      error: function() {
+        onOneDone();
+        if (currentTab === 'matrix' && !dashboardData) {
+          $parent.find('#mcc-content-view').html('<div class="periodic-item-empty">加载月度核定任务失败，请刷新重试</div>');
+        }
+        frappe.show_alert({ message: __('加载月度核定任务失败，请重试'), indicator: 'red' });
       }
     });
 
     frappe.call({
       method: 'ashan_cn_procurement.services.monthly_closing_service.get_annual_timeline_matrix',
       callback: function(r) {
+        onOneDone();
         if (r && r.message) {
           timelineData = r.message;
           if (currentTab === 'timeline') {
             renderActiveTab();
           }
+        }
+      },
+      error: function() {
+        onOneDone();
+        if (currentTab === 'timeline' && !timelineData) {
+          $parent.find('#mcc-content-view').html('<div class="periodic-item-empty">加载12个月时序看板失败，请刷新重试</div>');
         }
       }
     });
@@ -144,15 +172,23 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
     frappe.call({
       method: 'ashan_cn_procurement.services.periodic_tasks.get_compliance_expiry_status',
       callback: function(r) {
+        onOneDone();
         if (r && r.message) {
           complianceData = r.message;
           if (currentTab === 'compliance') {
             renderActiveTab();
           }
         }
+      },
+      error: function() {
+        onOneDone();
+        if (currentTab === 'compliance' && !complianceData) {
+          $parent.find('#mcc-content-view').html('<div class="periodic-item-empty">加载周期合规与特检底册失败，请刷新重试</div>');
+        }
       }
     });
   }
+  loadAllData._inFlightCount = 0;
 
   function updateKPICards(data) {
     if (!data) return;
@@ -208,7 +244,7 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
     tasks.forEach((t, idx) => {
       const compClass = t.company_short === '吉众' ? 'mcc-badge--company-jz' : 'mcc-badge--company-qf';
       const statusBadgeClass = t.is_settled ? 'mcc-badge--success' : 'mcc-badge--warning';
-      
+
       const auditHtml = t.is_settled && t.verifier ? `
         <div class="mcc-audit-info">
           <span>核定人: ${frappe.utils.escape_html(t.verifier)}</span>
@@ -221,9 +257,9 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
       ` : '<span class="mcc-audit-time">待核定锁定</span>');
 
       const isInv = t.action_type === 'invoice_dialog';
-      const invAttrs = isInv ? `data-is-inv="1" data-comp="${frappe.utils.escape_html(t.company)}" data-period="${frappe.utils.escape_html(t.target_period)}" data-period-label="${frappe.utils.escape_html(t.target_period_label)}"` : '';
-      const hrefAttr = isInv ? 'href="javascript:void(0)"' : `href="${t.route || '#'}"`;
-      const routeAttr = isInv ? '' : `data-route="${(t.route || '').replace('/desk/', '')}"`;
+      const invAttrs = isInv ? `data-is-inv="1" data-comp="${esc(t.company)}" data-period="${esc(t.target_period)}" data-period-label="${esc(t.target_period_label)}"` : '';
+      const hrefAttr = isInv ? 'href="javascript:void(0)"' : `href="${esc(t.route || '#')}"`;
+      const routeAttr = isInv ? '' : `data-route="${esc((t.route || '').replace('/desk/', ''))}"`;
 
       const actClass = t.is_settled ? 'mcc-btn mcc-btn--outline' : 'mcc-btn mcc-btn--primary';
 
@@ -231,24 +267,24 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
         <tr>
           <td class="mcc-col-sticky-1">${idx + 1}</td>
           <td class="mcc-col-sticky-2">
-            <strong>${frappe.utils.escape_html(t.title)}</strong>
+            <strong>${esc(t.title)}</strong>
           </td>
-          <td><span class="${compClass}">${frappe.utils.escape_html(t.company_short)}</span></td>
-          <td>${frappe.utils.escape_html(t.category)}</td>
-          <td><strong>${frappe.utils.escape_html(t.target_period_label)}</strong></td>
-          <td><span class="mcc-badge ${statusBadgeClass}">${frappe.utils.escape_html(t.status_label)}</span></td>
-          <td>${frappe.utils.escape_html(t.detail_text || '-')}</td>
+          <td><span class="${compClass}">${esc(t.company_short)}</span></td>
+          <td>${esc(t.category)}</td>
+          <td><strong>${esc(t.target_period_label)}</strong></td>
+          <td><span class="mcc-badge ${statusBadgeClass}">${esc(t.status_label)}</span></td>
+          <td>${esc(t.detail_text || '-')}</td>
           <td>
             <div class="mcc-lock-info">
-              <span class="mcc-lock-title">${frappe.utils.escape_html(t.lock_strength)}</span>
-              <span class="mcc-lock-desc">${frappe.utils.escape_html(t.lock_desc)}</span>
+              <span class="mcc-lock-title">${esc(t.lock_strength)}</span>
+              <span class="mcc-lock-desc">${esc(t.lock_desc)}</span>
             </div>
           </td>
-          <td>${frappe.utils.escape_html(t.edit_rule)}</td>
+          <td>${esc(t.edit_rule)}</td>
           <td>${auditHtml}</td>
           <td>
             <a ${hrefAttr} class="${actClass}" ${routeAttr} ${invAttrs}>
-              ${t.action_label}
+              ${esc(t.action_label)}
             </a>
           </td>
         </tr>
@@ -314,28 +350,28 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
       const compClass = r.company_short === '吉众' ? 'mcc-badge--company-jz' : 'mcc-badge--company-qf';
       let monthCells = '';
       (r.months || []).forEach(m => {
-        const stateClass = `state-${m.state}`;
-        const tooltip = m.detail_text ? `title="${frappe.utils.escape_html(m.detail_text)}"` : '';
+        const stateClass = `state-${esc(m.state)}`;
+        const tooltip = m.detail_text ? `title="${esc(m.detail_text)}"` : '';
         monthCells += `
           <td class="mcc-matrix-cell">
-            <span class="mcc-matrix-pill ${stateClass}" ${tooltip}>${frappe.utils.escape_html(m.label)}</span>
+            <span class="mcc-matrix-pill ${stateClass}" ${tooltip}>${esc(m.label)}</span>
           </td>
         `;
       });
 
       const isInv = r.action_type === 'invoice_dialog';
-      const invAttrs = isInv ? `data-is-inv="1" data-comp="${frappe.utils.escape_html(r.company)}"` : '';
+      const invAttrs = isInv ? `data-is-inv="1" data-comp="${esc(r.company)}"` : '';
 
       rowsHtml += `
         <tr>
           <td class="mcc-col-sticky-1">${idx + 1}</td>
           <td class="mcc-col-sticky-2">
-            <strong>${frappe.utils.escape_html(r.title)}</strong>
+            <strong>${esc(r.title)}</strong>
           </td>
-          <td><span class="${compClass}">${frappe.utils.escape_html(r.company_short)}</span></td>
+          <td><span class="${compClass}">${esc(r.company_short)}</span></td>
           ${monthCells}
           <td>
-            <a href="${r.route || '#'}" class="mcc-btn mcc-btn--outline" data-route="${(r.route || '').replace('/desk/', '')}" ${invAttrs}>
+            <a href="${esc(r.route || '#')}" class="mcc-btn mcc-btn--outline" data-route="${esc((r.route || '').replace('/desk/', ''))}" ${invAttrs}>
               进入工作台
             </a>
           </td>
@@ -403,27 +439,27 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
 
     let cardsHtml = '';
     items.forEach(it => {
-      const levelClass = `level-${it.level || 'info'}`;
+      const levelClass = `level-${esc(it.level || 'info')}`;
       const badgeClass = it.level === 'danger' ? 'mcc-badge--danger' : (it.level === 'warning' ? 'mcc-badge--warning' : 'mcc-badge--success');
 
       cardsHtml += `
         <div class="mcc-compliance-card ${levelClass}">
           <div class="mcc-compliance-header">
-            <span class="mcc-compliance-title">${frappe.utils.escape_html(it.title)}</span>
-            <span class="mcc-badge ${badgeClass}">${frappe.utils.escape_html(it.status_text)}</span>
+            <span class="mcc-compliance-title">${esc(it.title)}</span>
+            <span class="mcc-badge ${badgeClass}">${esc(it.status_text)}</span>
           </div>
           <div class="mcc-compliance-meta">
-            <div>所属公司: <strong>${frappe.utils.escape_html(it.company || '-')}</strong> ｜ 类别: ${frappe.utils.escape_html(it.category || '-')}</div>
-            <div>当前到期日: <strong>${frappe.utils.escape_html(it.due_date || '-')}</strong> ｜ 检验周期: ${it.cycle_months || 12} 个月</div>
+            <div>所属公司: <strong>${esc(it.company || '-')}</strong> ｜ 类别: ${esc(it.category || '-')}</div>
+            <div>当前到期日: <strong>${esc(it.due_date || '-')}</strong> ｜ 检验周期: ${Number(it.cycle_months || 12)} 个月</div>
           </div>
           <div class="mcc-compliance-actions">
-            <button type="button" class="mcc-btn mcc-btn--primary btn-quick-inspect" 
-              data-doctype="${frappe.utils.escape_html(it.doctype)}" 
-              data-docname="${frappe.utils.escape_html(it.docname)}"
-              data-suggested-next="${frappe.utils.escape_html(it.suggested_next_due || '')}">
-              ${it.action_label || '登记完成'}
+            <button type="button" class="mcc-btn mcc-btn--primary btn-quick-inspect"
+              data-doctype="${esc(it.doctype)}"
+              data-docname="${esc(it.docname)}"
+              data-suggested-next="${esc(it.suggested_next_due || '')}">
+              ${esc(it.action_label || '登记完成')}
             </button>
-            <a href="${it.route || '#'}" class="mcc-btn mcc-btn--outline" data-route="${(it.route || '').replace('/desk/', '')}">
+            <a href="${esc(it.route || '#')}" class="mcc-btn mcc-btn--outline" data-route="${esc((it.route || '').replace('/desk/', ''))}">
               查看单据
             </a>
           </div>
@@ -476,7 +512,7 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
         const isLocked = d_data.is_locked;
 
         const d = new frappe.ui.Dialog({
-          title: `采购与供应链月度综合封账 · ${company}`,
+          title: `采购与供应链月度综合封账 · ${esc(company)}`,
           fields: [
             {
               fieldtype: 'HTML',
@@ -484,27 +520,27 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
               options: `
                 <div class="mcc-kpi-card mcc-dialog-card">
                   <div class="mcc-dialog-header-row">
-                    <strong>核定账期：${periodLabel || period} (${period})</strong>
+                    <strong>核定账期：${esc(periodLabel || period)} (${esc(period)})</strong>
                     <span class="mcc-badge ${isLocked ? 'mcc-badge--success' : 'mcc-badge--warning'}">
                       ${isLocked ? '已全链条封账锁定' : '草稿 / 待封账'}
                     </span>
                   </div>
                   <div class="mcc-dialog-grid">
-                    <div>采购订单：<b>${d_data.po_count || 0}</b> 笔 (¥ ${format_currency(d_data.po_amount || 0)})</div>
-                    <div>采购入库：<b>${d_data.pr_count || 0}</b> 笔 (¥ ${format_currency(d_data.pr_amount || 0)})</div>
-                    <div>采购发票：<b>${d_data.invoice_count || 0}</b> 笔 (<b class="mcc-dialog-val-highlight">¥ ${format_currency(d_data.total_grand_total || 0)}</b>)</div>
-                    <div>报销申请：<b>${d_data.reim_count || 0}</b> 笔 (¥ ${format_currency(d_data.reim_amount || 0)})</div>
+                    <div>采购订单：<b>${Number(d_data.po_count || 0)}</b> 笔 (¥ ${format_currency(d_data.po_amount || 0)})</div>
+                    <div>采购入库：<b>${Number(d_data.pr_count || 0)}</b> 笔 (¥ ${format_currency(d_data.pr_amount || 0)})</div>
+                    <div>采购发票：<b>${Number(d_data.invoice_count || 0)}</b> 笔 (<b class="mcc-dialog-val-highlight">¥ ${format_currency(d_data.total_grand_total || 0)}</b>)</div>
+                    <div>报销申请：<b>${Number(d_data.reim_count || 0)}</b> 笔 (¥ ${format_currency(d_data.reim_amount || 0)})</div>
                   </div>
                   ${isLocked ? `
                     <div class="mcc-dialog-audit-row">
-                      核定人：${d_data.locked_by || '-'} ｜ 核定时间：${d_data.locked_at || '-'}
+                      核定人：${esc(d_data.locked_by || '-')} ｜ 核定时间：${esc(d_data.locked_at || '-')}
                     </div>
                   ` : ''}
                 </div>
                 ${!isLocked ? `
                   <div class="mcc-philosophy-banner mcc-dialog-banner">
                     <div class="mcc-philosophy-text">
-                      <strong>全链条封账说明：</strong>核定封账后，系统在底层强拦截当月采购申请、采购订单、采购入库单、采购发票与报销单，严密禁止新增、修改、提交、作废或删除所属账期为 <strong>${periodLabel || period}</strong> 的任何单据。
+                      <strong>全链条封账说明：</strong>核定封账后，系统在底层强拦截当月采购申请、采购订单、采购入库单、采购发票与报销单，严密禁止新增、修改、提交、作废或删除所属账期为 <strong>${esc(periodLabel || period)}</strong> 的任何单据。
                     </div>
                   </div>
                 ` : ''}
@@ -545,6 +581,10 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
                   } else {
                     frappe.msgprint(res.message ? res.message.error : '操作失败');
                   }
+                },
+                error: function(err) {
+                  d.get_primary_btn().prop('disabled', false);
+                  frappe.msgprint((err && err.message) || '反审核解锁失败，请重试');
                 }
               });
             } else {
@@ -564,6 +604,10 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
                   } else {
                     frappe.msgprint(res.message ? res.message.error : '操作失败');
                   }
+                },
+                error: function(err) {
+                  d.get_primary_btn().prop('disabled', false);
+                  frappe.msgprint((err && err.message) || '核定封账失败，请重试');
                 }
               });
             }
@@ -580,6 +624,9 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
         });
 
         d.show();
+      },
+      error: function(err) {
+        frappe.msgprint((err && err.message) || '读取月度封账信息失败，请重试');
       }
     });
   }
@@ -587,7 +634,7 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
   // 合规快速记录检验 Dialog
   function openComplianceQuickInspectDialog(doctype, docname, suggestedNext) {
     const d = new frappe.ui.Dialog({
-      title: `记录周期检验/复审 · ${docname}`,
+      title: `记录周期检验/复审 · ${esc(docname)}`,
       fields: [
         {
           fieldtype: 'Date',
@@ -611,6 +658,8 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
       ],
       primary_action_label: '保存并推进下期',
       primary_action: function(values) {
+        const $btn = d.get_primary_btn && d.get_primary_btn();
+        $btn && $btn.prop('disabled', true);
         frappe.call({
           method: 'ashan_cn_procurement.services.periodic_tasks.record_compliance_inspection',
           args: {
@@ -621,6 +670,7 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
             notes: values.notes
           },
           callback: function(res) {
+            $btn && $btn.prop('disabled', false);
             if (res && res.message && res.message.success) {
               d.hide();
               frappe.show_alert({ message: res.message.message, indicator: 'green' }, 3);
@@ -628,6 +678,10 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
             } else {
               frappe.msgprint(res.message ? res.message.error : '记录失败');
             }
+          },
+          error: function(err) {
+            $btn && $btn.prop('disabled', false);
+            frappe.msgprint((err && err.message) || '记录合规检验失败，请重试');
           }
         });
       }
@@ -636,13 +690,27 @@ frappe.pages['monthly-closing-center'].on_page_load = function(wrapper) {
   }
 
   // 初始加载
+  wrapper._skipInitialShow = true;
   loadAllData();
 
   wrapper.loadAllData = loadAllData;
 };
 
 frappe.pages['monthly-closing-center'].on_page_show = function(wrapper) {
-  if (wrapper && typeof wrapper.loadAllData === "function") {
+  if (!wrapper) return;
+  if (wrapper._skipInitialShow) {
+    wrapper._skipInitialShow = false;
+    return;
+  }
+  if (typeof wrapper.loadAllData === "function") {
     wrapper.loadAllData();
+  }
+};
+
+frappe.pages['monthly-closing-center'].on_page_hide = function(wrapper) {
+  if (!wrapper) return;
+  wrapper._skipInitialShow = false;
+  if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === 'function') {
+    window.AshanUI.cleanupScopedListeners(wrapper, 'monthlyClosingCenter');
   }
 };
