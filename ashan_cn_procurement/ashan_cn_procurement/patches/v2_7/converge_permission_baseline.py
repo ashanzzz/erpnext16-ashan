@@ -20,6 +20,15 @@ BASELINE_PAGE_ROLES: dict[str, list[str]] = {
     "jizhong-billing-workbench": ["Accounts Manager", "Accounts User", "System Manager"],
     "reimbursement-picker": ["Accounts Manager", "Accounts User", "System Manager"],
     "wire-transfer-picker": ["Accounts Manager", "Accounts User", "System Manager"],
+    "contract-workbench": ["Accounts Manager", "Purchase Manager", "Stock Manager", "System Manager"],
+    "meal-settlement-workbench": [
+        "Accounts Manager",
+        "HR Manager",
+        "HR User",
+        "Payroll Manager",
+        "Payroll Operator",
+        "System Manager",
+    ],
     "stock-ledger-workbench": [
         "Accounts Manager",
         "Accounts User",

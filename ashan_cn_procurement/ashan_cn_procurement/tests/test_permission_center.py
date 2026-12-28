@@ -102,6 +102,22 @@ class TestPermissionCenterStaticContracts(unittest.TestCase):
         )
         self.assertIn("tier", rag_user_fields)
 
+    def test_permission_center_mounted_in_home_sidebar_system_management(self):
+        home_path = PKG / "ashan_cn_procurement" / "workspace_sidebar" / "home.json"
+        items = json.loads(home_path.read_text(encoding="utf-8")).get("items", [])
+        sys_sec_idx = next(
+            (i for i, row in enumerate(items) if row.get("type") == "Section Break" and row.get("label") == "系统管理"),
+            None,
+        )
+        self.assertIsNotNone(sys_sec_idx, "home.json must define 系统管理 Section Break")
+        self.assertEqual(items[sys_sec_idx].get("icon"), "lock")
+        self.assertLess(sys_sec_idx + 1, len(items))
+        pc_item = items[sys_sec_idx + 1]
+        self.assertEqual(pc_item.get("link_type"), "Page")
+        self.assertEqual(pc_item.get("link_to"), "permission-center")
+        self.assertEqual(pc_item.get("label"), "权限中心")
+        self.assertEqual(pc_item.get("child"), 1)
+
 
 @unittest.skipUnless(HAS_FRAPPE, "Frappe runtime is required for server-side authorization tests")
 class TestPermissionCenterRuntime(FrappeTestCase):
@@ -546,6 +562,66 @@ class TestPermissionCenterRuntime(FrappeTestCase):
                 voucher_remark="打印纸",
             )
         )
+
+    def test_closing_meal_print_studio_and_baseline_page_tiers(self):
+        from ashan_cn_procurement.patches.v2_7 import converge_permission_baseline
+        from ashan_cn_procurement.services import authorization_service
+
+        # Baseline page roles convergence includes contract-workbench & meal-settlement-workbench
+        self.assertEqual(
+            set(converge_permission_baseline.BASELINE_PAGE_ROLES.get("contract-workbench", [])),
+            {"Accounts Manager", "Purchase Manager", "Stock Manager", "System Manager"},
+        )
+        self.assertEqual(
+            set(converge_permission_baseline.BASELINE_PAGE_ROLES.get("meal-settlement-workbench", [])),
+            {"Accounts Manager", "HR Manager", "HR User", "Payroll Manager", "Payroll Operator", "System Manager"},
+        )
+        self.assertEqual(
+            converge_permission_baseline.BASELINE_PAGE_ROLES.get("permission-center"),
+            ["System Manager"],
+        )
+
+        # Tier resolution alignment for closing, meal, print-template-studio, permission-center
+        tier_cases = [
+            ("monthly-closing-center", ["Compliance Manager"], 3),
+            ("monthly-closing-center", ["HR Manager"], 3),
+            ("monthly-closing-center", ["Compliance Operator"], 2),
+            ("monthly-closing-center", ["HR User"], 2),
+            ("monthly-closing-center", ["Accounts User"], 2),
+            ("monthly-closing-center", ["Purchase User"], 0),
+            ("monthly-closing-center", ["Stock User"], 0),
+            ("meal-settlement-workbench", ["HR Manager"], 3),
+            ("meal-settlement-workbench", ["Accounts Manager"], 3),
+            ("meal-settlement-workbench", ["Payroll Manager"], 3),
+            ("meal-settlement-workbench", ["HR User"], 2),
+            ("meal-settlement-workbench", ["Payroll Operator"], 2),
+            ("meal-settlement-workbench", ["Accounts User"], 0),
+            ("meal-settlement-workbench", ["Purchase User"], 0),
+            ("print-template-studio", ["Accounts Manager"], 3),
+            ("print-template-studio", ["Accounts User"], 0),
+            ("print-template-studio", ["Purchase User"], 0),
+            ("print-template-studio", ["Stock User"], 0),
+            ("permission-center", ["Accounts Manager"], 0),
+            ("permission-center", ["System Manager"], 3),
+        ]
+        for page_name, roles, expected_tier in tier_cases:
+            with self.subTest(page=page_name, roles=roles):
+                with (
+                    patch.object(authorization_service, "_load_permission_groups_runtime", return_value=[]),
+                    patch.object(authorization_service, "_get_user_role_profile_names", return_value=set()),
+                    patch.object(authorization_service.frappe, "get_roles", return_value=roles),
+                    patch.object(authorization_service, "_get_page_baseline_roles", return_value=set()),
+                ):
+                    actual_tier = authorization_service.get_user_page_tier(
+                        page_name, user="tier.probe@example.invalid"
+                    )
+                    self.assertEqual(actual_tier, expected_tier)
+                    self.assertEqual(
+                        authorization_service.can_access_page(
+                            page_name, "read", user="tier.probe@example.invalid"
+                        ),
+                        expected_tier >= 1,
+                    )
 
 
 if __name__ == "__main__":
