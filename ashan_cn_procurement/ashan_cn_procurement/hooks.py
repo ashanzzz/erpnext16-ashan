@@ -19,8 +19,6 @@ app_include_css = [
     "/assets/ashan_cn_procurement/css/qifu_billing_workbench.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/jizhong_billing_workbench.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/procurement_workbench.css?v=20261202.02",
-    "/assets/ashan_cn_procurement/css/stock_issue_workbench.css?v=20261125.01",
-    "/assets/ashan_cn_procurement/css/stock_ledger_workbench.css?v=20261125.01",
 ]
 
 # Load only capabilities that are genuinely shared across Desk.

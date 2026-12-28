@@ -11,7 +11,6 @@ frappe.pages['stock-issue-workbench'].on_page_load = function (wrapper) {
     Promise.resolve(
         frappe.require([
             '/assets/ashan_cn_procurement/css/ashan_ui_kit.css',
-            '/assets/ashan_cn_procurement/css/stock_issue_workbench.css',
             '/assets/ashan_cn_procurement/js/ashan_ui_kit.js',
         ])
     ).then(() => {
@@ -22,6 +21,12 @@ frappe.pages['stock-issue-workbench'].on_page_load = function (wrapper) {
 frappe.pages['stock-issue-workbench'].on_page_show = function (wrapper) {
     if (wrapper.stock_issue_wb) {
         wrapper.stock_issue_wb.show();
+    }
+};
+
+frappe.pages['stock-issue-workbench'].on_page_hide = function (wrapper) {
+    if (wrapper.stock_issue_wb) {
+        wrapper.stock_issue_wb.destroy();
     }
 };
 
@@ -53,8 +58,43 @@ class AshanStockIssueWorkbench {
             departments: [],
             purposes: []
         };
+        this._searchTimer = null;
+        this._isCancelling = false;
+        this._onContextChanged = null;
         
         this.init();
+        this._skipInitialShow = true;
+    }
+
+    esc(v) {
+        if (window.AshanUI && typeof window.AshanUI.escapeHtml === 'function') {
+            return window.AshanUI.escapeHtml(v);
+        }
+        if (window.frappe && frappe.utils && typeof frappe.utils.escape_html === 'function') {
+            return frappe.utils.escape_html(String(v == null ? '' : v));
+        }
+        return String(v == null ? '' : v);
+    }
+
+    destroy() {
+        this._skipInitialShow = false;
+        if (this._searchTimer) {
+            clearTimeout(this._searchTimer);
+            this._searchTimer = null;
+        }
+        if (this._onContextChanged) {
+            document.removeEventListener("ashan-work-context-changed", this._onContextChanged);
+            this._onContextChanged = null;
+        }
+        $(document).off('.stock_issue .si_suggest_dismiss');
+        $(window).off('.stock_issue');
+        if (this.$body) {
+            this.$body.off('.stock_issue');
+        }
+        if (this.$company_select) this.$company_select.off('.stock_issue');
+        if (this.$warehouse_select) this.$warehouse_select.off('.stock_issue');
+        if (this.$search_input) this.$search_input.off('.stock_issue');
+        $('.si-suggest-box').remove();
     }
 
     init() {
@@ -67,16 +107,23 @@ class AshanStockIssueWorkbench {
 
     show() {
         this.ensure_kpi_dom();
+        this.bind_events();
         const current_ctx_company = window.AshanWorkContext ? window.AshanWorkContext.getCompany() : null;
-        if (current_ctx_company && current_ctx_company !== 'All' && current_ctx_company !== this.company) {
+        const compChanged = Boolean(current_ctx_company && current_ctx_company !== 'All' && current_ctx_company !== this.company);
+        if (compChanged) {
             this.company = current_ctx_company;
             if (this.$company_select) this.$company_select.val(this.company);
             this.selected_inventory_items.clear();
             this.render_floating_cart();
+            this._skipInitialShow = false;
             this.load_meta().then(() => this.refresh_all());
-        } else {
-            this.refresh_all();
+            return;
         }
+        if (this._skipInitialShow) {
+            this._skipInitialShow = false;
+            return;
+        }
+        this.refresh_all();
     }
 
     ensure_kpi_dom() {
@@ -243,23 +290,34 @@ class AshanStockIssueWorkbench {
     }
 
     render_meta_options() {
+        const esc = (v) => this.esc(v);
         let comp_html = '';
         (this.meta.companies || []).forEach(c => {
-            comp_html += `<option value="${c}" ${c === this.company ? 'selected' : ''}>${c}</option>`;
+            comp_html += `<option value="${esc(c)}" ${c === this.company ? 'selected' : ''}>${esc(c)}</option>`;
         });
         this.$company_select.html(comp_html);
 
         let wh_html = '<option value="">全部发货仓库</option>';
         (this.meta.warehouses || []).forEach(w => {
-            wh_html += `<option value="${w.name}">${w.warehouse_name || w.name}</option>`;
+            wh_html += `<option value="${esc(w.name)}">${esc(w.warehouse_name || w.name)}</option>`;
         });
         this.$warehouse_select.html(wh_html);
     }
 
     bind_events() {
         const self = this;
+        if (this.$body) {
+            this.$body.off('.stock_issue');
+        }
+        if (this.$company_select) this.$company_select.off('.stock_issue');
+        if (this.$warehouse_select) this.$warehouse_select.off('.stock_issue');
+        if (this.$search_input) this.$search_input.off('.stock_issue');
+
         // Global AshanWorkContext listener
-        document.addEventListener("ashan-work-context-changed", (event) => {
+        if (this._onContextChanged) {
+            document.removeEventListener("ashan-work-context-changed", this._onContextChanged);
+        }
+        this._onContextChanged = (event) => {
             const selectedCompany = event.detail?.company;
             if (selectedCompany && selectedCompany !== 'All' && selectedCompany !== self.company) {
                 self.company = selectedCompany;
@@ -267,9 +325,10 @@ class AshanStockIssueWorkbench {
                 self.render_floating_cart();
                 self.load_meta().then(() => self.refresh_all());
             }
-        });
+        };
+        document.addEventListener("ashan-work-context-changed", this._onContextChanged);
 
-        this.$company_select.on('change', function () {
+        this.$company_select.on('change.stock_issue', function () {
             self.company = $(this).val();
             if (window.AshanWorkContext) window.AshanWorkContext.setCompany(self.company);
             self.selected_inventory_items.clear();
@@ -277,7 +336,7 @@ class AshanStockIssueWorkbench {
             self.load_meta().then(() => self.refresh_all());
         });
 
-        this.$body.find('.si-view-switch-btn').on('click', function () {
+        this.$body.on('click.stock_issue', '.si-view-switch-btn', function () {
             $(this).siblings().removeClass('active');
             $(this).addClass('active');
             self.view_mode = $(this).data('mode');
@@ -296,7 +355,7 @@ class AshanStockIssueWorkbench {
             self.render_floating_cart();
         });
 
-        this.$body.find('.si-status-segments .ashan-segment-btn').on('click', function () {
+        this.$body.on('click.stock_issue', '.si-status-segments .ashan-segment-btn', function () {
             $(this).siblings().removeClass('active');
             $(this).addClass('active');
             self.status_filter = $(this).data('status');
@@ -304,20 +363,20 @@ class AshanStockIssueWorkbench {
             self.load_data();
         });
 
-        this.$body.find('.si-inv-stock-segments .ashan-segment-btn').on('click', function () {
+        this.$body.on('click.stock_issue', '.si-inv-stock-segments .ashan-segment-btn', function () {
             $(this).siblings().removeClass('active');
             $(this).addClass('active');
             self.inv_stock_filter = $(this).data('stock');
             self.apply_inventory_filter();
         });
 
-        this.$body.find('.si-kpi-card-month-issue, .si-kpi-card-today-issue').on('click', function () {
+        this.$body.on('click.stock_issue', '.si-kpi-card-month-issue, .si-kpi-card-today-issue', function () {
             if (self.view_mode !== 'vouchers') {
                 self.$body.find('.si-view-switch-btn[data-mode="vouchers"]').click();
             }
         });
 
-        this.$body.find('.si-period-capsules .si-period-btn').on('click', function () {
+        this.$body.on('click.stock_issue', '.si-period-capsules .si-period-btn', function () {
             $(this).siblings().removeClass('active');
             $(this).addClass('active');
             self.period_filter = $(this).data('period');
@@ -325,23 +384,22 @@ class AshanStockIssueWorkbench {
             self.refresh_all();
         });
 
-        this.$warehouse_select.on('change', function () {
+        this.$warehouse_select.on('change.stock_issue', function () {
             self.warehouse_filter = $(this).val();
             self.page_index = 1;
             self.load_data();
         });
 
-        let search_timer = null;
-        this.$search_input.on('input', function () {
-            clearTimeout(search_timer);
-            search_timer = setTimeout(() => {
+        this.$search_input.on('input.stock_issue', function () {
+            clearTimeout(self._searchTimer);
+            self._searchTimer = setTimeout(() => {
                 self.search_text = $(this).val();
                 self.page_index = 1;
                 self.load_data();
             }, 250);
         });
 
-        this.$body.find('.si-reset-filter-btn').on('click', function () {
+        this.$body.on('click.stock_issue', '.si-reset-filter-btn', function () {
             self.status_filter = 'all';
             self.period_filter = 'month';
             self.inv_stock_filter = 'all';
@@ -361,8 +419,8 @@ class AshanStockIssueWorkbench {
             self.refresh_all();
         });
 
-        this.$body.find('.si-refresh-btn').on('click', () => this.refresh_all());
-        this.$body.find('.si-quick-issue-btn').on('click', () => {
+        this.$body.on('click.stock_issue', '.si-refresh-btn', () => this.refresh_all());
+        this.$body.on('click.stock_issue', '.si-quick-issue-btn', () => {
             if (this.view_mode === 'inventory' && this.selected_inventory_items.size > 0) {
                 this.open_quick_issue_dialog(Array.from(this.selected_inventory_items.values()));
             } else {
@@ -503,7 +561,7 @@ class AshanStockIssueWorkbench {
                 <tr>
                     <td colspan="10" class="si-empty-box">
                         <div class="si-empty-title si-empty-title-danger">加载失败</div>
-                        <div class="si-empty-desc">${e.message || '请稍后重试'}</div>
+                        <div class="si-empty-desc">${this.esc(e.message || '请稍后重试')}</div>
                     </td>
                 </tr>
             `);
@@ -511,6 +569,7 @@ class AshanStockIssueWorkbench {
     }
 
     render_vouchers_rows(records) {
+        const esc = (v) => this.esc(v);
         const count = records ? records.length : 0;
         this.$body.find('.si-view-badge').text(`共 ${count} 笔出库单据`);
 
@@ -537,27 +596,27 @@ class AshanStockIssueWorkbench {
                 <tr class="${row_class}">
                     <td class="si-v-seq">${idx + 1}</td>
                     <td class="si-v-code">
-                        <a href="javascript:void(0)" class="si-link si-voucher-link" data-name="${r.name}">${r.name}</a>
+                        <a href="javascript:void(0)" class="si-link si-voucher-link" data-name="${esc(r.name)}">${esc(r.name)}</a>
                     </td>
-                    <td>${r.posting_date} ${r.posting_time || ''}</td>
+                    <td>${esc(r.posting_date)} ${esc(r.posting_time || '')}</td>
                     <td>
-                        <span class="si-status-badge ${status_class}">${r.status_label}</span>
+                        <span class="si-status-badge ${status_class}">${esc(r.status_label)}</span>
                     </td>
-                    <td>${r.s_warehouse || '-'}</td>
+                    <td>${esc(r.s_warehouse || '-')}</td>
                     <td>
-                        <span class="si-item-title">${r.purpose_label || r.purpose}</span>
-                        ${r.remarks ? `<div class="si-item-remarks">${r.remarks}</div>` : ''}
+                        <span class="si-item-title">${esc(r.purpose_label || r.purpose)}</span>
+                        ${r.remarks ? `<div class="si-item-remarks">${esc(r.remarks)}</div>` : ''}
                     </td>
                     <td>
-                        <div class="si-item-summary">${r.items_summary || '-'}</div>
+                        <div class="si-item-summary">${esc(r.items_summary || '-')}</div>
                     </td>
-                    <td class="si-qty-out">${r.qty_display || `-${(flt(r.total_qty) || 0).toFixed(2)} ${r.stock_uom || 'Nos'}`}</td>
+                    <td class="si-qty-out">${esc(r.qty_display || `-${(flt(r.total_qty) || 0).toFixed(2)} ${r.stock_uom || 'Nos'}`)}</td>
                     <td class="si-text-right">
-                        <span class="si-stock-text" title="${r.current_stock_tooltip || ''}">${r.current_stock_display || '-'}</span>
+                        <span class="si-stock-text" title="${esc(r.current_stock_tooltip || '')}">${esc(r.current_stock_display || '-')}</span>
                     </td>
                     <td class="si-text-center">
-                        <button type="button" class="btn btn-xs btn-default si-view-detail-btn" data-name="${r.name}">查看明细</button>
-                        ${r.docstatus === 1 ? `<button type="button" class="btn btn-xs btn-default si-cancel-btn si-btn-danger-text" data-name="${r.name}">作废</button>` : ''}
+                        <button type="button" class="btn btn-xs btn-default si-view-detail-btn" data-name="${esc(r.name)}">查看明细</button>
+                        ${r.docstatus === 1 ? `<button type="button" class="btn btn-xs btn-default si-cancel-btn si-btn-danger-text" data-name="${esc(r.name)}">作废</button>` : ''}
                     </td>
                 </tr>
             `;
@@ -634,7 +693,7 @@ class AshanStockIssueWorkbench {
                 <tr>
                     <td colspan="9" class="si-empty-box">
                         <div class="si-empty-title si-empty-title-danger">库存查询失败</div>
-                        <div class="si-empty-desc">${e.message || '请稍后重试'}</div>
+                        <div class="si-empty-desc">${this.esc(e.message || '请稍后重试')}</div>
                     </td>
                 </tr>
             `);
@@ -649,6 +708,7 @@ class AshanStockIssueWorkbench {
 
     apply_inventory_filter() {
         const self = this;
+        const esc = (v) => this.esc(v);
         let records = (this.raw_inventory_records || []).slice();
         if (this.inv_stock_filter === 'in_stock') {
             records = records.filter(r => (flt(r.actual_qty) || 0) > 0);
@@ -679,24 +739,24 @@ class AshanStockIssueWorkbench {
             const avail = flt(r.actual_qty) || 0;
 
             rows_html += `
-                <tr class="${row_class}" data-key="${key}" data-code="${r.item_code}" data-name="${r.item_name || ''}" data-desc="${r.description || ''}" data-uom="${r.stock_uom || 'Nos'}" data-wh="${r.warehouse}" data-avail="${avail}">
+                <tr class="${row_class}" data-key="${esc(key)}" data-code="${esc(r.item_code)}" data-name="${esc(r.item_name || '')}" data-desc="${esc(r.description || '')}" data-uom="${esc(r.stock_uom || 'Nos')}" data-wh="${esc(r.warehouse)}" data-avail="${avail}">
                     <td class="si-checkbox-cell si-i-check">
                         <input type="checkbox" class="si-checkbox-input si-row-inventory-check" ${is_selected ? 'checked' : ''} />
                     </td>
                     <td class="si-i-seq">${idx + 1}</td>
                     <td class="si-i-code">
-                        <strong class="si-link si-inventory-item-code">${r.item_code}</strong>
+                        <strong class="si-link si-inventory-item-code">${esc(r.item_code)}</strong>
                     </td>
                     <td>
-                        <span class="si-item-title">${r.item_name || r.item_code}</span>
+                        <span class="si-item-title">${esc(r.item_name || r.item_code)}</span>
                     </td>
                     <td>
-                        <span class="si-row-spec-text">${r.description || '-'}</span>
+                        <span class="si-row-spec-text">${esc(r.description || '-')}</span>
                     </td>
-                    <td>${r.item_group || '-'}</td>
-                    <td>${r.warehouse_name || r.warehouse}</td>
+                    <td>${esc(r.item_group || '-')}</td>
+                    <td>${esc(r.warehouse_name || r.warehouse)}</td>
                     <td class="si-text-right">
-                        <span class="si-stock-text ${avail <= 0 ? 'zero' : ''}">${avail.toFixed(2)} ${r.stock_uom || 'Nos'}</span>
+                        <span class="si-stock-text ${avail <= 0 ? 'zero' : ''}">${avail.toFixed(2)} ${esc(r.stock_uom || 'Nos')}</span>
                     </td>
                     <td class="si-text-center">
                         <button type="button" class="btn btn-xs btn-default si-single-issue-btn">领料出库</button>
@@ -779,13 +839,15 @@ class AshanStockIssueWorkbench {
         this.$table_body.find('.si-single-issue-btn').off('click').on('click', function (e) {
             e.stopPropagation();
             const $tr = $(this).closest('tr');
+            const avail = flt($tr.data('avail'));
             self.open_quick_issue_dialog([{
                 item_code: $tr.data('code'),
+                actual_qty: avail,
+                available_qty: avail,
                 item_name: $tr.data('name'),
                 description: $tr.data('desc'),
                 stock_uom: $tr.data('uom'),
                 warehouse: $tr.data('wh'),
-                available_qty: flt($tr.data('avail')),
                 qty: ''
             }]);
         });
@@ -834,7 +896,7 @@ class AshanStockIssueWorkbench {
         const items_array = Array.from(this.selected_inventory_items.values());
         let tags_html = '';
         items_array.slice(0, 3).forEach(it => {
-            tags_html += `<span class="si-cart-tag">${it.item_name || it.item_code} (${it.actual_qty} ${it.stock_uom})</span>`;
+            tags_html += `<span class="si-cart-tag">${this.esc(it.item_name || it.item_code)} (${flt(it.actual_qty)} ${this.esc(it.stock_uom)})</span>`;
         });
         if (items_array.length > 3) {
             tags_html += `<span class="si-cart-tag">+${items_array.length - 3}...</span>`;
@@ -884,11 +946,12 @@ class AshanStockIssueWorkbench {
             } catch (e) {}
         }
 
+        const esc = (v) => this.esc(v);
         const today = frappe.datetime.get_today();
 
         let wh_options = '';
         (this.meta.warehouses || []).forEach(w => {
-            wh_options += `<option value="${w.name}">${w.warehouse_name || w.name}</option>`;
+            wh_options += `<option value="${esc(w.name)}">${esc(w.warehouse_name || w.name)}</option>`;
         });
 
         const modal_html = `
@@ -897,7 +960,7 @@ class AshanStockIssueWorkbench {
                     <div class="si-modal-header">
                         <div class="si-modal-title">
                             <span>新建材料出库单</span>
-                            <span class="si-modal-company-tag">· ${this.company}</span>
+                            <span class="si-modal-company-tag">· ${esc(this.company)}</span>
                         </div>
                         <button type="button" class="si-modal-close-btn">✕</button>
                     </div>
@@ -981,22 +1044,24 @@ class AshanStockIssueWorkbench {
 
         function add_item_row(item_code = '', item_name = '', description = '', stock_uom = 'Nos', available_qty = 0, qty = 1) {
             const row_idx = $items_body.children().length + 1;
+            const canonicalAvail = flt(available_qty) || 0;
+            const safeUom = stock_uom || 'Nos';
             const tr = `
-                <tr class="si-item-row">
+                <tr class="si-item-row" data-avail="${canonicalAvail}">
                     <td class="si-row-idx">${row_idx}</td>
                     <td>
                         <div class="si-relative-box">
-                            <input type="text" class="si-form-control si-row-item-input" value="${item_code ? `${item_name || item_code} (${item_code})` : ''}" placeholder="点击挑选实存物料或搜索..." data-code="${item_code}" data-name="${item_name}" data-uom="${stock_uom}" />
+                            <input type="text" class="si-form-control si-row-item-input" value="${item_code ? esc(`${item_name || item_code} (${item_code})`) : ''}" placeholder="点击挑选实存物料或搜索..." data-code="${esc(item_code)}" data-name="${esc(item_name)}" data-uom="${esc(safeUom)}" />
                         </div>
                     </td>
-                    <td class="si-row-spec si-row-spec-text">${description || '-'}</td>
+                    <td class="si-row-spec si-row-spec-text">${esc(description || '-')}</td>
                     <td class="si-text-right">
-                        <span class="si-stock-text ${available_qty <= 0 ? 'si-stock-text-low' : ''} si-row-stock-text si-stock-text-clickable" data-avail="${available_qty}" title="点击可一键自动填入最大可用库存">${(flt(available_qty) || 0).toFixed(2)} ${stock_uom}</span>
+                        <span class="si-stock-text ${canonicalAvail <= 0 ? 'si-stock-text-low' : ''} si-row-stock-text si-stock-text-clickable" data-avail="${canonicalAvail}" title="点击可一键自动填入最大可用库存">${canonicalAvail.toFixed(2)} ${esc(safeUom)}</span>
                     </td>
                     <td class="si-text-right">
                         <div class="si-relative-box">
-                            <input type="number" step="any" min="0.001" class="si-form-control si-row-qty si-qty-input" value="${qty}" />
-                            <span class="si-row-uom-label si-row-uom-text">${stock_uom}</span>
+                            <input type="number" step="any" min="0.001" class="si-form-control si-row-qty si-qty-input" value="${esc(qty)}" />
+                            <span class="si-row-uom-label si-row-uom-text">${esc(safeUom)}</span>
                             <div class="si-stock-warning"></div>
                         </div>
                     </td>
@@ -1006,6 +1071,8 @@ class AshanStockIssueWorkbench {
                 </tr>
             `;
             const $tr = $(tr).appendTo($items_body);
+            $tr.data('avail', canonicalAvail);
+            $tr.find('.si-row-stock-text').data('avail', canonicalAvail);
             bind_row_events($tr);
             validate_row($tr);
             update_totals();
@@ -1202,10 +1269,10 @@ class AshanStockIssueWorkbench {
                 const item_el = $(`
                     <div class="si-suggest-item">
                         <div class="si-suggest-item-left">
-                            <span class="si-suggest-code">${it.item_code}</span>
-                            <span class="si-suggest-name">${it.item_name || ''} ${it.description ? `· ${it.description}` : ''}</span>
+                            <span class="si-suggest-code">${esc(it.item_code)}</span>
+                            <span class="si-suggest-name">${esc(it.item_name || '')} ${it.description ? `· ${esc(it.description)}` : ''}</span>
                         </div>
-                        <span class="si-suggest-stock ${avail <= 0 ? 'zero' : ''}">${avail.toFixed(2)} ${it.stock_uom || 'Nos'}</span>
+                        <span class="si-suggest-stock ${avail <= 0 ? 'zero' : ''}">${avail.toFixed(2)} ${esc(it.stock_uom || 'Nos')}</span>
                     </div>
                 `).appendTo(box);
 
@@ -1221,7 +1288,8 @@ class AshanStockIssueWorkbench {
 
                     const $badge = $tr.find('.si-row-stock-text');
                     $badge.text(`${avail.toFixed(2)} ${it.stock_uom || 'Nos'}`);
-                    $badge.data('avail', avail);
+                    $badge.data('avail', avail).attr('data-avail', avail);
+                    $tr.data('avail', avail).attr('data-avail', avail);
                     $badge.toggleClass('si-stock-text-low', avail <= 0);
 
                     const $qty = $tr.find('.si-row-qty');
@@ -1246,6 +1314,7 @@ class AshanStockIssueWorkbench {
             });
         }
 
+        let isOpeningPicker = false;
         function open_warehouse_stock_picker() {
             const warehouse = $modal.find('.si-dialog-warehouse').val();
             const target_company = self.$company_select ? (self.$company_select.val() || self.company) : self.company;
@@ -1254,6 +1323,10 @@ class AshanStockIssueWorkbench {
                 frappe.msgprint('请先选择具体的出库发货仓库！');
                 return;
             }
+            if (isOpeningPicker) return;
+            isOpeningPicker = true;
+            const $pickerBtn = $modal.find('.si-open-picker-btn');
+            $pickerBtn.prop('disabled', true);
 
             frappe.call({
                 method: 'ashan_cn_procurement.ashan_cn_procurement.page.stock_issue_workbench.stock_issue_workbench.get_warehouse_stock_items',
@@ -1261,10 +1334,18 @@ class AshanStockIssueWorkbench {
                     company: target_company,
                     warehouse: warehouse,
                     only_positive_stock: 1
-                }
+                },
+                error: () => {
+                    frappe.msgprint('查询仓库现存物料失败，请稍后重试！');
+                },
             }).then(res => {
                 const stock_items = res.message || [];
                 render_picker_dialog(stock_items, warehouse, target_company);
+            }).catch(() => {
+                frappe.msgprint('查询仓库现存物料失败，请稍后重试！');
+            }).finally(() => {
+                isOpeningPicker = false;
+                $pickerBtn.prop('disabled', false);
             });
         }
 
@@ -1273,16 +1354,16 @@ class AshanStockIssueWorkbench {
             stock_items.forEach((it, i) => {
                 const avail = flt(it.actual_qty) || 0;
                 rows_html += `
-                    <tr class="si-picker-row" data-code="${it.item_code}" data-name="${it.item_name || ''}" data-desc="${it.description || ''}">
+                    <tr class="si-picker-row" data-code="${esc(it.item_code)}" data-name="${esc(it.item_name || '')}" data-desc="${esc(it.description || '')}">
                         <td class="si-col-idx">${i + 1}</td>
-                        <td><strong class="si-link">${it.item_code}</strong></td>
-                        <td>${it.item_name || '-'}</td>
-                        <td class="si-row-spec-text">${it.description || '-'}</td>
+                        <td><strong class="si-link">${esc(it.item_code)}</strong></td>
+                        <td>${esc(it.item_name || '-')}</td>
+                        <td class="si-row-spec-text">${esc(it.description || '-')}</td>
                         <td class="si-text-right">
-                            <span class="si-stock-text">${avail.toFixed(2)} ${it.stock_uom || 'Nos'}</span>
+                            <span class="si-stock-text">${avail.toFixed(2)} ${esc(it.stock_uom || 'Nos')}</span>
                         </td>
                         <td class="si-text-right">
-                            <input type="number" step="any" min="0" max="${avail}" class="si-form-control si-picker-qty-input" placeholder="0.00" data-code="${it.item_code}" data-name="${it.item_name || ''}" data-desc="${it.description || ''}" data-uom="${it.stock_uom || 'Nos'}" data-avail="${avail}" />
+                            <input type="number" step="any" min="0" max="${avail}" class="si-form-control si-picker-qty-input" placeholder="0.00" data-code="${esc(it.item_code)}" data-name="${esc(it.item_name || '')}" data-desc="${esc(it.description || '')}" data-uom="${esc(it.stock_uom || 'Nos')}" data-avail="${avail}" />
                         </td>
                         <td class="si-text-center">
                             <button type="button" class="btn btn-xs btn-default si-picker-fill-max-btn" data-max="${avail}">领完</button>
@@ -1308,7 +1389,7 @@ class AshanStockIssueWorkbench {
                         <div class="si-modal-header">
                             <div class="si-modal-title">
                                 <span>仓库现存物料挑选</span>
-                                <span class="si-modal-company-tag">· ${warehouse}</span>
+                                <span class="si-modal-company-tag">· ${esc(warehouse)}</span>
                             </div>
                             <button type="button" class="si-modal-close-btn si-picker-close-btn">✕</button>
                         </div>
@@ -1395,7 +1476,8 @@ class AshanStockIssueWorkbench {
                             $target_row.find('.si-row-spec').text(desc || '-');
                             $target_row.find('.si-row-uom-label').text(uom);
                             const $badge = $target_row.find('.si-row-stock-text');
-                            $badge.text(`${avail.toFixed(2)} ${uom}`).data('avail', avail);
+                            $badge.text(`${avail.toFixed(2)} ${uom}`).data('avail', avail).attr('data-avail', avail);
+                            $target_row.data('avail', avail).attr('data-avail', avail);
                             $target_row.find('.si-row-qty').val(qty);
                             validate_row($target_row);
                         } else {
@@ -1431,7 +1513,7 @@ class AshanStockIssueWorkbench {
             }
             prefill_items.forEach(it => {
                 const item_qty = flt(it.qty) > 0 ? flt(it.qty) : 1.0;
-                add_item_row(it.item_code, it.item_name, it.description, it.stock_uom, it.actual_qty, item_qty);
+                add_item_row(it.item_code, it.item_name, it.description, it.stock_uom, flt(it.actual_qty ?? it.available_qty), item_qty);
             });
         } else if (saved_draft && saved_draft.items && saved_draft.items.length > 0) {
             if (saved_draft.warehouse && valid_whs.includes(saved_draft.warehouse)) {
@@ -1468,7 +1550,8 @@ class AshanStockIssueWorkbench {
         $modal.find('.si-dialog-warehouse').on('change', async function () {
             const wh = $(this).val();
             $items_body.find('.si-item-row').each(async function () {
-                const code = $(this).find('.si-row-item-input').data('code');
+                const $row = $(this);
+                const code = $row.find('.si-row-item-input').data('code');
                 if (code) {
                     try {
                         const bal_res = await frappe.call({
@@ -1480,12 +1563,13 @@ class AshanStockIssueWorkbench {
                             }
                         });
                         if (bal_res && bal_res.message) {
-                            const bal = bal_res.message.actual_qty || 0;
+                            const bal = flt(bal_res.message.actual_qty) || 0;
                             const uom = bal_res.message.stock_uom || 'Nos';
-                            const $badge = $(this).find('.si-row-stock-text');
-                            $badge.text(`${bal.toFixed(2)} ${uom}`).data('avail', bal);
+                            const $badge = $row.find('.si-row-stock-text');
+                            $badge.text(`${bal.toFixed(2)} ${uom}`).data('avail', bal).attr('data-avail', bal);
+                            $row.data('avail', bal).attr('data-avail', bal);
                             $badge.toggleClass('si-stock-text-low', bal <= 0);
-                            validate_row($(this));
+                            validate_row($row);
                             update_totals();
                         }
                     } catch (e) {}
@@ -1494,7 +1578,9 @@ class AshanStockIssueWorkbench {
             save_draft_debounced();
         });
 
+        let isSubmittingIssue = false;
         $modal.find('.si-dialog-submit-btn').on('click', async function () {
+            if (isSubmittingIssue) return;
             const warehouse = $modal.find('.si-dialog-warehouse').val();
             const posting_date = $modal.find('.si-dialog-posting-date').val();
             const purpose = $modal.find('.si-dialog-purpose').val();
@@ -1534,6 +1620,7 @@ class AshanStockIssueWorkbench {
             }
 
             const $btn = $(this);
+            isSubmittingIssue = true;
             $btn.prop('disabled', true).text('正在提交出库...');
 
             const target_company = self.$company_select ? (self.$company_select.val() || self.company) : self.company;
@@ -1563,10 +1650,14 @@ class AshanStockIssueWorkbench {
                     $('.si-suggest-box').remove();
                     $modal.remove();
                     self.refresh_all();
+                } else {
+                    isSubmittingIssue = false;
+                    $btn.prop('disabled', false).text('立即出库');
                 }
             } catch (e) {
                 console.error('Failed to create stock issue:', e);
                 frappe.msgprint(e.message || '出库提交失败，请检查网络或发货仓可用库存！');
+                isSubmittingIssue = false;
                 $btn.prop('disabled', false).text('立即出库');
             }
         });
@@ -1588,16 +1679,17 @@ class AshanStockIssueWorkbench {
     }
 
     render_detail_modal(doc) {
+        const esc = (v) => this.esc(v);
         let items_html = '';
         (doc.items || []).forEach((it, i) => {
             items_html += `
                 <tr>
                     <td class="si-row-idx">${i + 1}</td>
-                    <td><span class="si-row-item-code">${it.item_code}</span></td>
-                    <td>${it.item_name || '-'}</td>
-                    <td class="si-row-spec-text">${it.description || '-'}</td>
-                    <td>${it.s_warehouse || '-'}</td>
-                    <td class="si-qty-out">-${(flt(it.qty) || 0).toFixed(2)} ${it.stock_uom || 'Nos'}</td>
+                    <td><span class="si-row-item-code">${esc(it.item_code)}</span></td>
+                    <td>${esc(it.item_name || '-')}</td>
+                    <td class="si-row-spec-text">${esc(it.description || '-')}</td>
+                    <td>${esc(it.s_warehouse || '-')}</td>
+                    <td class="si-qty-out">-${(flt(it.qty) || 0).toFixed(2)} ${esc(it.stock_uom || 'Nos')}</td>
                 </tr>
             `;
         });
@@ -1609,17 +1701,17 @@ class AshanStockIssueWorkbench {
                 <div class="si-modal-dialog">
                     <div class="si-modal-header">
                         <div class="si-modal-title">
-                            <span>材料出库单明细 · ${doc.name}</span>
-                            <span class="si-status-badge ${status_badge} si-status-badge-inline">${doc.status_label}</span>
+                            <span>材料出库单明细 · ${esc(doc.name)}</span>
+                            <span class="si-status-badge ${status_badge} si-status-badge-inline">${esc(doc.status_label)}</span>
                         </div>
                         <button type="button" class="si-modal-close-btn">✕</button>
                     </div>
                     <div class="si-modal-body">
                         <div class="si-detail-grid">
-                            <div><span class="si-detail-label">所属公司：</span><strong>${doc.company}</strong></div>
-                            <div><span class="si-detail-label">记账时间：</span><strong>${doc.posting_date} ${doc.posting_time || ''}</strong></div>
-                            <div><span class="si-detail-label">业务性质：</span><strong>${doc.purpose_label || doc.purpose}</strong></div>
-                            <div><span class="si-detail-label">领料说明：</span><strong>${doc.remarks || '-'}</strong></div>
+                            <div><span class="si-detail-label">所属公司：</span><strong>${esc(doc.company)}</strong></div>
+                            <div><span class="si-detail-label">记账时间：</span><strong>${esc(doc.posting_date)} ${esc(doc.posting_time || '')}</strong></div>
+                            <div><span class="si-detail-label">业务性质：</span><strong>${esc(doc.purpose_label || doc.purpose)}</strong></div>
+                            <div><span class="si-detail-label">领料说明：</span><strong>${esc(doc.remarks || '-')}</strong></div>
                         </div>
 
                         <div class="si-section-title si-section-header">出库物料清单</div>
@@ -1660,14 +1752,17 @@ class AshanStockIssueWorkbench {
 
         const self = this;
         $modal.find('.si-reenter-btn').on('click', function () {
-            frappe.confirm(`确定要冲销出库单 <strong>${doc.name}</strong> 并重新录入吗？<br><span class="text-muted text-xs">执行后原出库单将即刻撤回，原出库明细将自动载入录单窗口以便您快速修改并重新提交。</span>`, async function () {
+            const $reBtn = $(this);
+            if ($reBtn.prop('disabled') || self._isCancelling) return;
+            frappe.confirm(`确定要冲销出库单 <strong>${esc(doc.name)}</strong> 并重新录入吗？<br><span class="text-muted text-xs">执行后原出库单将即刻撤回，原出库明细将自动载入录单窗口以便您快速修改并重新提交。</span>`, async function () {
+                self._isCancelling = true;
+                $reBtn.prop('disabled', true);
                 try {
                     frappe.dom.freeze('正在冲销原出库单...');
                     const res = await frappe.call({
                         method: 'ashan_cn_procurement.ashan_cn_procurement.page.stock_issue_workbench.stock_issue_workbench.cancel_stock_issue',
                         args: { voucher_no: doc.name, reason: '冲销更正重新录入' }
                     });
-                    frappe.dom.unfreeze();
                     if (res && res.message) {
                         $modal.remove();
                         frappe.show_alert({ message: '原出库单已成功冲销！已为您载入明细。', indicator: 'green' }, 3);
@@ -1686,8 +1781,11 @@ class AshanStockIssueWorkbench {
                         self.open_quick_issue_dialog(prefill);
                     }
                 } catch (e) {
-                    frappe.dom.unfreeze();
                     frappe.msgprint('冲销失败：' + (e.message || ''));
+                } finally {
+                    self._isCancelling = false;
+                    $reBtn.prop('disabled', false);
+                    frappe.dom.unfreeze();
                 }
             });
         });
@@ -1700,7 +1798,9 @@ class AshanStockIssueWorkbench {
 
     cancel_voucher(voucher_no) {
         const self = this;
-        frappe.confirm(`确定要作废出库单 <strong>${voucher_no}</strong> 吗？作废后出库物料将即刻回滚恢复至发货仓账面库存！`, async function () {
+        if (this._isCancelling) return;
+        frappe.confirm(`确定要作废出库单 <strong>${this.esc(voucher_no)}</strong> 吗？作废后出库物料将即刻回滚恢复至发货仓账面库存！`, async function () {
+            self._isCancelling = true;
             try {
                 const res = await frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.stock_issue_workbench.stock_issue_workbench.cancel_stock_issue',
@@ -1712,6 +1812,8 @@ class AshanStockIssueWorkbench {
                 }
             } catch (e) {
                 frappe.msgprint('作废失败：' + (e.message || ''));
+            } finally {
+                self._isCancelling = false;
             }
         });
     }
