@@ -14,6 +14,10 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
     let employee_type_filter = "全部";
     let selected_employees = new Set();
     let current_records = [];
+    let _initialLoadDone = false;
+    let _skipInitialShow = false;
+    let _isLoading = false;
+    let _isSubmitting = false;
 
     // 渲染骨架
     const $container = $(`
@@ -119,10 +123,12 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
 
     // 加载数据
     function load_data() {
+        if (_isLoading) return;
+        _isLoading = true;
         selected_employees.clear();
         update_batch_bar();
 
-        $("#emp-table-body").html('<tr><td colspan="15" style="text-align:center; padding:30px; color:#94a3b8;">⏳ 正在加载员工档案数据...</td></tr>');
+        $("#emp-table-body").html('<tr><td colspan="15" class="ashan-text-center ashan-text-muted">正在加载员工档案数据...</td></tr>');
 
         frappe.call({
             method: 'ashan_cn_procurement.services.employee_salary_service.get_employee_profiles',
@@ -132,12 +138,20 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                 employee_type: employee_type_filter
             },
             callback: function(r) {
+                _initialLoadDone = true;
                 if (r.message) {
                     const data = r.message;
                     current_records = data.records || [];
                     render_kpi(data.kpi);
                     render_table();
                 }
+            },
+            error: function() {
+                $("#emp-table-body").html('<tr><td colspan="15" class="ashan-text-center ashan-text-red">读取员工档案数据失败，请刷新重试。</td></tr>');
+                frappe.show_alert({ message: '读取员工档案失败，请检查权限或网络后重试。', indicator: 'red' });
+            },
+            always: function() {
+                _isLoading = false;
             }
         });
     }
@@ -337,7 +351,7 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                 </div>
                 <div class="modal-form-group">
                     <label class="modal-form-label">法定退休日期</label>
-                    <input type="date" class="modal-form-input" id="m-retire-date" value="${emp.retirement_date || ''}" />
+                    <input type="date" class="modal-form-input" id="m-retire-date" value="${escape_html(emp.retirement_date || '')}" />
                 </div>
                 <div class="modal-form-group full-width">
                     <label class="modal-form-label" style="color:#15803d; border-bottom: 1px dashed #cbd5e1; padding-bottom: 4px; margin-top: 6px;">个税专项附加扣除 (元/月)</label>
@@ -396,11 +410,11 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                 </div>
                 <div class="modal-form-group">
                     <label class="modal-form-label">所属部门</label>
-                    <input type="text" class="modal-form-input" id="m-department" value="${emp.department || ''}" />
+                    <input type="text" class="modal-form-input" id="m-department" value="${escape_html(emp.department || '')}" />
                 </div>
                 <div class="modal-form-group">
                     <label class="modal-form-label">岗位职务</label>
-                    <input type="text" class="modal-form-input" id="m-job-title" value="${emp.job_title || ''}" />
+                    <input type="text" class="modal-form-input" id="m-job-title" value="${escape_html(emp.job_title || '')}" />
                 </div>
                 <div class="modal-form-group">
                     <label class="modal-form-label">计薪方式</label>
@@ -430,7 +444,7 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
         }
 
         const d = new frappe.ui.Dialog({
-            title: `✏️ 修改员工参数：${emp.employee_name} (${emp.employee_no})`,
+            title: `修改员工参数：${escape_html(emp.employee_name)} (${escape_html(emp.employee_no)})`,
             fields: [
                 {
                     fieldtype: 'HTML',
@@ -438,8 +452,9 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                     options: `<div class="modal-form-grid">${fieldsHtml}</div>`
                 }
             ],
-            primary_action_label: '💾 保存修改',
+            primary_action_label: '保存修改',
             primary_action: function() {
+                if (_isSubmitting) return;
                 let patch_data = {};
                 if (isQifu) {
                     patch_data = {
@@ -473,19 +488,31 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                     };
                 }
 
+                const $btn = d.get_primary_btn();
+                _isSubmitting = true;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.services.employee_salary_service.update_single_employee',
-                        type: 'POST',
+                    type: 'POST',
                     args: {
                         employee_name: emp_name,
                         data: patch_data
                     },
                     callback: function(res) {
                         if (res.message && res.message.success) {
-                            frappe.show_alert({ message: res.message.message, indicator: 'green' });
+                            frappe.show_alert({ message: escape_html(res.message.message), indicator: 'green' });
                             d.hide();
                             load_data();
+                        } else {
+                            frappe.msgprint((res.message && escape_html(res.message.message)) || '保存员工参数失败，请重试。');
                         }
+                    },
+                    error: function() {
+                        frappe.show_alert({ message: '保存员工参数失败，请检查权限或网络后重试。', indicator: 'red' });
+                    },
+                    always: function() {
+                        _isSubmitting = false;
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -529,7 +556,7 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
         }
 
         const d = new frappe.ui.Dialog({
-            title: `⚙️ 批量修改 ${emp_names.length} 位选中员工的参数`,
+            title: `批量修改 ${emp_names.length} 位选中员工的参数`,
             fields: [
                 {
                     label: '选择要批量修改的参数项',
@@ -546,9 +573,13 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                     description: '例如：修改基数填写 5124，修改人员类型填写 正式工，修改餐补填写 300'
                 }
             ],
-            primary_action_label: '🚀 确认批量应用',
+            primary_action_label: '确认批量应用',
             primary_action: function(values) {
-                frappe.confirm(`确定要将选中的 ${emp_names.length} 位员工的【${values.target_field}】统一修改为【${values.target_value}】吗？`, function() {
+                if (_isSubmitting) return;
+                frappe.confirm(`确定要将选中的 ${emp_names.length} 位员工的【${escape_html(values.target_field)}】统一修改为【${escape_html(values.target_value)}】吗？`, function() {
+                    const $btn = d.get_primary_btn();
+                    _isSubmitting = true;
+                    $btn.prop('disabled', true);
                     frappe.call({
                         method: 'ashan_cn_procurement.services.employee_salary_service.batch_update_employees',
                         type: 'POST',
@@ -559,10 +590,19 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
                         },
                         callback: function(res) {
                             if (res.message && res.message.success) {
-                                frappe.show_alert({ message: res.message.message, indicator: 'green' });
+                                frappe.show_alert({ message: escape_html(res.message.message), indicator: 'green' });
                                 d.hide();
                                 load_data();
+                            } else {
+                                frappe.msgprint((res.message && escape_html(res.message.message)) || '批量修改失败，请重试。');
                             }
+                        },
+                        error: function() {
+                            frappe.show_alert({ message: '批量修改失败，请检查权限或网络后重试。', indicator: 'red' });
+                        },
+                        always: function() {
+                            _isSubmitting = false;
+                            $btn.prop('disabled', false);
                         }
                     });
                 });
@@ -590,27 +630,39 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
 
     // 祺富一键全员公积金（设为最低基数）
     $container.on("click", "#btn-qifu-hf-min", function() {
+        const $btn = $(this);
+        if ($btn.prop('disabled')) return;
         frappe.confirm(
-            `<strong>【⚡ 一键全员公积金 (最低基数)】</strong><br><br>
+            `<strong>【一键全员公积金 (最低基数)】</strong><br><br>
             规则说明：<br>
             1. <strong>资格条件</strong>：仅对【社保基数 > 0】的在保员工生效，一键设为最低基数 (2320 元)；<br>
             2. <strong>未参保跳过</strong>：社保基数为 0 的人员将自动跳过并保持 0 元；<br>
-            3. <span style="color: #15803d; font-weight: 600;">系统按当前员工参保状态逐人校验，不使用任何人员姓名硬编码例外。</span><br><br>
+            3. <span class="ashan-text-green ashan-fw-600">系统按当前员工参保状态逐人校验，不使用任何人员姓名硬编码例外。</span><br><br>
             确认执行吗？`,
             function() {
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.services.employee_salary_service.set_qifu_housing_fund_batch',
                     type: 'POST',
                     args: { mode: 'min' },
                     callback: function(r) {
                         if (r.message && r.message.success) {
+                            const skipped = (r.message.skipped_no_insurance || []).map(escape_html).join(', ') || '无';
                             frappe.msgprint({
-                                title: '✅ 批处理完成',
+                                title: '批处理完成',
                                 indicator: 'green',
-                                message: r.message.message + '<br><br>未参保跳过：' + ((r.message.skipped_no_insurance || []).join(', ') || '无')
+                                message: escape_html(r.message.message) + '<br><br>未参保跳过：' + skipped
                             });
                             load_data();
+                        } else {
+                            frappe.msgprint((r.message && escape_html(r.message.message)) || '批量设置公积金失败，请重试。');
                         }
+                    },
+                    error: function() {
+                        frappe.show_alert({ message: '批量设置公积金失败，请检查权限或网络后重试。', indicator: 'red' });
+                    },
+                    always: function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -619,22 +671,34 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
 
     // 祺富一键取消全员公积金（清零）
     $container.on("click", "#btn-qifu-hf-zero", function() {
+        const $btn = $(this);
+        if ($btn.prop('disabled')) return;
         frappe.confirm(
-            `<strong>【🚫 一键取消全员公积金 (设为0)】</strong><br><br>将一键把天津祺富机械加工有限公司所有员工公积金基数清零 (0 元)。<br><br><span style="color: #15803d; font-weight: 600;">系统将按当前员工参保状态逐人校验，不使用姓名硬编码例外。</span><br><br>确认执行吗？`,
+            `<strong>【一键取消全员公积金 (设为0)】</strong><br><br>将一键把天津祺富机械加工有限公司所有员工公积金基数清零 (0 元)。<br><br><span class="ashan-text-green ashan-fw-600">系统将按当前员工参保状态逐人校验，不使用姓名硬编码例外。</span><br><br>确认执行吗？`,
             function() {
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.services.employee_salary_service.set_qifu_housing_fund_batch',
                     type: 'POST',
                     args: { mode: 'zero' },
                     callback: function(r) {
                         if (r.message && r.message.success) {
+                            const skipped = (r.message.skipped_no_insurance || []).map(escape_html).join(', ') || '无';
                             frappe.msgprint({
-                                title: '✅ 批处理完成',
+                                title: '批处理完成',
                                 indicator: 'green',
-                                message: r.message.message + '<br><br>未参保跳过：' + ((r.message.skipped_no_insurance || []).join(', ') || '无')
+                                message: escape_html(r.message.message) + '<br><br>未参保跳过：' + skipped
                             });
                             load_data();
+                        } else {
+                            frappe.msgprint((r.message && escape_html(r.message.message)) || '批量清零公积金失败，请重试。');
                         }
+                    },
+                    error: function() {
+                        frappe.show_alert({ message: '批量清零公积金失败，请检查权限或网络后重试。', indicator: 'red' });
+                    },
+                    always: function() {
+                        $btn.prop('disabled', false);
                     }
                 });
             }
@@ -712,15 +776,39 @@ frappe.pages['employee-salary-workbench'].on_page_load = function(wrapper) {
         load_data();
     });
 
-    // 初始加载
+    // 初始加载（避免 on_page_load 后紧接 on_page_show 触发重复请求）
+    _skipInitialShow = true;
     load_data();
 
-    // 挂载实例至 wrapper 供 SPA 重新切入时唤醒
+    // 挂载实例至 wrapper 供 SPA 重新切入时唤醒与离开清理
     wrapper.load_data = load_data;
+    wrapper.on_show = function() {
+        if (_skipInitialShow) {
+            _skipInitialShow = false;
+            return;
+        }
+        load_data();
+    };
+    wrapper.cleanup = function() {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+        _isLoading = false;
+        _isSubmitting = false;
+        $(document).off('.empSalaryWb');
+        $(window).off('.empSalaryWb');
+    };
 };
 
 frappe.pages['employee-salary-workbench'].on_page_show = function(wrapper) {
-    if (wrapper && typeof wrapper.load_data === "function") {
+    if (wrapper && typeof wrapper.on_show === "function") {
+        wrapper.on_show();
+    } else if (wrapper && typeof wrapper.load_data === "function") {
         wrapper.load_data();
+    }
+};
+
+frappe.pages['employee-salary-workbench'].on_page_hide = function(wrapper) {
+    if (wrapper && typeof wrapper.cleanup === "function") {
+        wrapper.cleanup();
     }
 };

@@ -1,4 +1,12 @@
 // -*- coding: utf-8 -*-
+const tollEsc = (v) => (
+    window.AshanUI && typeof window.AshanUI.escapeHtml === 'function'
+        ? window.AshanUI.escapeHtml(v)
+        : (window.frappe && frappe.utils && typeof frappe.utils.escape_html === 'function'
+            ? frappe.utils.escape_html(String(v == null ? '' : v))
+            : String(v == null ? '' : v))
+);
+
 frappe.pages['vehicle-toll-ledger'].on_page_load = function(wrapper) {
     // 立即设置背景色，防止白色闪屏（在任何 API 调用之前）
     $(wrapper).find('.layout-main-section').css({
@@ -11,6 +19,7 @@ frappe.pages['vehicle-toll-ledger'].on_page_load = function(wrapper) {
         single_column: true
     });
     wrapper.vehicle_toll_ledger = new VehicleTollLedger(wrapper, page);
+    wrapper.vehicle_toll_ledger._skipInitialShow = true;
 };
 
 frappe.pages['vehicle-toll-ledger'].on_page_show = function(wrapper) {
@@ -19,8 +28,33 @@ frappe.pages['vehicle-toll-ledger'].on_page_show = function(wrapper) {
         'background-color': '#f8f9fa',
         'min-height': 'calc(100vh - 60px)'
     });
-    if (wrapper.vehicle_toll_ledger) {
-        wrapper.vehicle_toll_ledger.refresh();
+    const inst = wrapper.vehicle_toll_ledger;
+    if (!inst) return;
+    if (!inst.periodSelector && typeof inst.mount_period_selector === 'function') {
+        inst.mount_period_selector();
+    }
+    if (inst._skipInitialShow) {
+        inst._skipInitialShow = false;
+        return;
+    }
+    inst.refresh();
+};
+
+frappe.pages['vehicle-toll-ledger'].on_page_hide = function(wrapper) {
+    const inst = wrapper.vehicle_toll_ledger;
+    if (inst) {
+        inst._skipInitialShow = false;
+        if (inst._autoSaveTimer) {
+            clearTimeout(inst._autoSaveTimer);
+            inst._autoSaveTimer = null;
+        }
+        if (inst.periodSelector && typeof inst.periodSelector.destroy === 'function') {
+            inst.periodSelector.destroy();
+            inst.periodSelector = null;
+        }
+    }
+    if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === 'function') {
+        window.AshanUI.cleanupScopedListeners(wrapper, 'vehicleTollScope');
     }
 };
 
@@ -41,10 +75,14 @@ class VehicleTollLedger {
         this.vehicles = [];
         this.activeVehicle = null;
         this.sheetData = null;
+        this.periodSelector = null;
         this.isManager = false;
         this._autoSaveTimer = null;
         this._isDirty = false;
         this._saving = false;
+        this._isLoadingVehicles = false;
+        this._isLoadingSheet = false;
+        this._skipInitialShow = false;
 
         this.init_dom();
         this.bind_global_events();
@@ -164,9 +202,20 @@ class VehicleTollLedger {
         </div>`);
 
         // 年月选择器 (统一 AshanUI 胶囊组件)
+        this.mount_period_selector();
+    }
+
+    mount_period_selector() {
+        if (this.periodSelector && typeof this.periodSelector.destroy === 'function') {
+            this.periodSelector.destroy();
+            this.periodSelector = null;
+        }
         if (window.AshanUI && typeof window.AshanUI.renderPeriodSelector === "function") {
             const $mount = this.$container.find('#toll-period-mount');
             if ($mount.length) {
+                if (typeof $mount.empty === 'function') {
+                    $mount.empty();
+                }
                 const self = this;
                 this.periodSelector = window.AshanUI.renderPeriodSelector($mount, {
                     currentYear: this.currentYear,
@@ -216,15 +265,23 @@ class VehicleTollLedger {
     // ─── 加载入池车辆 ────────────────────────────────────────
     load_vehicles() {
         const self = this;
+        if (this._isLoadingVehicles) return;
+        this._isLoadingVehicles = true;
         self.set_save_status && self.set_save_status('loading');
-        this.$container.find('#autosave-status').html('<span class="save-pending">⏳ 正在加载车辆列表...</span>');
+        this.$container.find('#autosave-status').html('<span class="save-pending">正在加载车辆列表...</span>');
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.get_enrolled_vehicles',
             callback(r) {
+                self._isLoadingVehicles = false;
                 if (!r.message) return;
                 self.vehicles = r.message.vehicles || [];
                 self.isManager = r.message.is_manager;
                 self.render_tabs();
+            },
+            error() {
+                self._isLoadingVehicles = false;
+                self.set_save_status('err');
+                frappe.show_alert({ message: __('加载车辆列表失败，请刷新重试'), indicator: 'red' }, 4);
             }
         });
     }
@@ -250,9 +307,9 @@ class VehicleTollLedger {
         this.vehicles.forEach(v => {
             const isActive = v.config_name === self.activeVehicle;
             const $tab = $(`
-                <div class="toll-tab-item ${isActive ? 'active' : ''}" data-config="${v.config_name}">
+                <div class="toll-tab-item ${isActive ? 'active' : ''}" data-config="${tollEsc(v.config_name)}">
                     <span class="toll-tab-icon"></span>
-                    <span class="toll-tab-label">${frappe.utils.escape_html(v.display_name)}</span>
+                    <span class="toll-tab-label">${tollEsc(v.display_name)}</span>
                 </div>
             `);
             $tab.on('click', () => {
@@ -276,9 +333,10 @@ class VehicleTollLedger {
     // ─── 加载当前车辆当月台账 ───────────────────────────────
     load_sheet() {
         const self = this;
-        if (!this.activeVehicle) return;
+        if (!this.activeVehicle || this._isLoadingSheet) return;
 
-        this.$container.find('#autosave-status').html('<span class="save-pending">⏳ 正在加载台账数据...</span>');
+        this._isLoadingSheet = true;
+        this.$container.find('#autosave-status').html('<span class="save-pending">正在加载台账数据...</span>');
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.get_vehicle_monthly_sheet',
             args: {
@@ -287,10 +345,16 @@ class VehicleTollLedger {
                 month: self.currentMonth
             },
             callback(r) {
+                self._isLoadingSheet = false;
                 if (r.message) {
                     self.sheetData = r.message;
                     self.render_sheet();
                 }
+            },
+            error() {
+                self._isLoadingSheet = false;
+                self.set_save_status('err');
+                frappe.show_alert({ message: __('加载高速费台账失败，请稍后重试'), indicator: 'red' }, 4);
             }
         });
     }
@@ -375,7 +439,7 @@ class VehicleTollLedger {
         (d.daily_records || []).forEach(r => {
             const weekendCls = r.is_weekend ? 'row-weekend' : '';
             tbHtml += `<tr class="${weekendCls}" data-day="${r.day}">
-                <td class="cell-date">${r.date_display || r.date}</td>`;
+                <td class="cell-date">${tollEsc(r.date_display || r.date)}</td>`;
 
             routes.forEach(route => {
                 const val = (r.routes && r.routes[route.id]) ? r.routes[route.id] : '';
@@ -543,7 +607,11 @@ class VehicleTollLedger {
     collect_data() {
         const d = this.sheetData;
         const routes = this.get_toll_routes();
-        const daily_records = [];
+        const rows = [];
+        const $openingInput = this.$container.find('#input-opening');
+        const opening_balance = $openingInput.length
+            ? flt($openingInput.val())
+            : flt(d && d.opening_balance);
 
         this.$container.find('#toll-tbody tr[data-day]').each(function() {
             const $row = $(this);
@@ -555,10 +623,15 @@ class VehicleTollLedger {
                 if (v > 0) routesData[route.id] = v;
             });
             const remark = $row.find('.cell-remark-input').val() || '';
-            daily_records.push({ day: dayNum, date: dateStr, routes: routesData, remark });
+            rows.push({ day: dayNum, date: dateStr, routes: routesData, remark });
         });
 
-        return { daily_records };
+        return {
+            daily_records: {
+                opening_balance,
+                rows
+            }
+        };
     }
 
     // ─── 自动保存 ─────────────────────────────────────────────
@@ -600,9 +673,12 @@ class VehicleTollLedger {
     // ─── 月度核定 / 解锁 ─────────────────────────────────────
     close_sheet() {
         const self = this;
+        const $lockBtn = this.$container.find('#btn-toggle-lock');
         frappe.confirm(
-            `确定核定锁定 <b>${self.currentYear}年${self.currentMonth}月</b>（${self.sheetData?.display_name}）吗？<br>核定后期末结存自动结转至下月期初。`,
+            `确定核定锁定 <b>${self.currentYear}年${self.currentMonth}月</b>（${tollEsc(self.sheetData?.display_name)}）吗？<br>核定后期末结存自动结转至下月期初。`,
             () => {
+                if ($lockBtn.prop('disabled')) return;
+                $lockBtn.prop('disabled', true);
                 // 先同步保存一次
                 const payload = self.collect_data();
                 frappe.call({
@@ -621,12 +697,21 @@ class VehicleTollLedger {
                             freeze: true,
                             freeze_message: '正在执行月度核定...',
                             callback(r) {
+                                $lockBtn.prop('disabled', false);
                                 if (r.message?.success) {
-                                    frappe.msgprint({ title: '核定成功', indicator: 'green', message: r.message.message });
+                                    frappe.msgprint({ title: '核定成功', indicator: 'green', message: tollEsc(r.message.message) });
                                     self.load_sheet();
                                 }
+                            },
+                            error() {
+                                $lockBtn.prop('disabled', false);
+                                frappe.show_alert({ message: __('月度核定失败，请重试'), indicator: 'red' }, 4);
                             }
                         });
+                    },
+                    error() {
+                        $lockBtn.prop('disabled', false);
+                        frappe.show_alert({ message: __('核定前保存台账失败，请重试'), indicator: 'red' }, 4);
                     }
                 });
             }
@@ -635,16 +720,24 @@ class VehicleTollLedger {
 
     reopen_sheet() {
         const self = this;
-        frappe.confirm(`确定取消 <b>${self.currentYear}年${self.currentMonth}月</b>（${self.sheetData?.display_name}）的核定锁定吗？`, () => {
+        const $lockBtn = this.$container.find('#btn-toggle-lock');
+        frappe.confirm(`确定取消 <b>${self.currentYear}年${self.currentMonth}月</b>（${tollEsc(self.sheetData?.display_name)}）的核定锁定吗？`, () => {
+            if ($lockBtn.prop('disabled')) return;
+            $lockBtn.prop('disabled', true);
             frappe.call({
                 method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.reopen_vehicle_toll_sheet',
                 args: { vehicle_config: self.activeVehicle, year: self.currentYear, month: self.currentMonth },
                 freeze: true,
                 callback(r) {
+                    $lockBtn.prop('disabled', false);
                     if (r.message?.success) {
-                        frappe.show_alert({ message: r.message.message, indicator: 'blue' }, 4);
+                        frappe.show_alert({ message: tollEsc(r.message.message), indicator: 'blue' }, 4);
                         self.load_sheet();
                     }
+                },
+                error() {
+                    $lockBtn.prop('disabled', false);
+                    frappe.show_alert({ message: __('取消核定失败，请重试'), indicator: 'red' }, 4);
                 }
             });
         });
@@ -669,28 +762,36 @@ class VehicleTollLedger {
 
         deposits.forEach(dep => {
             html += `<tr>
-                <td>${dep.deposit_date || ''}</td>
+                <td>${tollEsc(dep.deposit_date || '')}</td>
                 <td class="dep-amount">+¥ ${fmt_cur(flt(dep.amount))}</td>
-                <td>${dep.deposit_type || ''}</td>
-                <td>${dep.reference_no || '—'}</td>
-                <td>${dep.remark || '—'}</td>
-                ${self.sheetData?.is_locked ? '' : `<td><button class="toll-btn-del-dep" data-name="${dep.name}"></button></td>`}
+                <td>${tollEsc(dep.deposit_type || '')}</td>
+                <td>${tollEsc(dep.reference_no || '—')}</td>
+                <td>${tollEsc(dep.remark || '—')}</td>
+                ${self.sheetData?.is_locked ? '' : `<td><button type="button" class="toll-btn-del-dep" data-name="${tollEsc(dep.name)}">删除</button></td>`}
             </tr>`;
         });
         html += `</tbody></table>`;
         $list.html(html);
 
         $list.find('.toll-btn-del-dep').on('click', function() {
-            const depName = $(this).attr('data-name');
+            const $btn = $(this);
+            const depName = $btn.attr('data-name');
             frappe.confirm('确定删除此预支记录吗？', () => {
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.delete_toll_deposit',
                     args: { deposit_name: depName },
                     callback(r) {
+                        $btn.prop('disabled', false);
                         if (r.message?.success) {
                             frappe.show_alert({ message: '预支记录已删除', indicator: 'orange' }, 3);
                             self.load_sheet();
                         }
+                    },
+                    error() {
+                        $btn.prop('disabled', false);
+                        frappe.show_alert({ message: __('删除预支记录失败，请重试'), indicator: 'red' }, 4);
                     }
                 });
             });
@@ -712,6 +813,9 @@ class VehicleTollLedger {
             ],
             primary_action_label: '确认保存',
             primary_action(values) {
+                const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find('.btn-primary');
+                if ($pBtn.prop('disabled')) return;
+                $pBtn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.add_toll_deposit',
                     args: {
@@ -725,11 +829,16 @@ class VehicleTollLedger {
                     freeze: true,
                     freeze_message: '正在保存预支记录...',
                     callback(r) {
+                        $pBtn.prop('disabled', false);
                         if (r.message?.success) {
-                            frappe.show_alert({ message: r.message.message, indicator: 'green' }, 4);
+                            frappe.show_alert({ message: tollEsc(r.message.message), indicator: 'green' }, 4);
                             d.hide();
                             self.load_sheet();
                         }
+                    },
+                    error() {
+                        $pBtn.prop('disabled', false);
+                        frappe.show_alert({ message: __('保存预支记录失败，请重试'), indicator: 'red' }, 4);
                     }
                 });
             }
@@ -757,6 +866,9 @@ class VehicleTollLedger {
             ],
             primary_action_label: '保存驾驶员信息',
             primary_action(values) {
+                const $pBtn = dlg.get_primary_btn ? dlg.get_primary_btn() : dlg.$wrapper.find('.btn-primary');
+                if ($pBtn.prop('disabled')) return;
+                $pBtn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.update_vehicle_personnel',
                     args: {
@@ -765,11 +877,16 @@ class VehicleTollLedger {
                         vehicle_manager: values.driver_name || ''
                     },
                     callback(r) {
+                        $pBtn.prop('disabled', false);
                         if (r.message?.success) {
                             frappe.show_alert({ message: '主要驾驶员信息已更新！', indicator: 'green' }, 3);
                             dlg.hide();
                             self.load_sheet();
                         }
+                    },
+                    error() {
+                        $pBtn.prop('disabled', false);
+                        frappe.show_alert({ message: __('保存驾驶员信息失败，请重试'), indicator: 'red' }, 4);
                     }
                 });
             }
@@ -802,6 +919,9 @@ class VehicleTollLedger {
             primary_action_label: '添加到入池',
             primary_action(values) {
                 if (!values.new_vehicle) { frappe.msgprint('请先选择要添加的车辆！'); return; }
+                const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find('.btn-primary');
+                if ($pBtn.prop('disabled')) return;
+                $pBtn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.add_vehicle_to_toll',
                     args: {
@@ -813,11 +933,16 @@ class VehicleTollLedger {
                     },
                     freeze: true,
                     callback(r) {
+                        $pBtn.prop('disabled', false);
                         if (r.message?.success) {
-                            frappe.show_alert({ message: `车辆 ${values.new_vehicle} 已成功加入高速费管理！`, indicator: 'green' }, 4);
+                            frappe.show_alert({ message: `车辆 ${tollEsc(values.new_vehicle)} 已成功加入高速费管理！`, indicator: 'green' }, 4);
                             d.hide();
                             self.load_vehicles();
                         }
+                    },
+                    error() {
+                        $pBtn.prop('disabled', false);
+                        frappe.show_alert({ message: __('添加车辆入池失败，请重试'), indicator: 'red' }, 4);
                     }
                 });
             }
@@ -856,19 +981,27 @@ class VehicleTollLedger {
 
 
         d.$wrapper.on('click', '.btn-deactivate-vehicle', function() {
-            const configName = $(this).attr('data-config');
-            const label = $(this).attr('data-label');
-            frappe.confirm(`确定将 <b>${label}</b> 移出高速费管理吗？历史台账数据将保留。`, () => {
+            const $btn = $(this);
+            const configName = $btn.attr('data-config');
+            const label = $btn.attr('data-label');
+            frappe.confirm(`确定将 <b>${tollEsc(label)}</b> 移出高速费管理吗？历史台账数据将保留。`, () => {
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.vehicle_toll_ledger.vehicle_toll_ledger.remove_vehicle_from_toll',
                     args: { vehicle_config: configName },
                     callback(r) {
+                        $btn.prop('disabled', false);
                         if (r.message?.success) {
-                            frappe.show_alert({ message: `已将 ${label} 移出高速费管理`, indicator: 'orange' }, 3);
+                            frappe.show_alert({ message: `已将 ${tollEsc(label)} 移出高速费管理`, indicator: 'orange' }, 3);
                             d.hide();
                             if (self.activeVehicle === configName) self.activeVehicle = null;
                             self.load_vehicles();
                         }
+                    },
+                    error() {
+                        $btn.prop('disabled', false);
+                        frappe.show_alert({ message: __('移出车辆失败，请重试'), indicator: 'red' }, 4);
                     }
                 });
             });

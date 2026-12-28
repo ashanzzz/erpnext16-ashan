@@ -4,7 +4,7 @@
 frappe.pages['payroll-settlement-workbench'].on_page_load = function(wrapper) {
     var page = frappe.ui.make_app_page({
         parent: wrapper,
-        title: '',
+        title: '综合薪资汇算工作台',
         single_column: true
     });
 
@@ -14,6 +14,12 @@ frappe.pages['payroll-settlement-workbench'].on_page_load = function(wrapper) {
 frappe.pages['payroll-settlement-workbench'].on_page_show = function(wrapper) {
     if (frappe.payroll_workbench && typeof frappe.payroll_workbench.load_data === 'function') {
         frappe.payroll_workbench.load_data();
+    }
+};
+
+frappe.pages['payroll-settlement-workbench'].on_page_hide = function() {
+    if (frappe.payroll_workbench && typeof frappe.payroll_workbench.destroy === 'function') {
+        frappe.payroll_workbench.destroy();
     }
 };
 
@@ -34,8 +40,20 @@ class AshanPayrollWorkbench {
         this._autoSaveTimer = null;
         this._lastSavedTime = null;
         this._loadRequestId = 0;
+        this._isLoading = false;
+        this._isSaving = false;
+        this._initialLoadDone = false;
 
         this.load_context();
+    }
+
+    destroy() {
+        clearTimeout(this._autoSaveTimer);
+        this._autoSaveTimer = null;
+        this._isLoading = false;
+        this._isSaving = false;
+        $(document).off('.payrollWorkbench');
+        $(window).off('.payrollWorkbench');
     }
 
     fmtMoney(value, fractionDigits = 2) {
@@ -85,8 +103,12 @@ class AshanPayrollWorkbench {
                 this.taxCycleStartMonth = context.default_tax_cycle_start_month || this.taxCycleStartMonth;
                 this.init_dom();
                 this.bind_events();
+                this._initialLoadDone = true;
                 this.load_data();
             },
+            error: () => {
+                frappe.show_alert({ message: '读取薪酬工作台上下文失败，请刷新重试。', indicator: 'red' });
+            }
         });
     }
 
@@ -150,6 +172,14 @@ class AshanPayrollWorkbench {
                             保存草稿
                         </button>
                     </div>
+                </div>
+
+                <div class="ashan-dialog-note ashan-dialog-note--info">
+                    正式月度核定与封账已按公司物理隔离迁移至独立工作台：
+                    <a href="/app/qifu-hr-salary-workbench" class="ashan-fw-700" data-route="qifu-hr-salary-workbench">祺富人事薪酬工作台</a>
+                    ｜
+                    <a href="/app/jizhong-hr-salary-workbench" class="ashan-fw-700" data-route="jizhong-hr-salary-workbench">吉众人事薪酬工作台</a>
+                    （本页仅保留只读测算汇总与打印导出）。
                 </div>
 
                 <!-- 2. KPI 汇总看板 -->
@@ -254,6 +284,23 @@ class AshanPayrollWorkbench {
             self.auto_save_settlement(true);
         });
 
+        this.page.main.find('a[data-route]').on('click', function(e) {
+            e.preventDefault();
+            const route = $(this).attr('data-route');
+            if (route) frappe.set_route(route);
+        });
+    }
+
+    open_company_workbench_guidance() {
+        const isQifu = String(this.currentCompany || '').includes('祺富');
+        const targetRoute = isQifu ? 'qifu-hr-salary-workbench' : 'jizhong-hr-salary-workbench';
+        const targetLabel = isQifu ? '祺富人事薪酬工作台' : '吉众人事薪酬工作台';
+        frappe.confirm(
+            `综合薪资汇算工作台已停止直接封账。<br><br>请前往公司专属的【${this.escapeHtml(targetLabel)}】完成计算中心校验、社保/公积金凭证核验及最终核定封账。<br><br>是否立即前往？`,
+            () => {
+                frappe.set_route(targetRoute);
+            }
+        );
     }
 
     shift_month(offset) {
@@ -281,6 +328,7 @@ class AshanPayrollWorkbench {
         const requestedPeriod = this.currentPeriod;
         const requestedCompany = this.currentCompany;
         const requestedTaxCycleStartMonth = this.taxCycleStartMonth;
+        this._isLoading = true;
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.payroll_settlement_workbench.payroll_settlement_workbench.get_payroll_workbench_data',
             args: {
@@ -299,6 +347,12 @@ class AshanPayrollWorkbench {
                     self.page.main.find('#sel-tax-start-month').val(self.taxCycleStartMonth);
                 }
                 self.render_all();
+            },
+            error() {
+                frappe.show_alert({ message: '加载薪资汇算数据失败，请刷新重试。', indicator: 'red' });
+            },
+            always() {
+                self._isLoading = false;
             }
         });
     }
@@ -400,11 +454,11 @@ class AshanPayrollWorkbench {
         return `
             <div class="payroll-flow-container">
                 <!-- 阶段 1: 业务模式对比与概览 -->
-                <div class="payroll-flow-card" style="border-left: 4px solid #0284c7;">
+                <div class="payroll-flow-card">
                     <div class="payroll-flow-title">
-                        ${this.currentCompany} · 薪酬与财税月结端到端业务流水线
+                        ${this.escapeHtml(this.currentCompany)} · 薪酬与财税月结端到端业务流水线
                     </div>
-                    <div style="font-size:12.5px;color:#475569;margin-bottom:16px;">
+                    <div class="ashan-dialog-note-muted">
                         本系统完整复刻并数字化重构了 Excel 宏业务模型。点击以下任意流水线节点，可直达对应数据台账进行查看与快速调整：
                     </div>
 
@@ -573,9 +627,9 @@ class AshanPayrollWorkbench {
                         return `
                             <tr>
                                 <td class="center-cell">${idx + 1}</td>
-                                <td class="center-cell" style="font-weight:700;">${it.employee_no || ''}</td>
-                                <td class="center-cell" style="font-weight:700;">${it.employee_name || ''}</td>
-                                <td class="center-cell"><span class="badge ${it.salary_mode==='税后管理工资'?'badge-primary':'badge-info'}">${it.salary_mode || '税前动态'}</span></td>
+                                <td class="center-cell"><strong>${this.escapeHtml(it.employee_no || '')}</strong></td>
+                                <td class="center-cell"><strong>${this.escapeHtml(it.employee_name || '')}</strong></td>
+                                <td class="center-cell"><span class="badge ${it.salary_mode==='税后管理工资'?'badge-primary':'badge-info'}">${this.escapeHtml(it.salary_mode || '税前动态')}</span></td>
                                 <td class="num-cell qifu-money-cell">${this.fmtMoney(it.base_salary || it.salary_piecework_daily || 0)}</td>
                                 <td class="center-cell">${it.attendance_days || 0}</td>
                                 <td class="center-cell">${it.work_hours_regular || 0}</td>
@@ -589,7 +643,7 @@ class AshanPayrollWorkbench {
                                 <td class="num-cell qifu-money-cell">${this.fmtMoney(extraAllow)}</td>
                                 <td class="num-cell qifu-money-cell">${this.fmtMoney(it.salary_meal_subsidy || 0)}</td>
                                 <td class="center-cell">
-                                    <input type="number" class="payroll-inline-input payroll-adjust-input" data-emp="${it.employee_no}" value="${it.salary_adjustment || 0}" step="10">
+                                    <input type="number" class="payroll-inline-input payroll-adjust-input" data-emp="${this.escapeHtml(it.employee_no || '')}" value="${Number(it.salary_adjustment || 0)}" step="10">
                                 </td>
                                 <td class="num-cell qifu-money-cell highlight-gross">${this.fmtMoney(it.gross_pay || 0)}</td>
                                 <td class="num-cell qifu-money-cell" style="color:#b91c1c;">-${this.fmtMoney(it.social_security_p || 0)}</td>
@@ -639,8 +693,8 @@ class AshanPayrollWorkbench {
                     ${items.map((it, idx) => `
                         <tr>
                             <td class="center-cell">${idx + 1}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_no}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_name}</td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_no)}</strong></td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_name)}</strong></td>
                             <td class="center-cell">${it.attendance_days || 0} 天</td>
                             <td class="center-cell">${it.work_hours_regular || 0} h</td>
                             <td class="center-cell">${it.overtime_1_5 || 0} h</td>
@@ -681,8 +735,8 @@ class AshanPayrollWorkbench {
                     ${items.map((it, idx) => `
                         <tr>
                             <td class="center-cell">${idx + 1}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_no}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_name}</td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_no)}</strong></td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_name)}</strong></td>
                             <td class="num-cell qifu-money-cell">${this.fmtMoney(it.social_security_base || 0)}</td>
                             <td class="num-cell qifu-money-cell">${this.fmtMoney(it.ss_pension_p || 0)}</td>
                             <td class="num-cell qifu-money-cell">${this.fmtMoney(it.ss_medical_p || 0)}</td>
@@ -726,8 +780,8 @@ class AshanPayrollWorkbench {
                     ${items.map((it, idx) => `
                         <tr>
                             <td class="center-cell">${idx + 1}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_no}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_name}</td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_no)}</strong></td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_name)}</strong></td>
                             <td class="num-cell qifu-money-cell">${this.fmtMoney(it.gross_pay || 0)}</td>
                             <td class="num-cell qifu-money-cell">${this.fmtMoney(it.cum_gross_income || 0)}</td>
                             <td class="num-cell qifu-money-cell">${this.fmtMoney(it.cum_tax_exemption || 0)}</td>
@@ -768,8 +822,8 @@ class AshanPayrollWorkbench {
                     ${items.map((it, idx) => `
                         <tr>
                             <td class="center-cell">${idx + 1}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_no}</td>
-                            <td class="center-cell" style="font-weight:700;">${it.employee_name}</td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_no)}</strong></td>
+                            <td class="center-cell"><strong>${this.escapeHtml(it.employee_name)}</strong></td>
                             <td class="num-cell qifu-money-cell highlight-net">${this.fmtMoney(it.net_pay || 0)}</td>
                             <td class="num-cell">${it.bill_100 || 0}</td>
                             <td class="num-cell">${it.bill_50 || 0}</td>
@@ -817,12 +871,15 @@ class AshanPayrollWorkbench {
     }
 
     auto_save_settlement(isManual = false) {
-        if (this.is_settlement_locked() || !this.data) {
+        if (this.is_settlement_locked() || !this.data || this._isSaving) {
             this.sync_settlement_action_states();
             return false;
         }
         const self = this;
         const $cap = this.page.main.find('#payroll-status-capsule');
+        const $btn = this.page.main.find('#btn-manual-save');
+        this._isSaving = true;
+        $btn.prop('disabled', true);
         $cap.attr('class', 'payroll-save-status-capsule saving')
             .html(`<span class="status-dot"></span> <span class="status-text">${isManual ? '正在保存...' : '正在自动保存...'}</span>`);
 
@@ -842,7 +899,18 @@ class AshanPayrollWorkbench {
                     if (isManual) {
                         frappe.show_alert({ message: `薪资月结已成功保存 (${self._lastSavedTime})`, indicator: 'green' }, 3);
                     }
+                } else {
+                    self.render_status_capsule();
+                    frappe.show_alert({ message: (r.message && self.escapeHtml(r.message.message)) || '保存薪资月结失败，请重试。', indicator: 'red' }, 4);
                 }
+            },
+            error() {
+                self.render_status_capsule();
+                frappe.show_alert({ message: '保存薪资月结失败，请检查权限或网络后重试。', indicator: 'red' }, 4);
+            },
+            always() {
+                self._isSaving = false;
+                $btn.prop('disabled', false);
             }
         });
     }
@@ -861,7 +929,7 @@ class AshanPayrollWorkbench {
                     fieldtype: 'HTML',
                     fieldname: 'help_info',
                     options: `
-                        <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 14px;border-radius:6px;margin-bottom:12px;font-size:12.5px;color:#166534;">
+                        <div class="ashan-dialog-note ashan-dialog-note--ok">
                             <b>智能解析说明</b>：支持上传 <code>.xlsx</code> / <code>.xls</code> / <code>.xlsm</code> 表格。系统将自动智能识别并提取【作业天数、天工资、全勤奖、加班费、达标工资、职位补贴、房车补、扣除】等列，并与员工档案智能关联。
                         </div>
                     `
@@ -879,6 +947,9 @@ class AshanPayrollWorkbench {
                     frappe.msgprint('请先选择要上传的 Excel 文件');
                     return;
                 }
+                const $primaryBtn = dlg.get_primary_btn();
+                if ($primaryBtn.prop('disabled')) return;
+                $primaryBtn.prop('disabled', true);
 
                 frappe.show_alert({ message: '正在读取并智能解析老板娘工资表...', indicator: 'blue' }, 4);
 
@@ -902,44 +973,37 @@ class AshanPayrollWorkbench {
                                     if (r.message?.success) {
                                         frappe.msgprint({
                                             title: '导入成功',
-                                            message: r.message.message,
+                                            message: self.escapeHtml(r.message.message),
                                             indicator: 'green'
                                         });
                                         dlg.hide();
                                         self.load_data();
+                                    } else {
+                                        frappe.msgprint((r.message && self.escapeHtml(r.message.message)) || '导入失败，请检查文件格式。');
                                     }
+                                },
+                                error() {
+                                    frappe.show_alert({ message: '上传并解析工资表失败，请重试。', indicator: 'red' });
+                                },
+                                always() {
+                                    $primaryBtn.prop('disabled', false);
                                 }
                             });
                         };
+                        reader.onerror = function() {
+                            $primaryBtn.prop('disabled', false);
+                            frappe.show_alert({ message: '读取上传文件失败，请重试。', indicator: 'red' });
+                        };
                         reader.readAsDataURL(blob);
+                    })
+                    .catch(() => {
+                        $primaryBtn.prop('disabled', false);
+                        frappe.show_alert({ message: '读取上传文件失败，请重试。', indicator: 'red' });
                     });
             }
         });
 
         dlg.show();
-    }
-
-    open_finalize_confirm() {
-        const self = this;
-        frappe.confirm(
-            `<b>确定核定并锁定【${self.currentCompany}】${self.currentPeriod} 薪资？</b><br><br>锁定后将生成正式发放台账，防止被误篡改。`,
-            () => {
-                self.data.tax_cycle_start_month = self.taxCycleStartMonth;
-                frappe.call({
-                    method: 'ashan_cn_procurement.ashan_cn_procurement.page.payroll_settlement_workbench.payroll_settlement_workbench.finalize_payroll_settlement',
-                    type: 'POST',
-                    args: {
-                        data: JSON.stringify(self.data)
-                    },
-                    callback(r) {
-                        if (r.message?.success) {
-                            frappe.show_alert({ message: '薪资已成功核定并锁定！', indicator: 'green' }, 4);
-                            self.load_data();
-                        }
-                    }
-                });
-            }
-        );
     }
 
     download_excel() {
@@ -962,6 +1026,9 @@ class AshanPayrollWorkbench {
                 if (r.message) {
                     self.show_print_modal(r.message);
                 }
+            },
+            error() {
+                frappe.show_alert({ message: '获取打印数据失败，请重试。', indicator: 'red' });
             }
         });
     }
@@ -969,49 +1036,51 @@ class AshanPayrollWorkbench {
     show_print_modal(printData) {
         const isA4 = (printData.mode === 'A4');
         const items = printData.items || [];
+        const safeCompany = this.escapeHtml(printData.company || '');
+        const safePeriod = this.escapeHtml(printData.period_month || '');
 
         const printHtml = isA4 ? `
             <div class="payroll-print-sheet" id="payroll-print-content">
-                <div style="text-align:center;font-size:16px;font-weight:700;margin-bottom:12px;color:#0f172a;">
-                    ${printData.company} ${printData.period_month} 员工工资发放签收单
+                <div class="ashan-text-center ashan-fw-700 ashan-fs-13">
+                    ${safeCompany} ${safePeriod} 员工工资发放签收单
                 </div>
-                <table class="payroll-data-table" style="width:100%;border:1px solid #000;">
+                <table class="payroll-data-table">
                     <thead>
-                        <tr style="background:#f1f5f9;">
-                            <th style="border:1px solid #000;">序号</th>
-                            <th style="border:1px solid #000;">工号</th>
-                            <th style="border:1px solid #000;">姓名</th>
-                            <th style="border:1px solid #000;">薪资标准</th>
-                            <th style="border:1px solid #000;">出勤(天)</th>
-                            <th style="border:1px solid #000;">加班(h)</th>
-                            <th style="border:1px solid #000;">应发薪资</th>
-                            <th style="border:1px solid #000;">社保p</th>
-                            <th style="border:1px solid #000;">公积金p</th>
-                            <th style="border:1px solid #000;">个税</th>
-                            <th style="border:1px solid #000;font-weight:700;">实发薪资</th>
-                            <th style="border:1px solid #000;width:120px;">收款人签字</th>
+                        <tr>
+                            <th>序号</th>
+                            <th>工号</th>
+                            <th>姓名</th>
+                            <th>薪资标准</th>
+                            <th>出勤(天)</th>
+                            <th>加班(h)</th>
+                            <th>应发薪资</th>
+                            <th>社保p</th>
+                            <th>公积金p</th>
+                            <th>个税</th>
+                            <th class="ashan-fw-700">实发薪资</th>
+                            <th>收款人签字</th>
                         </tr>
                     </thead>
                     <tbody>
                         ${items.map((it, idx) => `
                             <tr>
-                                <td style="border:1px solid #000;text-align:center;">${idx + 1}</td>
-                                <td style="border:1px solid #000;text-align:center;">${it.employee_no}</td>
-                                <td style="border:1px solid #000;text-align:center;font-weight:700;">${it.employee_name}</td>
-                                <td style="border:1px solid #000;text-align:right;">¥ ${(it.base_salary || it.salary_piecework_daily || 0).toFixed(2)}</td>
-                                <td style="border:1px solid #000;text-align:center;">${it.attendance_days || 0}</td>
-                                <td style="border:1px solid #000;text-align:center;">${((it.overtime_1_5||0)+(it.overtime_2_0||0)+(it.overtime_3_0||0)).toFixed(1)}</td>
-                                <td style="border:1px solid #000;text-align:right;font-weight:700;">¥ ${(it.gross_pay || 0).toFixed(2)}</td>
-                                <td style="border:1px solid #000;text-align:right;">¥ ${(it.social_security_p || 0).toFixed(2)}</td>
-                                <td style="border:1px solid #000;text-align:right;">¥ ${(it.housing_fund_p || 0).toFixed(2)}</td>
-                                <td style="border:1px solid #000;text-align:right;">¥ ${(it.individual_tax || 0).toFixed(2)}</td>
-                                <td style="border:1px solid #000;text-align:right;font-weight:700;color:#16a34a;">¥ ${(it.net_pay || 0).toFixed(2)}</td>
-                                <td style="border:1px solid #000;"></td>
+                                <td class="center-cell">${idx + 1}</td>
+                                <td class="center-cell">${this.escapeHtml(it.employee_no || '')}</td>
+                                <td class="center-cell ashan-fw-700">${this.escapeHtml(it.employee_name || '')}</td>
+                                <td class="num-cell">¥ ${(Number(it.base_salary || it.salary_piecework_daily || 0)).toFixed(2)}</td>
+                                <td class="center-cell">${Number(it.attendance_days || 0)}</td>
+                                <td class="center-cell">${((Number(it.overtime_1_5 || 0) + Number(it.overtime_2_0 || 0) + Number(it.overtime_3_0 || 0))).toFixed(1)}</td>
+                                <td class="num-cell ashan-fw-700">¥ ${(Number(it.gross_pay || 0)).toFixed(2)}</td>
+                                <td class="num-cell">¥ ${(Number(it.social_security_p || 0)).toFixed(2)}</td>
+                                <td class="num-cell">¥ ${(Number(it.housing_fund_p || 0)).toFixed(2)}</td>
+                                <td class="num-cell">¥ ${(Number(it.individual_tax || 0)).toFixed(2)}</td>
+                                <td class="num-cell ashan-fw-700 ashan-text-green">¥ ${(Number(it.net_pay || 0)).toFixed(2)}</td>
+                                <td></td>
                             </tr>
                         `).join('')}
                     </tbody>
                 </table>
-                <div style="margin-top:16px;display:flex;justify-content:space-between;font-size:12px;color:#475569;">
+                <div class="ashan-flex-between ashan-fs-12 ashan-text-muted">
                     <div>制表人: ______________</div>
                     <div>审核人: ______________</div>
                     <div>出纳发放: ______________</div>
@@ -1020,18 +1089,18 @@ class AshanPayrollWorkbench {
             </div>
         ` : `
             <div class="payroll-print-sheet" id="payroll-print-content">
-                <div style="text-align:center;font-size:16px;font-weight:700;margin-bottom:12px;color:#0f172a;">
-                    ${printData.company} ${printData.period_month} 员工信封工资条
+                <div class="ashan-text-center ashan-fw-700 ashan-fs-13">
+                    ${safeCompany} ${safePeriod} 员工信封工资条
                 </div>
                 ${items.map(it => `
-                    <div style="border:1px dashed #cbd5e1;padding:12px;margin-bottom:12px;border-radius:6px;background:#ffffff;">
-                        <div style="font-weight:700;font-size:13px;margin-bottom:6px;">【${it.employee_no}】${it.employee_name} - ${printData.period_month} 工资条</div>
-                        <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:6px;font-size:12px;">
-                            <div>应发薪资: <b>¥ ${(it.gross_pay || 0).toFixed(2)}</b></div>
-                            <div>代扣社保: ¥ ${(it.social_security_p || 0).toFixed(2)}</div>
-                            <div>代扣公积金: ¥ ${(it.housing_fund_p || 0).toFixed(2)}</div>
-                            <div>代扣个税: ¥ ${(it.individual_tax || 0).toFixed(2)}</div>
-                            <div style="grid-column:span 4;color:#16a34a;font-weight:700;font-size:13px;margin-top:4px;">实发工资 (现金发放): ¥ ${(it.net_pay || 0).toFixed(2)}</div>
+                    <div class="ashan-dialog-note">
+                        <div class="ashan-fw-700 ashan-fs-13">【${this.escapeHtml(it.employee_no || '')}】${this.escapeHtml(it.employee_name || '')} - ${safePeriod} 工资条</div>
+                        <div class="ashan-flex-row ashan-fs-12">
+                            <div>应发薪资: <b>¥ ${(Number(it.gross_pay || 0)).toFixed(2)}</b></div>
+                            <div>代扣社保: ¥ ${(Number(it.social_security_p || 0)).toFixed(2)}</div>
+                            <div>代扣公积金: ¥ ${(Number(it.housing_fund_p || 0)).toFixed(2)}</div>
+                            <div>代扣个税: ¥ ${(Number(it.individual_tax || 0)).toFixed(2)}</div>
+                            <div class="ashan-text-green ashan-fw-700 ashan-fs-13">实发工资 (现金发放): ¥ ${(Number(it.net_pay || 0)).toFixed(2)}</div>
                         </div>
                     </div>
                 `).join('')}
@@ -1053,7 +1122,7 @@ class AshanPayrollWorkbench {
                 win.document.write(`
                     <html>
                     <head>
-                        <title>${printData.company} ${printData.period_month} 工资单据</title>
+                        <title>${safeCompany} ${safePeriod} 工资单据</title>
                         <style>
                             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; padding: 20px; }
                             table { width: 100%; border-collapse: collapse; font-size: 11.5px; }

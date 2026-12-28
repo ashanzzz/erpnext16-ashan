@@ -10,15 +10,34 @@ frappe.pages["wire-transfer-picker"].on_page_load = function (wrapper) {
 
     $(page.wrapper).find(".page-head").hide();
     wrapper.wire_transfer_picker = new WireTransferPicker(page);
+    wrapper.wire_transfer_picker._skipInitialShow = true;
 };
 
 frappe.pages["wire-transfer-picker"].on_page_show = function (wrapper) {
     if (wrapper.wire_transfer_picker) {
+        if (wrapper.wire_transfer_picker._skipInitialShow) {
+            wrapper.wire_transfer_picker._skipInitialShow = false;
+            return;
+        }
         if (typeof wrapper.wire_transfer_picker.show === "function") {
             wrapper.wire_transfer_picker.show();
         } else if (typeof wrapper.wire_transfer_picker.refresh_all === "function") {
             wrapper.wire_transfer_picker.refresh_all();
         }
+    }
+};
+
+frappe.pages["wire-transfer-picker"].on_page_hide = function (wrapper) {
+    const picker = wrapper && wrapper.wire_transfer_picker;
+    if (picker) {
+        picker._skipInitialShow = false;
+        if (picker._filter_timer) {
+            clearTimeout(picker._filter_timer);
+            picker._filter_timer = null;
+        }
+    }
+    if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === "function") {
+        window.AshanUI.cleanupScopedListeners(wrapper, "wirePicker");
     }
 };
 
@@ -133,7 +152,7 @@ class WireTransferPicker {
                             <thead id="wire-table-thead"></thead>
                             <tbody id="wire-table-tbody">
                                 <tr>
-                                    <td colspan="16" class="picker-empty-box ashan-empty-cell">
+                                    <td colspan="19" class="picker-empty-box ashan-empty-cell">
                                         <div class="ashan-empty-state-inner">
                                             <div class="si-empty-desc">正在加载电汇单据...</div>
                                         </div>
@@ -163,7 +182,7 @@ class WireTransferPicker {
                     $select.append(`<option value="All">全部公司</option>`);
                 }
                 this.companies.forEach((c) => {
-                    $select.append(`<option value="${c.name}">${frappe.utils.escape_html(c.company_name || c.name)}</option>`);
+                    $select.append(`<option value="${frappe.utils.escape_html(c.name)}">${frappe.utils.escape_html(c.company_name || c.name)}</option>`);
                 });
                 if (!this.companies.some((company) => company.name === this.active_company)) {
                     this.active_company = this.companies.length === 1 ? this.companies[0].name : "All";
@@ -199,7 +218,7 @@ class WireTransferPicker {
         this.get_table_runtime().bindResize();
 
         // Filter inputs are debounced
-        $(this.page.body).on("input change", ".picker-input", function () {
+        $(this.page.body).on("input change", ".picker-filter-input, .picker-input", function () {
             const field = $(this).attr("data-filter");
             const val = $(this).val().trim();
             if (field) {
@@ -261,6 +280,42 @@ class WireTransferPicker {
             self.batch_issue_selected_stock();
         });
 
+        // Row Action: Submit Draft Wire Transfer
+        $(this.page.body).on("click", ".wire-action-submit-btn", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const $btn = $(this);
+            if ($btn.prop("disabled") || self._submittingDraftPi) return;
+            const pi_name = $btn.attr("data-pi");
+            if (!pi_name) return;
+
+            const origText = $btn.text();
+            self._submittingDraftPi = true;
+            $btn.prop("disabled", true).text(__("提交中..."));
+
+            frappe.call({
+                method: "ashan_cn_procurement.services.wire_transfer_service.submit_draft_wire_transfer",
+                type: "POST",
+                args: { pi_name },
+                callback: (r) => {
+                    self._submittingDraftPi = false;
+                    $btn.prop("disabled", false).text(origText);
+                    if (r && r.message && r.message.success) {
+                        frappe.show_alert({
+                            message: r.message.message || __("电汇单据提交成功！"),
+                            indicator: "green",
+                        }, 5);
+                        self.refresh_all();
+                    }
+                },
+                error: (err) => {
+                    self._submittingDraftPi = false;
+                    $btn.prop("disabled", false).text(origText);
+                    frappe.msgprint((err && err.message) || __("提交电汇单据失败，请重试"));
+                },
+            });
+        });
+
         // Row Action: One-Click Stock Receive (【📦 确认入库】)
         $(this.page.body).on("click", ".wire-action-receive-btn", function (e) {
             e.preventDefault();
@@ -318,6 +373,7 @@ class WireTransferPicker {
                     } catch (err) {
                         frappe.dom.unfreeze();
                         console.error("Failed to create stock entry:", err);
+                        frappe.msgprint((err && err.message) || __("生成领料出库单失败，请重试"));
                     }
                 }
             );
@@ -354,6 +410,7 @@ class WireTransferPicker {
                             : false;
                         if (!handled) {
                             console.error("Failed to create reimbursement request:", err);
+                            frappe.msgprint((err && err.message) || __("生成电汇整算单失败，请重试"));
                         }
                     }
                 }
@@ -544,7 +601,7 @@ class WireTransferPicker {
             }),
             buildRowHtml: (r, idx) => self.build_row_html(r, idx),
             getEmptySpec: () => {
-                const col_span = self.view_mode === "doc" ? 17 : 18;
+                const col_span = self.view_mode === "doc" ? 19 : 21;
                 return {
                     key: `${self.view_mode}|${col_span}`,
                     html: `
@@ -633,16 +690,17 @@ class WireTransferPicker {
     }
 
     build_row_html(r, idx) {
+        const esc = frappe.utils.escape_html;
         const key = this.get_row_key(r);
         const is_selected = this.selected_map.has(key);
         const compMeta = window.AshanUI?.formatCompanyShort
             ? AshanUI.formatCompanyShort(r.company)
-            : { html: `<span class="picker-company-badge">${frappe.utils.escape_html(r.company || "-")}</span>` };
+            : { html: `<span class="picker-company-badge">${esc(r.company || "-")}</span>` };
         let tr_html = `
-            <tr data-key="${key}" data-doctype="Purchase Invoice" data-name="${frappe.utils.escape_html(r.pi_name)}" class="ashan-row-clickable ${is_selected ? "row-selected" : ""}">
+            <tr data-key="${esc(key)}" data-doctype="Purchase Invoice" data-name="${esc(r.pi_name)}" class="ashan-row-clickable ${is_selected ? "row-selected" : ""}">
                 <td class="picker-col-sticky-1">${idx + 1}</td>
                 <td class="picker-col-sticky-2">
-                    <input type="checkbox" class="picker-row-checkbox" data-key="${key}" ${is_selected ? "checked" : ""} />
+                    <input type="checkbox" class="picker-row-checkbox" data-key="${esc(key)}" ${is_selected ? "checked" : ""} />
                 </td>
                 <td class="picker-col-company">${compMeta.html}</td>
         `;
@@ -654,7 +712,7 @@ class WireTransferPicker {
 
         let action_btns = `<div class="wire-table-actions">`;
         if (is_draft) {
-            action_btns += `<button type="button" class="btn btn-xs btn-primary wire-action-submit-btn" data-pi="${r.pi_name}" title="提交电汇单据并完成入库过账">提交</button>`;
+            action_btns += `<button type="button" class="btn btn-xs btn-primary wire-action-submit-btn" data-pi="${esc(r.pi_name)}" title="提交电汇单据并完成入库过账">提交</button>`;
         } else {
             action_btns += `<span class="text-muted">-</span>`;
         }
@@ -669,11 +727,11 @@ class WireTransferPicker {
 
             tr_html += `
                 <td class="picker-col-docname">
-                    <span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}">
-                        ${frappe.utils.escape_html(r.pi_name)}
+                    <span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${esc(r.pi_name)}">
+                        ${esc(r.pi_name)}
                     </span>
                 </td>
-                <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
+                <td class="picker-col-date">${esc(r.bill_date || r.posting_date || "-")}</td>
                 <td class="picker-col-status">${lifecycle_badge}</td>
                 <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
                 <td class="picker-col-bill-no col-w-bill-no">${frappe.utils.escape_html(r.bill_no || "暂估待补票")}</td>
@@ -697,11 +755,11 @@ class WireTransferPicker {
         } else {
             tr_html += `
                 <td class="picker-col-docname">
-                    <span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${r.pi_name}">
-                        ${frappe.utils.escape_html(r.pi_name)}
+                    <span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Purchase Invoice" data-name="${esc(r.pi_name)}">
+                        ${esc(r.pi_name)}
                     </span>
                 </td>
-                <td class="picker-col-date">${r.bill_date || r.posting_date || "-"}</td>
+                <td class="picker-col-date">${esc(r.bill_date || r.posting_date || "-")}</td>
                 <td class="picker-col-status">${lifecycle_badge}</td>
                 <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
                 <td class="picker-col-bill-no col-w-bill-no">${frappe.utils.escape_html(r.bill_no || "暂估待补票")}</td>
@@ -909,6 +967,8 @@ update_action_summary() {
                 [pi_names.length]
             ),
             async function () {
+                if (self._batchIssuing) return;
+                self._batchIssuing = true;
                 try {
                     frappe.dom.freeze(__("正在批量生成出库单与关联整算单..."));
                     const r = await frappe.call({
@@ -928,6 +988,9 @@ update_action_summary() {
                 } catch (e) {
                     frappe.dom.unfreeze();
                     console.error("Failed to issue stock:", e);
+                    frappe.msgprint((e && e.message) || __("批量生成出库单及整算单失败，请重试"));
+                } finally {
+                    self._batchIssuing = false;
                 }
             }
         );
@@ -1258,7 +1321,7 @@ update_action_summary() {
             },
         });
 
-        let company_options = `${default_company ? "" : '<option value="" selected>请选择公司</option>'}` + this.companies.map((c) => `<option value="${c.name}" ${c.name === default_company ? 'selected' : ''}>${frappe.utils.escape_html(c.company_name || c.name)}</option>`).join("");
+        let company_options = `${default_company ? "" : '<option value="" selected>请选择公司</option>'}` + this.companies.map((c) => `<option value="${frappe.utils.escape_html(c.name)}" ${c.name === default_company ? 'selected' : ''}>${frappe.utils.escape_html(c.company_name || c.name)}</option>`).join("");
 
         const form_html = `
             <div class="ashan-smart-modal-body">
@@ -1311,6 +1374,10 @@ update_action_summary() {
                         </div>
                     </div>
 
+                    <div class="ashan-smart-toggle-box ashan-smart-toggle-item">
+                        <input type="checkbox" id="modal-wire-auto-receive" checked />
+                        <span><strong>自动入库</strong>：库存物料自动生成采购入库单并完成收货入库</span>
+                    </div>
                     <div class="ashan-smart-toggle-box ashan-smart-toggle-item">
                         <input type="checkbox" id="modal-wire-auto-issue" checked />
                         <span><strong>即入即出</strong>：库存物料自动生成领料出库单并完成全部出库</span>
@@ -1634,6 +1701,8 @@ update_action_summary() {
             return;
         }
 
+        if (this._submittingWire) return;
+        this._submittingWire = true;
         const $draftBtn = dialog.footer ? dialog.footer.find("#btn-wire-dialog-draft") : $();
         const $submitBtn = dialog.footer ? dialog.footer.find("#btn-wire-dialog-submit") : $();
         $draftBtn.prop("disabled", true);
@@ -1677,6 +1746,7 @@ update_action_summary() {
             console.error("Failed to create wire transfer bundle:", e);
             frappe.msgprint(e.message || __("创建自办电汇单据失败"));
         } finally {
+            this._submittingWire = false;
             $draftBtn.prop("disabled", false);
             $submitBtn.prop("disabled", false);
         }

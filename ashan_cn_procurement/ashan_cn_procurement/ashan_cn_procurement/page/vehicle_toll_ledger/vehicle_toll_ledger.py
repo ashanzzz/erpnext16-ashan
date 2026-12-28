@@ -236,6 +236,14 @@ def save_vehicle_toll_sheet(vehicle_config, year, month, daily_records, remark="
     if isinstance(daily_records, str):
         daily_records = json.loads(daily_records)
 
+    payload_opening_balance = None
+    if isinstance(daily_records, dict):
+        if "opening_balance" in daily_records and daily_records.get("opening_balance") is not None:
+            payload_opening_balance = flt(daily_records.get("opening_balance"))
+        rows = daily_records.get("rows") or []
+    else:
+        rows = daily_records or []
+
     toll_routes = DEFAULT_TOLL_ROUTES
 
     doc_name = f"TOLL-{vehicle_config}-{year}-{month}"
@@ -261,7 +269,9 @@ def save_vehicle_toll_sheet(vehicle_config, year, month, daily_records, remark="
         deposit_by_day[d_day] = deposit_by_day.get(d_day, 0) + flt(dep.amount)
 
     # 期初余额
-    if doc.get("__islocal"):
+    if payload_opening_balance is not None:
+        opening_bal = payload_opening_balance
+    elif doc.get("__islocal"):
         prev_y, prev_m = get_prev_ym(year, month)
         prev_name = f"TOLL-{vehicle_config}-{prev_y}-{prev_m}"
         if frappe.db.exists("Vehicle Toll Monthly Sheet", prev_name):
@@ -276,7 +286,7 @@ def save_vehicle_toll_sheet(vehicle_config, year, month, daily_records, remark="
     tot_dep = 0.0
     sanitized = []
 
-    for r in daily_records:
+    for r in rows:
         day_num = cint(r.get("day"))
         routes_data = r.get("routes", {})
         day_exp = sum(flt(v) for v in routes_data.values())

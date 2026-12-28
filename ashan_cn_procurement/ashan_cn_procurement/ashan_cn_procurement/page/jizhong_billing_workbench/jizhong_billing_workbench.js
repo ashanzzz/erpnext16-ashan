@@ -30,7 +30,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                 </div>
                 <div class="ashan-billing-header-actions">
                     <div id="jz-period-selector-mount" class="ashan-period-mount"></div>
-                    <input type="hidden" id="jz-month-picker" value="${current_month}">
+                    <input type="hidden" id="jz-month-picker" value="${esc(current_month)}">
                     <button type="button" class="btn btn-default btn-sm" id="btn-jz-refresh">刷新数据</button>
                     <button type="button" class="btn btn-default btn-sm" id="btn-jz-quick-add">+ 记一笔支出</button>
                     <button type="button" class="btn btn-default btn-sm" id="btn-jz-transfer-income">资金互转/收入</button>
@@ -59,6 +59,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
 
     let jz_period_selector = null;
     let recently_expanded_rr = '';
+    let load_seq = 0;
     function get_period_label() {
         return is_range_mode ? `${current_month}~${end_month}` : current_month;
     }
@@ -68,7 +69,9 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
         const $mount = $('#jz-period-selector-mount');
         if (!$mount.length) return;
         jz_period_selector = window.AshanUI.renderPeriodSelector($mount, {
-            period: current_month,
+            period: get_period_label(),
+            startPeriod: current_month,
+            endPeriod: is_range_mode ? end_month : current_month,
             allowRange: true,
             align: 'right',
             onChange: function(y, m, periodStr, rangeInfo) {
@@ -85,6 +88,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
 
     function load_data(opts) {
         opts = opts || {};
+        const reqSeq = ++load_seq;
         const showLoadingPlaceholder = !current_data && !opts.silent;
         if (showLoadingPlaceholder) {
             $('#jz-main-table-view').html('<div class="text-center text-muted p-4">正在穿透会计总账汇算吉众现场数据...</div>');
@@ -96,6 +100,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                 end_month: is_range_mode ? end_month : current_month
             },
             callback: function(r) {
+                if (reqSeq !== load_seq) return;
                 if (r.message) {
                     const $prevScroll = $('#jz-main-table-view .ashan-billing-table-scroll');
                     const tblScrollTop = $prevScroll.length ? $prevScroll.scrollTop() : 0;
@@ -121,6 +126,14 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                     }
                 } else if (showLoadingPlaceholder) {
                     $('#jz-main-table-view').html('<div class="text-center text-danger p-4">加载失败或无数据返回</div>');
+                }
+            },
+            error: function() {
+                if (reqSeq !== load_seq) return;
+                if (showLoadingPlaceholder) {
+                    $('#jz-main-table-view').html('<div class="text-center text-danger p-4">加载失败，请点击刷新重试</div>');
+                } else {
+                    frappe.show_alert({ message: __('加载吉众账单数据失败，请重试'), indicator: 'red' });
                 }
             }
         });
@@ -245,7 +258,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
             recentlyExpandedRrName: recently_expanded_rr,
             excludedUnlinkedExpenses: current_data.excluded_unlinked_expenses || [],
             onToggleBillFolding: toggle_bill_folding,
-            emptyText: `当前账期 ${periodLabel} 在【${cfg.account_name}】下暂无单据记录`,
+            emptyText: `当前账期 ${esc(periodLabel)} 在【${esc(cfg.account_name)}】下暂无单据记录`,
             onRowClick: function(row) {
                 if (row.is_hardware_summary || row.voucher_type === 'Hardware Summary' || row.item_name === '五金一批') {
                     active_tab = HARDWARE_TAB_KEY;
@@ -276,7 +289,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
             canToggleBillFolding: canToggle,
             onToggleBillFolding: toggle_bill_folding,
             footerLabel: `五金汇总总额（共 ${rows.length} 项）：`,
-            emptyText: `当前账期 ${periodLabel} 暂无五金明细`,
+            emptyText: `当前账期 ${esc(periodLabel)} 暂无五金明细`,
             onRowClick: function(row) {
                 AshanUI.showBillingDetailModal(row, {
                     accountLabel: '五金',
@@ -323,6 +336,8 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
             ],
             primary_action_label: '提交并过账生效',
             primary_action: function(values) {
+                const $btn = d.get_primary_btn && d.get_primary_btn();
+                $btn && $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.jizhong_billing_workbench.jizhong_billing_workbench.create_quick_jizhong_expense',
                     args: {
@@ -336,6 +351,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                         remarks: values.remarks
                     },
                     callback: function(r) {
+                        $btn && $btn.prop('disabled', false);
                         if (r.message && r.message.status === 'ok') {
                             frappe.show_alert({ message: r.message.message, indicator: 'green' });
                             if (r.message.paid_from_account) {
@@ -344,6 +360,10 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                             d.hide();
                             load_data();
                         }
+                    },
+                    error: function(err) {
+                        $btn && $btn.prop('disabled', false);
+                        frappe.msgprint((err && err.message) || __('记账提交失败，请重试'));
                     }
                 });
             }
@@ -361,7 +381,9 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
             ],
             primary_action_label: '一键全自动录入当月固定支出',
             primary_action: function() {
-                frappe.confirm(`确定全自动录入并过账【${current_month}】的所有启用固定支出单据吗？`, function() {
+                frappe.confirm(`确定全自动录入并过账【${esc(current_month)}】的所有启用固定支出单据吗？`, function() {
+                    const $btn = d.get_primary_btn && d.get_primary_btn();
+                    $btn && $btn.prop('disabled', true);
                     frappe.call({
                         method: 'ashan_cn_procurement.services.billing_recurring_service.auto_generate_monthly_recurring_expenses',
                         args: {
@@ -369,6 +391,7 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                             company: company
                         },
                         callback: function(r) {
+                            $btn && $btn.prop('disabled', false);
                             if (r.message) {
                                 frappe.msgprint({
                                     title: '自动录单完成',
@@ -378,6 +401,10 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                                 d.hide();
                                 load_data();
                             }
+                        },
+                        error: function(err) {
+                            $btn && $btn.prop('disabled', false);
+                            frappe.msgprint((err && err.message) || __('自动录单失败，请重试'));
                         }
                     });
                 });
@@ -421,6 +448,10 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                 tbl += '</tbody></table>';
                 d.fields_dict.config_html.$wrapper.html(tbl);
                 d.show();
+            },
+            error: function() {
+                d.fields_dict.config_html.$wrapper.html('<div class="text-center text-danger p-4">加载常态固定支出配置失败，请重试</div>');
+                d.show();
             }
         });
     }
@@ -453,6 +484,8 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                     frappe.msgprint('请选择供应商或输入公司名称关键词');
                     return;
                 }
+                const $btn = d.get_primary_btn && d.get_primary_btn();
+                $btn && $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.services.billing_recurring_service.save_recurring_config',
                     args: {
@@ -471,13 +504,18 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                         }
                     },
                     callback: function(r) {
+                        $btn && $btn.prop('disabled', false);
                         if (r.message && r.message.status === 'ok') {
-                            frappe.show_alert({ message: `已添加五金归集公司：${kwVal}`, indicator: 'green' });
+                            frappe.show_alert({ message: `已添加五金归集公司：${esc(kwVal)}`, indicator: 'green' });
                             d.set_value('supplier', '');
                             d.set_value('keyword', '');
                             refresh_supplier_list();
                             load_data();
                         }
+                    },
+                    error: function(err) {
+                        $btn && $btn.prop('disabled', false);
+                        frappe.msgprint((err && err.message) || __('添加五金归集公司失败，请重试'));
                     }
                 });
             }
@@ -525,22 +563,33 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                     const $wrap = d.fields_dict.list_html.$wrapper;
                     $wrap.html(tbl);
                     $wrap.find('.jz-hw-toggle-btn').on('click', function() {
-                        const cfg = rules[Number($(this).data('idx'))];
+                        const $toggleBtn = $(this);
+                        if ($toggleBtn.prop('disabled')) return;
+                        const cfg = rules[Number($toggleBtn.data('idx'))];
                         if (!cfg) return;
                         const nextActive = Number(cfg.is_active) ? 0 : 1;
+                        $toggleBtn.prop('disabled', true);
                         frappe.call({
                             method: 'ashan_cn_procurement.services.billing_recurring_service.save_recurring_config',
                             args: {
                                 data: Object.assign({}, cfg, { is_active: nextActive })
                             },
                             callback: function(res) {
+                                $toggleBtn.prop('disabled', false);
                                 if (res.message && res.message.status === 'ok') {
                                     refresh_supplier_list();
                                     load_data();
                                 }
+                            },
+                            error: function(err) {
+                                $toggleBtn.prop('disabled', false);
+                                frappe.msgprint((err && err.message) || __('更新五金归集状态失败，请重试'));
                             }
                         });
                     });
+                },
+                error: function() {
+                    d.fields_dict.list_html.$wrapper.html('<div class="text-center text-danger p-3">加载五金归集公司列表失败，请重试</div>');
                 }
             });
         }
@@ -605,7 +654,9 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
             return;
         }
         const nextLock = current_data && current_data.is_locked ? 0 : 1;
+        const $lockBtn = $(this);
         frappe.confirm(`确定要执行【${nextLock ? '核定封账 🔒' : '反审核解锁 🟡'}】操作吗？`, function() {
+            $lockBtn.prop('disabled', true);
             frappe.call({
                 method: 'ashan_cn_procurement.ashan_cn_procurement.page.jizhong_billing_workbench.jizhong_billing_workbench.toggle_jizhong_billing_lock',
                 args: {
@@ -613,10 +664,15 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
                     lock: nextLock
                 },
                 callback: function(r) {
+                    $lockBtn.prop('disabled', false);
                     if (r.message && r.message.status === 'ok') {
                         frappe.show_alert({ message: r.message.message, indicator: 'green' });
                         load_data({ silent: true, preserveScroll: true });
                     }
+                },
+                error: function(err) {
+                    $lockBtn.prop('disabled', false);
+                    frappe.msgprint((err && err.message) || __('切换封账状态失败，请重试'));
                 }
             });
         });
@@ -635,13 +691,39 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
     });
 
     wrapper.refresh_billing = function() {
+        if (!jz_period_selector) {
+            setup_jz_period_selector();
+        }
         load_data({ silent: true, preserveScroll: true });
     };
+    wrapper.destroy_billing = function() {
+        if (jz_period_selector && typeof jz_period_selector.destroy === 'function') {
+            jz_period_selector.destroy();
+            jz_period_selector = null;
+        }
+    };
+    wrapper._skipInitialShow = true;
     load_data();
 };
 
 frappe.pages['jizhong-billing-workbench'].on_page_show = function(wrapper) {
-    if (wrapper && typeof wrapper.refresh_billing === 'function') {
+    if (!wrapper) return;
+    if (wrapper._skipInitialShow) {
+        wrapper._skipInitialShow = false;
+        return;
+    }
+    if (typeof wrapper.refresh_billing === 'function') {
         wrapper.refresh_billing();
+    }
+};
+
+frappe.pages['jizhong-billing-workbench'].on_page_hide = function(wrapper) {
+    if (!wrapper) return;
+    wrapper._skipInitialShow = false;
+    if (typeof wrapper.destroy_billing === 'function') {
+        wrapper.destroy_billing();
+    }
+    if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === 'function') {
+        window.AshanUI.cleanupScopedListeners(wrapper, 'jizhongBilling');
     }
 };

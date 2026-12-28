@@ -36,6 +36,7 @@
     const kpiCacheMap = new Map();
     let workContextSidebarBound = false;
     let flyoutCloseTimer = 0;
+    let activeFlyoutSection = null;
 
     function currentUser() {
         return window.frappe?.session?.user || "anonymous";
@@ -764,9 +765,10 @@
             window.clearTimeout(flyoutCloseTimer);
             flyoutCloseTimer = 0;
         }
-        if (window.jQuery) {
-            try { jQuery(section).tooltip("hide"); } catch (e) {}
+        if (window.jQuery && activeFlyoutSection) {
+            try { jQuery(activeFlyoutSection).tooltip("hide"); } catch (e) {}
         }
+        activeFlyoutSection = null;
         document.querySelectorAll(".tooltip.show").forEach((tip) => tip.remove());
         const flyout = document.getElementById("ashan-sidebar-flyout");
         if (flyout) flyout.classList.add("hidden");
@@ -779,6 +781,7 @@
 
     function showFlyoutForSection(section) {
         if (!section || isSidebarExpanded()) return;
+        activeFlyoutSection = section;
         const trigger = section.querySelector(":scope > .standard-sidebar-item .item-anchor");
         const children = Array.from(section.querySelectorAll(":scope > .sidebar-child-item .standard-sidebar-item"));
         if (!trigger || !children.length) return;
