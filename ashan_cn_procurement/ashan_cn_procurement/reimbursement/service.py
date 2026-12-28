@@ -1874,9 +1874,14 @@ def _make_candidates(
 ) -> list[dict]:
     """Return snapshots using remaining invoice & line quota, supporting partial split amounts."""
     allocations = _allocate_invoice_remaining(invoice, quota_snapshot=quota_snapshot)
+    free_item_names = {
+        item.name
+        for item in items
+        if item.name not in existing_sources and cint(getattr(item, "is_free_item", 0)) == 1
+    }
     items = [
         item for item in items
-        if item.name not in existing_sources and flt(allocations.get(item.name)) > 0.0001
+        if item.name not in existing_sources and (flt(allocations.get(item.name)) > 0.0001 or item.name in free_item_names)
     ]
     if not items:
         return []
@@ -1886,7 +1891,8 @@ def _make_candidates(
 
     if invoice.name in requested_amounts:
         pi_req = flt(requested_amounts[invoice.name], 2)
-        total_avail = flt(sum(flt(allocations[item.name]) for item in items), 2)
+        paid_items = [item for item in items if item.name not in free_item_names]
+        total_avail = flt(sum(flt(allocations[item.name]) for item in paid_items), 2)
         if pi_req <= 0:
             frappe.throw(_("发票【{0}】本次报销/电汇金额必须大于 0。").format(invoice.bill_no or invoice.name))
         if pi_req > total_avail + 0.01:
@@ -1898,16 +1904,22 @@ def _make_candidates(
                 )
             )
         remaining_req = pi_req
-        for idx, item in enumerate(items):
-            if idx == len(items) - 1:
+        for idx, item in enumerate(paid_items):
+            if idx == len(paid_items) - 1:
                 target_amounts[item.name] = max(0.0, flt(remaining_req, 2))
             else:
                 share = flt(allocations[item.name] / total_avail * pi_req, 2) if total_avail > 0 else 0.0
                 share = min(share, remaining_req, flt(allocations[item.name], 2))
                 target_amounts[item.name] = share
                 remaining_req = flt(remaining_req - share, 2)
+        for item in items:
+            if item.name in free_item_names:
+                target_amounts[item.name] = 0.0
     else:
         for item in items:
+            if item.name in free_item_names:
+                target_amounts[item.name] = 0.0
+                continue
             avail = flt(allocations[item.name], 2)
             if item.name in requested_amounts:
                 req = flt(requested_amounts[item.name], 2)
@@ -1927,8 +1939,9 @@ def _make_candidates(
 
     candidates = []
     for item in items:
-        amount = flt(target_amounts.get(item.name, 0.0), 2)
-        if amount <= 0.0001:
+        is_free = item.name in free_item_names
+        amount = 0.0 if is_free else flt(target_amounts.get(item.name, 0.0), 2)
+        if not is_free and amount <= 0.0001:
             continue
         candidates.append(
             {
@@ -1937,11 +1950,12 @@ def _make_candidates(
                 "row": {
                     "item_name": item.item_name,
                     "description": getattr(item, "custom_spec_model", None) or item.description,
-                    "custom_line_remark": getattr(item, "custom_line_remark", None) or "",
+                    "custom_line_remark": getattr(item, "custom_line_remark", None) or ("随单赠品（全额折让）" if is_free else ""),
                     "qty": item.qty,
                     "uom": item.uom,
-                    "rate": flt(amount / item.qty, 2) if flt(item.qty) else amount,
+                    "rate": 0.0 if is_free else (flt(amount / item.qty, 9) if flt(item.qty) else flt(amount, 9)),
                     "amount": amount,
+                    "is_free_item": 1 if is_free else 0,
                     "invoice_no": invoice.bill_no,
                     "supplier": invoice.supplier,
                     "source_pi": invoice.name,
