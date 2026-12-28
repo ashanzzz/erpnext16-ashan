@@ -9,11 +9,18 @@ frappe.pages["purchase-invoice-center"].on_page_load = function (wrapper) {
     });
     $(page.wrapper).find(".page-head").hide();
     wrapper.purchase_invoice_center = new PurchaseInvoiceCenter(page);
+    wrapper.purchase_invoice_center._skipInitialShow = true;
 };
 
 frappe.pages["purchase-invoice-center"].on_page_show = function (wrapper) {
     if (wrapper.purchase_invoice_center) {
         wrapper.purchase_invoice_center.show();
+    }
+};
+
+frappe.pages["purchase-invoice-center"].on_page_hide = function (wrapper) {
+    if (wrapper.purchase_invoice_center) {
+        wrapper.purchase_invoice_center.destroy();
     }
 };
 
@@ -44,6 +51,9 @@ class PurchaseInvoiceCenter {
         this.selected_pis = new Set();
         this._periodSelector = null;
         this._tableRuntime = null;
+        this._skipInitialShow = false;
+        this._isLoading = false;
+        this._searchTimer = null;
 
         this.init_dom();
         this.mount_period_selector();
@@ -52,12 +62,43 @@ class PurchaseInvoiceCenter {
     }
 
     show() {
+        if (!this._periodSelector) {
+            this.mount_period_selector();
+        }
+        this.bind_events();
         this.sync_scrollbars();
         const globalComp = (window.AshanWorkContext && AshanWorkContext.getCompany && AshanWorkContext.getCompany()) || "All";
-        if (this.active_company !== globalComp) {
+        const compChanged = this.active_company !== globalComp;
+        if (compChanged) {
             this.active_company = globalComp;
         }
+        if (this._skipInitialShow) {
+            this._skipInitialShow = false;
+            if (!compChanged) return;
+        }
         this.load_data();
+    }
+
+    destroy() {
+        if (this._searchTimer) {
+            clearTimeout(this._searchTimer);
+            this._searchTimer = null;
+        }
+        if (this._periodSelector && typeof this._periodSelector.destroy === "function") {
+            this._periodSelector.destroy();
+            this._periodSelector = null;
+        }
+        if (this.$wrapper) {
+            this.$wrapper.off(".purchase_invoice_center");
+            this.$wrapper.find("#pic-table-head, #tbody-monthly-pi").off(".purchase_invoice_center");
+        }
+        $("#pic-print-frame").remove();
+        if (this._tableRuntime && typeof this._tableRuntime.destroy === "function") {
+            this._tableRuntime.destroy();
+        }
+        if (window.AshanUI && typeof AshanUI.cleanupScopedListeners === "function") {
+            AshanUI.cleanupScopedListeners(this.page && this.page.wrapper, "purchase_invoice_center");
+        }
     }
 
     fmtMoney(val) {
@@ -167,6 +208,10 @@ class PurchaseInvoiceCenter {
     }
 
     mount_period_selector() {
+        if (this._periodSelector && typeof this._periodSelector.destroy === "function") {
+            this._periodSelector.destroy();
+            this._periodSelector = null;
+        }
         if (!window.AshanUI || typeof AshanUI.renderPeriodSelector !== "function") return;
         const $mount = this.$wrapper.find("#pic-period-selector-mount");
         if (!$mount.length) return;
@@ -184,6 +229,9 @@ class PurchaseInvoiceCenter {
                 this.load_data();
             },
         });
+        if (this.is_range && this._periodSelector && typeof this._periodSelector.setRange === "function") {
+            this._periodSelector.setRange(this.period_month, this.end_month);
+        }
     }
 
     get_table_runtime() {
@@ -224,7 +272,11 @@ class PurchaseInvoiceCenter {
     bind_events() {
         const self = this;
 
-        this.$wrapper.find("#pic-scope-btn-group").on("click", ".picker-status-btn", function () {
+        this.$wrapper.off(".purchase_invoice_center");
+        const $thead = this.$wrapper.find("#pic-table-head").off(".purchase_invoice_center");
+        const $tbody = this.$wrapper.find("#tbody-monthly-pi").off(".purchase_invoice_center");
+
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-scope-btn-group .picker-status-btn", function () {
             const scope = $(this).attr("data-scope") || "settled";
             self.settlement_scope = scope;
             self.selected_pis.clear();
@@ -232,29 +284,28 @@ class PurchaseInvoiceCenter {
             self.load_data();
         });
 
-        this.$wrapper.find("#pic-purchase-mode-group").on("click", ".picker-status-btn", function () {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-purchase-mode-group .picker-status-btn", function () {
             self.purchase_mode = $(this).attr("data-pmode") || "all";
             self.sync_filter_buttons();
             self.load_data();
         });
 
-        this.$wrapper.find("#pic-payment-mode-group").on("click", ".picker-status-btn", function () {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-payment-mode-group .picker-status-btn", function () {
             self.payment_mode = $(this).attr("data-paymode") || "all";
             self.sync_filter_buttons();
             self.load_data();
         });
 
-        let searchTimer = null;
-        this.$wrapper.find("#pic-filter-search").on("input", function () {
-            clearTimeout(searchTimer);
+        this.$wrapper.on("input.purchase_invoice_center", "#pic-filter-search", function () {
+            clearTimeout(self._searchTimer);
             const val = $(this).val() || "";
-            searchTimer = setTimeout(() => {
+            self._searchTimer = setTimeout(() => {
                 self.filters.search_text = val.trim();
                 self.load_data();
             }, 280);
         });
 
-        this.$wrapper.find("#pic-btn-reset").on("click", () => {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-reset", () => {
             self.settlement_scope = "settled";
             self.purchase_mode = "all";
             self.payment_mode = "all";
@@ -265,13 +316,13 @@ class PurchaseInvoiceCenter {
             self.load_data();
         });
 
-        this.$wrapper.find("#pic-btn-refresh").on("click", () => self.load_data());
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-refresh", () => self.load_data());
 
-        this.$wrapper.find("#pic-btn-native-list").on("click", () => {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-native-list", () => {
             frappe.set_route("List", "Purchase Invoice");
         });
 
-        this.$wrapper.find("#pic-btn-export-excel").on("click", () => {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-export-excel", () => {
             const params = new URLSearchParams({
                 company: (self.active_company && self.active_company !== "All") ? self.active_company : "",
                 period_month: self.period_month,
@@ -284,11 +335,11 @@ class PurchaseInvoiceCenter {
             window.open(`${PIC_API.exportExcel}?${params.toString()}`, "_blank", "noopener");
         });
 
-        this.$wrapper.find("#pic-btn-print-list").on("click", () => {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-print-list", () => {
             self.print_filtered_invoice_list();
         });
 
-        this.$wrapper.find("#pic-btn-batch-settle").on("click", () => {
+        this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-batch-settle", () => {
             const names = Array.from(self.selected_pis);
             if (!names.length) {
                 frappe.show_alert({ message: __("请先勾选至少一张待整算采购发票"), indicator: "orange" });
@@ -297,7 +348,7 @@ class PurchaseInvoiceCenter {
             self.launch_settlement_for_pis(names);
         });
 
-        this.$wrapper.find("#pic-table-head").on("change", "#pic-check-all", function () {
+        $thead.on("change.purchase_invoice_center", "#pic-check-all", function () {
             const checked = Boolean($(this).prop("checked"));
             (self.rows || []).forEach((r) => {
                 if (!r.can_settle) return;
@@ -311,8 +362,7 @@ class PurchaseInvoiceCenter {
             self.sync_selection_ui();
         });
 
-        const $tbody = this.$wrapper.find("#tbody-monthly-pi");
-        $tbody.on("change", ".pic-row-check", function (e) {
+        $tbody.on("change.purchase_invoice_center", ".pic-row-check", function (e) {
             e.stopPropagation();
             const piName = $(this).attr("data-pi") || "";
             if (!piName) return;
@@ -321,19 +371,19 @@ class PurchaseInvoiceCenter {
             self.sync_selection_ui();
         });
 
-        $tbody.on("click", ".pic-link-pi", function (e) {
+        $tbody.on("click.purchase_invoice_center", ".pic-link-pi", function (e) {
             e.stopPropagation();
             const piName = $(this).attr("data-pi") || "";
             if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
         });
 
-        $tbody.on("click", ".pic-link-rr", function (e) {
+        $tbody.on("click.purchase_invoice_center", ".pic-link-rr", function (e) {
             e.stopPropagation();
             const rrName = $(this).attr("data-rr") || "";
             if (rrName) self.open_doc_in_drawer("Reimbursement Request", rrName);
         });
 
-        $tbody.on("click", ".pic-link-tax-pdf", function (e) {
+        $tbody.on("click.purchase_invoice_center", ".pic-link-tax-pdf", function (e) {
             e.stopPropagation();
             const url = $(this).attr("data-pdf") || "";
             const title = $(this).attr("data-title") || __("发票原件 PDF");
@@ -342,7 +392,7 @@ class PurchaseInvoiceCenter {
             }
         });
 
-        $tbody.on("click", ".pic-btn-print-rr", function (e) {
+        $tbody.on("click.purchase_invoice_center", ".pic-btn-print-rr", function (e) {
             e.stopPropagation();
             const rrName = $(this).attr("data-rr") || "";
             if (rrName && window.AshanUI && typeof AshanUI.openReimbursementPrintPreview === "function") {
@@ -350,13 +400,13 @@ class PurchaseInvoiceCenter {
             }
         });
 
-        $tbody.on("click", ".pic-btn-settle-pi", function (e) {
+        $tbody.on("click.purchase_invoice_center", ".pic-btn-settle-pi", function (e) {
             e.stopPropagation();
             const piName = $(this).attr("data-pi") || "";
             if (piName) self.launch_settlement_for_pis([piName]);
         });
 
-        $tbody.on("click", "tr.pic-data-row", function (e) {
+        $tbody.on("click.purchase_invoice_center", "tr.pic-data-row", function (e) {
             if ($(e.target).closest("a, button, input").length) return;
             const piName = $(this).attr("data-pi") || "";
             if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
@@ -399,6 +449,10 @@ class PurchaseInvoiceCenter {
 
     load_data() {
         const self = this;
+        const $refreshBtn = this.$wrapper.find("#pic-btn-refresh");
+        if (this._isLoading) return;
+        this._isLoading = true;
+        $refreshBtn.prop("disabled", true);
         frappe.call({
             method: PIC_API.list,
             args: {
@@ -411,6 +465,8 @@ class PurchaseInvoiceCenter {
                 search_text: this.filters.search_text || "",
             },
             callback: (r) => {
+                self._isLoading = false;
+                $refreshBtn.prop("disabled", false);
                 const payload = r && r.message ? r.message : null;
                 if (!payload) return;
                 self.kpis = payload.kpis || {};
@@ -418,6 +474,16 @@ class PurchaseInvoiceCenter {
                 self.rows = Array.isArray(payload.rows) ? payload.rows : [];
                 self._rowMap.clear();
                 self.rows.forEach((row) => self._rowMap.set(row.pi_name, row));
+
+                // Prune stale selections that are no longer present or settleable in the live dataset
+                const liveNames = new Set(
+                    self.rows.filter((row) => Boolean(row.can_settle) && row.pi_name).map((row) => row.pi_name)
+                );
+                self.selected_pis.forEach((piName) => {
+                    if (!liveNames.has(piName)) {
+                        self.selected_pis.delete(piName);
+                    }
+                });
 
                 self.$wrapper.find("#pic-count-settled").text(cint(self.kpis.settled_count || 0));
                 self.$wrapper.find("#pic-count-unsettled").text(cint(self.kpis.unsettled_count || 0));
@@ -430,6 +496,11 @@ class PurchaseInvoiceCenter {
                 self.sync_filter_buttons();
                 self.get_table_runtime().render(self.rows);
                 self.sync_selection_ui();
+            },
+            error: () => {
+                self._isLoading = false;
+                $refreshBtn.prop("disabled", false);
+                frappe.show_alert({ message: __("加载采购发票台账失败，请稍后重试"), indicator: "red" }, 5);
             },
         });
     }
@@ -451,8 +522,8 @@ class PurchaseInvoiceCenter {
                 <th class="col-w-money ashan-th-right">金额</th>
                 <th class="col-w-tax-amount ashan-th-right">税额</th>
                 <th class="col-w-amount ashan-th-right">合计</th>
-                <th class="col-w-uom">购买方式</th>
-                <th class="col-w-uom">支付方式</th>
+                <th class="col-w-biz-mode">购买方式</th>
+                <th class="col-w-biz-mode">支付方式</th>
                 <th class="col-w-linked-doc">关联整算单</th>
                 <th class="col-w-action">操作</th>
             </tr>
@@ -466,7 +537,9 @@ class PurchaseInvoiceCenter {
             : esc(row.company || "-");
         const statusCls = row.has_submitted_rr
             ? "ashan-status-green"
-            : (row.is_settled ? "ashan-status-amber" : "ashan-status-amber");
+            : (row.is_settled
+                ? "ashan-status-amber"
+                : (row.is_overclaimed ? "ashan-status-red" : "ashan-status-gray ashan-status-slate"));
         const piNoHtml = `<button type="button" class="pic-link-pi font-mono" data-pi="${esc(row.pi_name)}" title="点击打开采购发票详情">${esc(row.pi_name)}</button>`;
         let billNoHtml;
         if (row.invoice_pdf) {
@@ -510,8 +583,8 @@ class PurchaseInvoiceCenter {
                 <td class="col-w-money ashan-money-cell">${this.fmtMoney(row.amount)}</td>
                 <td class="col-w-tax-amount ashan-money-cell">${this.fmtMoney(row.tax_amount)}</td>
                 <td class="col-w-amount ashan-money-cell ashan-fw-700">${this.fmtMoney(row.grand_total)}</td>
-                <td class="col-w-uom ashan-cell-center">${esc(row.purchase_mode || "-")}</td>
-                <td class="col-w-uom ashan-cell-center">${esc(row.payment_mode || "-")}</td>
+                <td class="col-w-biz-mode ashan-cell-center">${esc(row.purchase_mode || "-")}</td>
+                <td class="col-w-biz-mode ashan-cell-center">${esc(row.payment_mode || "-")}</td>
                 <td class="col-w-linked-doc">${rrLinksHtml}</td>
                 <td class="col-w-action ashan-cell-center"><div class="pic-row-actions">${actionBtns.join("")}</div></td>
             </tr>

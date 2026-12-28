@@ -14,7 +14,7 @@ APP = ROOT / "ashan_cn_procurement" / "ashan_cn_procurement" / "ashan_cn_procure
 class TestInvoiceTableActionContract(unittest.TestCase):
     def test_purchase_invoice_rows_use_row_open_for_details_and_keep_one_action(self):
         source = (APP / "page" / "purchase_invoice_center" / "purchase_invoice_center.js").read_text(encoding="utf-8")
-        self.assertIn('on("click", "tr.pic-data-row"', source)
+        self.assertIn('on("click.purchase_invoice_center", "tr.pic-data-row"', source)
         action_start = source.index("const actionBtns = [];")
         action_end = source.index("const supplierName =", action_start)
         action_block = source[action_start:action_end]
