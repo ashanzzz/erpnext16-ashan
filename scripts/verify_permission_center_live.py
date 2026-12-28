@@ -52,7 +52,15 @@ def _provision_ephemeral_admin() -> tuple[str, str] | None:
             "user_type": "System User",
             "send_welcome_email": 0,
             "new_password": pwd,
-            "roles": [{"role": "System Manager"}, {"role": "Desk User"}],
+            "roles": [
+                {"role": "System Manager"},
+                {"role": "Desk User"},
+                {"role": "Accounts Manager"},
+                {"role": "Purchase Manager"},
+                {"role": "Stock Manager"},
+                {"role": "Sales Manager"},
+                {"role": "HR Manager"},
+            ],
         }
     }
     b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
@@ -155,8 +163,9 @@ def login_page(page, username: str, password: str) -> None:
         page.fill("#login_email", username)
         page.fill("#login_password", password)
         page.click("button[type='submit']")
+        page.wait_for_url(lambda url: "/login" not in url, timeout=25000)
         page.wait_for_load_state("networkidle")
-        time.sleep(1.5)
+        time.sleep(0.8)
 
 
 def main() -> int:
@@ -296,8 +305,11 @@ def main() -> int:
 
             # Create ephemeral test users via Administrator REST API to verify live R4 runtime behavior, then delete.
             ephemeral_pwd = "TempVerify#2026"
+            accounts_uid = "verify.accounts.tmp@example.com"
             stock_uid = "verify.stock.tmp@example.com"
             purchase_uid = "verify.purchase.tmp@example.com"
+            oilcard_uid = "verify.oilcard.tmp@example.com"
+            ephemeral_users = [accounts_uid, stock_uid, purchase_uid, oilcard_uid]
 
             def ensure_temp_user(email: str, role: str) -> None:
                 cleanup_temp_user(email)
@@ -328,6 +340,7 @@ def main() -> int:
                             "user": email,
                             "allow": "Company",
                             "for_value": "天津吉众科技有限公司",
+                            "is_default": 1,
                             "apply_to_all_doctypes": 1,
                         }
                     },
@@ -353,62 +366,235 @@ def main() -> int:
                 if existing_users.get("data", {}).get("message"):
                     api_call(page, "frappe.client.delete", {"doctype": "User", "name": email}, "POST")
 
-            try:
-                print("7. Testing live Stock User amount masking on stock-ledger-workbench...")
-                ensure_temp_user(stock_uid, "Stock User")
-                s_ctx = browser.new_context(viewport={"width": 1366, "height": 768})
-                s_page = s_ctx.new_page()
-                login_page(s_page, stock_uid, ephemeral_pwd)
-                s_page.goto(f"{SITE_URL}/desk/stock-ledger-workbench", wait_until="networkidle")
-                s_page.wait_for_selector(".sl-mode-seg", timeout=15000)
-                time.sleep(1.0)
-                amt_hidden = s_page.evaluate(
+            def inspect_sidebar_dom_and_boot(target_page) -> dict:
+                target_page.wait_for_selector(".body-sidebar .sidebar-items", timeout=15000)
+                time.sleep(0.8)
+                return target_page.evaluate(
                     """() => {
-                        const btn = document.querySelector(".sl-mode-seg .ashan-segment-btn[data-mode='amount']");
-                        if (!btn) return true;
-                        return btn.classList.contains("ashan-hidden") || getComputedStyle(btn).display === "none";
+                        const bootSidebar = (window.frappe?.boot?.module_sidebars || {})["Ashan CN Procurement"] || null;
+                        const bootItems = Array.isArray(bootSidebar?.items) ? bootSidebar.items : [];
+                        const root = document.querySelector(".body-sidebar .sidebar-items");
+                        const sections = Array.from(root?.querySelectorAll(":scope > .section-item") || []);
+                        const sectionReport = sections.map((sec) => {
+                            const label = (
+                                sec.querySelector(":scope > .standard-sidebar-item .sidebar-item-label")?.textContent || ""
+                            ).trim();
+                            const childAnchors = Array.from(sec.querySelectorAll(":scope > .sidebar-child-item a[href]")).map((a) => ({
+                                label: (a.querySelector(".sidebar-item-label")?.textContent || a.textContent || "").trim(),
+                                href: a.getAttribute("href") || "",
+                            }));
+                            return { label, childCount: childAnchors.length, children: childAnchors };
+                        });
+                        const topAnchors = Array.from(root?.querySelectorAll(":scope > .standard-sidebar-item a[href]") || []).map((a) => ({
+                            label: (a.querySelector(".sidebar-item-label")?.textContent || a.textContent || "").trim(),
+                            href: a.getAttribute("href") || "",
+                        }));
+                        const allLinks = [...topAnchors];
+                        sectionReport.forEach((s) => allLinks.push(...s.children));
+                        return {
+                            bootCount: bootItems.length,
+                            bootLabels: bootItems.map((i) => i.label),
+                            sections: sectionReport,
+                            emptySections: sectionReport.filter((s) => s.childCount === 0).map((s) => s.label),
+                            links: allLinks,
+                        };
                     }"""
                 )
-                assert amt_hidden, "Amount toggle button must remain hidden for Stock User"
-                sum_resp = api_call(
-                    s_page,
-                    "ashan_cn_procurement.ashan_cn_procurement.page.stock_ledger_workbench.stock_ledger_workbench.get_stock_summary",
-                    {"company": "天津吉众科技有限公司", "from_date": "2026-12-01", "to_date": "2026-12-28"},
-                    "GET",
-                )
-                assert sum_resp["ok"], f"Stock summary failed for Stock User: {sum_resp}"
-                sum_msg = sum_resp["data"]["message"]
-                assert sum_msg["can_view_amount"] is False
-                assert sum_msg["mask_stock_amount"] is True
-                for banned_k in ("total_opening_val", "total_in_val", "total_out_val", "total_closing_val"):
-                    assert banned_k not in (sum_msg.get("kpis") or {}), f"Leaked {banned_k}"
-                for item in (sum_msg.get("items") or [])[:5]:
-                    for banned_k in ("opening_rate", "opening_val", "in_rate", "in_val", "out_rate", "out_val", "closing_rate", "closing_val"):
-                        assert banned_k not in item, f"Leaked {banned_k} on item"
-                s_page.screenshot(path=str(OUT_DIR / "stock_user_masked_1366.png"))
-                s_ctx.close()
 
-                print("8. Testing live Purchase User block on restricted finance pages & APIs...")
+            def verify_visible_sidebar_links(target_page, role_name: str, links: list[dict], role_failed_reqs: list[str]) -> None:
+                perm_re = r"(PermissionError|Not [Pp]ermitted|没有权限|权限不足|Insufficient Permission)"
+                for entry in links:
+                    href = str(entry.get("href") or "").strip()
+                    label = str(entry.get("label") or href).strip()
+                    if not href or href == "#":
+                        continue
+                    target_url = href if href.startswith("http") else f"{SITE_URL}{href if href.startswith('/') else '/' + href}"
+                    before_failed = len(role_failed_reqs)
+                    resp = target_page.goto(target_url, wait_until="networkidle", timeout=25000)
+                    time.sleep(0.35)
+                    status = resp.status if resp else 200
+                    assert status < 400, f"[{role_name}] HTTP {status} navigating to sidebar link {label} ({href})"
+                    new_failures = role_failed_reqs[before_failed:]
+                    assert not new_failures, f"[{role_name}] Failed requests on {label} ({href}): {new_failures}"
+                    perm_error_text = target_page.evaluate(
+                        """(patternStr) => {
+                            const re = new RegExp(patternStr);
+                            const nodes = document.querySelectorAll(".modal.show .modal-body, .msgprint, .error-page, .page-card-container");
+                            for (const el of nodes) {
+                                const txt = (el.innerText || "").trim();
+                                if (re.test(txt)) return txt.slice(0, 200);
+                            }
+                            return "";
+                        }""",
+                        perm_re,
+                    )
+                    assert not perm_error_text, f"[{role_name}] Permission dialog/error on {label} ({href}): {perm_error_text}"
+
+            try:
+                print("7. Auditing System Manager live sidebar DOM & clicking 系统管理 -> 权限中心...")
+                page.goto(f"{SITE_URL}/desk/Workspaces/Home", wait_until="networkidle")
+                admin_sidebar = inspect_sidebar_dom_and_boot(page)
+                assert admin_sidebar["bootCount"] == 74, f"Expected 74 booted items for Admin, got {admin_sidebar['bootCount']}"
+                assert not admin_sidebar["emptySections"], f"Admin saw empty sections: {admin_sidebar['emptySections']}"
+                admin_link_labels = {item["label"] for item in admin_sidebar["links"]}
+                for expected_label in ("权限中心", "付款凭证", "吉众月度薪酬核定", "吉众社保公积金设置"):
+                    assert expected_label in admin_link_labels, f"Missing '{expected_label}' in Admin live sidebar DOM"
+                assert any(s["label"] == "系统管理" for s in admin_sidebar["sections"]), "Missing 系统管理 section for Admin"
+
+                # Click 系统管理 -> 权限中心 directly in the live sidebar DOM
+                sys_sec = page.locator(".body-sidebar .section-item").filter(has_text="系统管理").first
+                sys_child_box = sys_sec.locator(":scope > .sidebar-child-item")
+                if "hidden" in (sys_child_box.get_attribute("class") or ""):
+                    sys_sec.locator(":scope > .standard-sidebar-item .item-anchor").click()
+                    time.sleep(0.25)
+                sys_sec.locator(":scope > .sidebar-child-item a[href*='permission-center']").click()
+                page.wait_for_selector(".ashan-permission-center-page", timeout=15000)
+                assert page.url.rstrip("/").endswith("/permission-center"), f"Expected permission-center URL, got {page.url}"
+
+                print("8. Testing live Stock User amount masking on stock-ledger-workbench...")
+                ensure_temp_user(stock_uid, "Stock User")
+                s_ctx = browser.new_context(viewport={"width": 1366, "height": 768})
+                try:
+                    s_page = s_ctx.new_page()
+                    login_page(s_page, stock_uid, ephemeral_pwd)
+                    s_page.goto(f"{SITE_URL}/desk/stock-ledger-workbench", wait_until="networkidle")
+                    s_page.wait_for_selector(".sl-mode-seg", timeout=15000)
+                    time.sleep(1.0)
+                    amt_hidden = s_page.evaluate(
+                        """() => {
+                            const btn = document.querySelector(".sl-mode-seg .ashan-segment-btn[data-mode='amount']");
+                            if (!btn) return true;
+                            return btn.classList.contains("ashan-hidden") || getComputedStyle(btn).display === "none";
+                        }"""
+                    )
+                    assert amt_hidden, "Amount toggle button must remain hidden for Stock User"
+                    sum_resp = api_call(
+                        s_page,
+                        "ashan_cn_procurement.ashan_cn_procurement.page.stock_ledger_workbench.stock_ledger_workbench.get_stock_summary",
+                        {"company": "天津吉众科技有限公司", "from_date": "2026-12-01", "to_date": "2026-12-28"},
+                        "GET",
+                    )
+                    assert sum_resp["ok"], f"Stock summary failed for Stock User: {sum_resp}"
+                    sum_msg = sum_resp["data"]["message"]
+                    assert sum_msg["can_view_amount"] is False
+                    assert sum_msg["mask_stock_amount"] is True
+                    for banned_k in ("total_opening_val", "total_in_val", "total_out_val", "total_closing_val"):
+                        assert banned_k not in (sum_msg.get("kpis") or {}), f"Leaked {banned_k}"
+                    for item in (sum_msg.get("items") or [])[:5]:
+                        for banned_k in ("opening_rate", "opening_val", "in_rate", "in_val", "out_rate", "out_val", "closing_rate", "closing_val"):
+                            assert banned_k not in item, f"Leaked {banned_k} on item"
+                    s_page.screenshot(path=str(OUT_DIR / "stock_user_masked_1366.png"))
+                finally:
+                    s_ctx.close()
+
+                print("9. Testing live Purchase User block on restricted finance pages & APIs...")
                 ensure_temp_user(purchase_uid, "Purchase User")
                 p_ctx = browser.new_context(viewport={"width": 1366, "height": 768})
-                p_page = p_ctx.new_page()
-                login_page(p_page, purchase_uid, ephemeral_pwd)
+                try:
+                    p_page = p_ctx.new_page()
+                    login_page(p_page, purchase_uid, ephemeral_pwd)
 
-                blocked_endpoints = [
-                    ("ashan_cn_procurement.ashan_cn_procurement.page.qifu_billing_workbench.qifu_billing_workbench.get_qifu_billing_data", {"period_month": "2026-12"}, "POST"),
-                    ("ashan_cn_procurement.ashan_cn_procurement.page.jizhong_billing_workbench.jizhong_billing_workbench.get_jizhong_billing_data", {"period_month": "2026-12"}, "POST"),
-                    ("ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_picker_overview_kpis", {}, "GET"),
-                    ("ashan_cn_procurement.services.wire_transfer_service.get_wire_transfer_overview_kpis", {}, "GET"),
-                    ("ashan_cn_procurement.services.authorization_service.get_permission_center_bootstrap", {}, "GET"),
+                    blocked_endpoints = [
+                        ("ashan_cn_procurement.ashan_cn_procurement.page.qifu_billing_workbench.qifu_billing_workbench.get_qifu_billing_data", {"period_month": "2026-12"}, "POST"),
+                        ("ashan_cn_procurement.ashan_cn_procurement.page.jizhong_billing_workbench.jizhong_billing_workbench.get_jizhong_billing_data", {"period_month": "2026-12"}, "POST"),
+                        ("ashan_cn_procurement.services.reimbursement_picker_service.get_reimbursement_picker_overview_kpis", {}, "GET"),
+                        ("ashan_cn_procurement.services.wire_transfer_service.get_wire_transfer_overview_kpis", {}, "GET"),
+                        ("ashan_cn_procurement.services.authorization_service.get_permission_center_bootstrap", {}, "GET"),
+                    ]
+                    for ep, ep_args, http_m in blocked_endpoints:
+                        r = api_call(p_page, ep, ep_args, http_m)
+                        assert r["status"] == 403, f"Expected 403 for Purchase User calling {ep}, got {r}"
+                finally:
+                    p_ctx.close()
+
+                print("10. Verifying multi-role live sidebar DOM & visible-link navigation...")
+                ensure_temp_user(accounts_uid, "Accounts User")
+                ensure_temp_user(oilcard_uid, "Oil Card Operator")
+                role_specs = [
+                    (
+                        "Accounts User",
+                        accounts_uid,
+                        {"祺富账单", "订餐与工作餐月结", "采购合同", "打印模板中心", "权限中心", "法定日历与节假日"},
+                    ),
+                    (
+                        "Purchase User",
+                        purchase_uid,
+                        {"祺富账单", "吉众账单", "整算申请", "自办电汇", "订餐与工作餐月结", "采购合同", "打印模板中心", "权限中心", "法定日历与节假日"},
+                    ),
+                    (
+                        "Stock User",
+                        stock_uid,
+                        {"采购合同", "打印模板中心", "权限中心", "法定日历与节假日"},
+                    ),
+                    (
+                        "Oil Card Operator",
+                        oilcard_uid,
+                        {"我的业务", "权限中心", "法定日历与节假日"},
+                    ),
                 ]
-                for ep, ep_args, http_m in blocked_endpoints:
-                    r = api_call(p_page, ep, ep_args, http_m)
-                    assert r["status"] == 403, f"Expected 403 for Purchase User calling {ep}, got {r}"
+                for role_name, uid, forbidden_labels in role_specs:
+                    r_ctx = browser.new_context(viewport={"width": 1366, "height": 768})
+                    try:
+                        r_page = r_ctx.new_page()
+                        r_console_errors: list[str] = []
+                        r_page_errors: list[str] = []
+                        r_failed_reqs: list[str] = []
+                        probing_403 = False
 
-                p_ctx.close()
+                        def _on_resp(resp, _bucket=r_failed_reqs):
+                            if not probing_403 and resp.status >= 400:
+                                _bucket.append(f"{resp.status} {resp.url}")
+
+                        r_page.on("console", lambda msg, _b=r_console_errors: _b.append(msg.text) if msg.type == "error" and not probing_403 else None)
+                        r_page.on("pageerror", lambda exc, _b=r_page_errors: _b.append(str(exc)))
+                        r_page.on("response", _on_resp)
+
+                        login_page(r_page, uid, ephemeral_pwd)
+                        sb_report = inspect_sidebar_dom_and_boot(r_page)
+                        assert not sb_report["emptySections"], f"[{role_name}] Empty sidebar sections rendered: {sb_report['emptySections']}"
+                        section_labels = {s["label"] for s in sb_report["sections"]}
+                        assert "系统管理" not in section_labels, f"[{role_name}] 系统管理 section leaked"
+                        visible_labels = {item["label"] for item in sb_report["links"]}
+                        leaked = visible_labels & forbidden_labels
+                        assert not leaked, f"[{role_name}] Forbidden sidebar links visible: {sorted(leaked)}"
+                        assert not any("permission-center" in (item.get("href") or "") for item in sb_report["links"]), (
+                            f"[{role_name}] permission-center href leaked"
+                        )
+                        if role_name == "Oil Card Operator":
+                            assert "油卡综合台账" in visible_labels, "[Oil Card Operator] Missing 油卡综合台账"
+
+                        print(f"    [{role_name}] Verifying {len(sb_report['links'])} visible sidebar links...")
+                        verify_visible_sidebar_links(r_page, role_name, sb_report["links"], r_failed_reqs)
+                        assert not r_page_errors, f"[{role_name}] Uncaught page errors: {r_page_errors}"
+                        assert not r_console_errors, f"[{role_name}] Console errors: {r_console_errors}"
+
+                        probing_403 = True
+                        pc_api = api_call(
+                            r_page,
+                            "ashan_cn_procurement.services.authorization_service.get_permission_center_bootstrap",
+                            {},
+                            "GET",
+                        )
+                        assert pc_api["status"] == 403, f"[{role_name}] Expected 403 on get_permission_center_bootstrap, got {pc_api}"
+                        pc_resp = r_page.goto(f"{SITE_URL}/desk/permission-center", wait_until="networkidle", timeout=20000)
+                        time.sleep(0.4)
+                        pc_rendered = r_page.locator(".ashan-permission-center-page").count()
+                        assert pc_rendered == 0, f"[{role_name}] Permission Center DOM rendered for unauthorized role"
+                        if pc_resp and pc_resp.status != 403:
+                            # Frappe Desk shell returns 200 HTML then blocks Page access client-side
+                            blocked_state = r_page.evaluate(
+                                """() => {
+                                    const txt = (document.body.innerText || "");
+                                    return /403|PermissionError|Not [Pp]ermitted|没有权限|没有足够的权限|无访问权限|权限不足|Insufficient/i.test(txt);
+                                }"""
+                            )
+                            assert blocked_state, f"[{role_name}] Direct /desk/permission-center neither returned 403 nor showed blocked message"
+                        probing_403 = False
+                    finally:
+                        r_ctx.close()
             finally:
-                cleanup_temp_user(stock_uid)
-                cleanup_temp_user(purchase_uid)
+                for tmp_uid in ephemeral_users:
+                    cleanup_temp_user(tmp_uid)
 
             browser.close()
     finally:
