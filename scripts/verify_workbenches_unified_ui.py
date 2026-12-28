@@ -12,9 +12,12 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(PROJECT_ROOT / ".env")
 
-SITE_URL = os.getenv("ERPNEXT_SITE_URL", "http://192.168.8.11:6888")
-USERNAME = os.getenv("ERPNEXT_USERNAME", "dev@example.invalid")
-USER_PWD = os.getenv("ERPNEXT_PASSWORD", "")
+SITE_URL = os.getenv("ERPNEXT_SITE_URL")
+USERNAME = os.getenv("ERPNEXT_USERNAME")
+USER_PWD = os.getenv("ERPNEXT_PASSWORD")
+
+if not all((SITE_URL, USERNAME, USER_PWD)):
+    raise SystemExit("Set ERPNEXT_SITE_URL, ERPNEXT_USERNAME, and ERPNEXT_PASSWORD in .env before running this live verification.")
 BROWSER_EXECUTABLE_PATH = os.getenv("PLAYWRIGHT_BROWSER_EXECUTABLE_PATH")
 
 out_dir = PROJECT_ROOT / "temp_screenshots"
