@@ -1,6 +1,23 @@
+import os
 import sys
 import time
+from pathlib import Path
+
+from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / ".env")
+
+SITE_URL = (os.getenv("ERPNEXT_SITE_URL") or "").rstrip("/")
+USERNAME = os.getenv("ERPNEXT_USERNAME")
+PASSWORD = os.getenv("ERPNEXT_PASSWORD")
+
+if not all((SITE_URL, USERNAME, PASSWORD)):
+    raise SystemExit(
+        "Set ERPNEXT_SITE_URL, ERPNEXT_USERNAME, and ERPNEXT_PASSWORD "
+        "in .env before running this live verification."
+    )
 
 def run():
     print("Starting Playwright verification...")
@@ -11,10 +28,10 @@ def run():
 
         # 1. Login
         print("Navigating to login...")
-        page.goto("http://192.168.8.11:6888/login", timeout=30000)
+        page.goto(f"{SITE_URL}/login", timeout=30000)
         page.wait_for_selector("#login_email", timeout=15000)
-        page.fill("#login_email", "ashanzzz1213@gmail.com")
-        page.fill("#login_password", "Woo@@@204317")
+        page.fill("#login_email", USERNAME)
+        page.fill("#login_password", PASSWORD)
         page.click("button.btn-login")
 
         page.wait_for_url("**/desk**", timeout=25000)
@@ -37,20 +54,25 @@ def run():
         print("Button font size input exists:", btn_fs_input.count() > 0)
         print("Button height input exists:", btn_h_input.count() > 0)
 
-        # Save settings (15px table, 40px row, 14px button, 34px btn height, 14px modal, 38px modal row)
-        page.fill("input[data-fieldname='font_size']", "15")
-        page.fill("input[data-fieldname='row_height']", "40")
-        page.fill("input[data-fieldname='button_font_size']", "14")
-        page.fill("input[data-fieldname='button_height']", "34")
-        page.fill("input[data-fieldname='modal_font_size']", "14")
-        page.fill("input[data-fieldname='modal_row_height']", "38")
-        page.click("button:has-text('保存并全系统生效')")
-        time.sleep(2)
-        print("Typography settings saved.")
+        # Read only: never change shared typography settings during visual verification.
+        typography_fields = (
+            "font_size",
+            "row_height",
+            "button_font_size",
+            "button_height",
+            "modal_font_size",
+            "modal_row_height",
+        )
+        current_settings = {
+            field: page.locator(f"input[data-fieldname='{field}']").input_value()
+            for field in typography_fields
+            if page.locator(f"input[data-fieldname='{field}']").count()
+        }
+        print("Current typography settings (read only):", current_settings)
 
         # 3. Check property settlement workbench buttons (Export Excel, Bill preview, Add adjustment, Save draft, Finalize)
         print("Navigating to property settlement workbench...")
-        page.goto("http://192.168.8.11:6888/desk/property-settlement-workbench", timeout=30000)
+        page.goto(f"{SITE_URL}/desk/property-settlement-workbench", timeout=30000)
         time.sleep(3)
         page.wait_for_selector(".prop-btn-compact", timeout=15000)
 
@@ -70,7 +92,7 @@ def run():
 
         # 4. Check procurement execution workbench (mr_to_po) and PO creation modal
         print("Navigating to procurement execution workbench...")
-        page.goto("http://192.168.8.11:6888/desk/procurement-execution-workbench#stage=mr_to_po", timeout=30000)
+        page.goto(f"{SITE_URL}/desk/procurement-execution-workbench#stage=mr_to_po", timeout=30000)
         time.sleep(3)
 
         # Check docname font size
@@ -120,7 +142,7 @@ def run():
 
         # 5. Check material request workbench
         print("Navigating to material request workbench...")
-        page.goto("http://192.168.8.11:6888/desk/material-request-workbench", timeout=30000)
+        page.goto(f"{SITE_URL}/desk/material-request-workbench", timeout=30000)
         time.sleep(3)
         mr_styles = page.evaluate("""() => {
             const el = document.querySelector('.picker-source-docname');
