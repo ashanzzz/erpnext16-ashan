@@ -180,7 +180,8 @@ class TaxInvoiceCenter {
                     <div class="ashan-title-reminder-wrap" id="tax-title-reminder-wrap"></div>
                     <div class="picker-btn-group">
                         <button type="button" class="picker-btn-secondary" id="btn-import-history">导入记录</button>
-                        <button type="button" class="picker-btn-secondary" id="btn-settings">清理设置</button>
+                        <button type="button" class="picker-btn-secondary" id="btn-fuel-mapping-settings">油号与匹配设置</button>
+                        <button type="button" class="picker-btn-secondary" id="btn-settings">留存设置</button>
                         <button type="button" class="picker-btn-primary" id="btn-upload" data-tooltip-force="1" data-tooltip-label="直接上传导入" data-tooltip="支持 PDF、XML、OFD 或数电导出的 ZIP 压缩包（可多选，也可直接拖拽文件到工作台）。">上传发票</button>
                         <input type="file" id="tax-direct-upload-input" class="tax-hidden" accept=".pdf,.zip,.xml,.ofd" multiple />
                     </div>
@@ -433,6 +434,7 @@ class TaxInvoiceCenter {
                 self.execute_batch_upload(Array.from(dt.files));
             }
         });
+        this.$wrapper.find('#btn-fuel-mapping-settings').on('click', () => frappe.set_route('Form', 'Tax Invoice Settings'));
         this.$wrapper.find('#btn-settings').on('click', () => self.open_settings_dialog());
         this.$wrapper.find('#btn-import-history').on('click', () => self.open_batch_history_dialog());
         this.$wrapper.find('#tax-upload-strip-close').on('click', () => {
@@ -508,12 +510,6 @@ class TaxInvoiceCenter {
             e.stopPropagation();
             const invNo = $(this).attr('data-inv') || '';
             if (invNo) self.launch_settlement_from_tax_invoices([invNo]);
-        });
-
-        $tbody.on('click', '.tax-btn-detail', function (e) {
-            e.stopPropagation();
-            const invNo = $(this).attr('data-inv') || '';
-            if (invNo) self.open_tax_invoice_drawer(invNo);
         });
 
         $tbody.on('click', '.tax-btn-quick-rematch', function (e) {
@@ -676,8 +672,54 @@ class TaxInvoiceCenter {
             frappe.route_options = null;
             frappe.set_route('reimbursement-picker');
         } catch (err) {
-            frappe.msgprint(err?.message || __('生成整算单预处理失败'));
+            const msgText = this.extract_server_error_message(err) || __('生成整算单预处理失败');
+            if (/整算设置|油号|物料映射|Tax Invoice Settings/.test(msgText)) {
+                frappe.msgprint({
+                    title: __('缺少成品油物料映射'),
+                    indicator: 'orange',
+                    message: msgText,
+                    primary_action_label: __('前往油号物料设置'),
+                    primary_action: () => {
+                        if (frappe.msg_dialog) frappe.msg_dialog.hide();
+                        frappe.set_route('Form', 'Tax Invoice Settings');
+                    },
+                });
+            } else if (!this.has_server_messages(err)) {
+                frappe.msgprint(msgText);
+            }
         }
+    }
+
+    has_server_messages(err) {
+        return Boolean((err && err._server_messages) || (err && err.responseJSON && err.responseJSON._server_messages));
+    }
+
+    extract_server_error_message(err) {
+        const raw = (err && err._server_messages) || (err && err.responseJSON && err.responseJSON._server_messages);
+        let serverText = '';
+        if (raw) {
+            try {
+                const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                const values = Array.isArray(arr) ? arr : [arr];
+                serverText = values
+                    .map((item) => {
+                        try {
+                            const obj = typeof item === 'string' ? JSON.parse(item) : item;
+                            return (obj && obj.message) ? obj.message : String(item);
+                        } catch (e) {
+                            return String(item);
+                        }
+                    })
+                    .filter(Boolean)
+                    .join('\n');
+            } catch (e) {
+                serverText = String(raw);
+            }
+        }
+        const genericText = err && err.message ? String(err.message) : '';
+        if (!serverText) return genericText;
+        if (!genericText || genericText === 'Bad Request' || genericText === 'Request failed') return serverText;
+        return `${genericText}\n${serverText}`;
     }
 
     render_status_and_reminders() {
@@ -734,7 +776,7 @@ class TaxInvoiceCenter {
     build_header_html() {
         return `
             <tr>
-                <th class="picker-col-sticky-2 col-w-check col-tax-check"><input type="checkbox" id="tax-check-all" title="全选当前页可整算发票" /></th>
+                <th class="picker-col-sticky-2 col-w-check col-tax-check"><input type="checkbox" id="tax-check-all" aria-label="全选当前页可整算发票" title="全选当前页可整算发票" /></th>
                 <th class="picker-col-sticky-1 col-w-seq">#</th>
                 <th class="picker-col-company-sticky col-w-invoice-no col-tax-invno">发票号码</th>
                 <th class="col-w-status col-tax-status">状态</th>
@@ -742,7 +784,7 @@ class TaxInvoiceCenter {
                 <th class="col-w-supplier col-tax-seller">销售方</th>
                 <th class="col-w-company-short col-tax-buyer">购买方</th>
                 <th class="col-w-tax-inv-type col-tax-type">发票类型</th>
-                <th class="col-w-fluid col-tax-summary">明细</th>
+                <th class="col-w-details col-tax-summary">明细</th>
                 <th class="col-w-money col-tax-amt ashan-th-right">不含税金额</th>
                 <th class="col-w-tax-amount col-tax-tax ashan-th-right">税额</th>
                 <th class="col-w-amount col-tax-total ashan-th-right">应付合计</th>
@@ -797,6 +839,8 @@ class TaxInvoiceCenter {
         const esc = frappe.utils.escape_html;
         const seq = this.pagination.start + idx + 1;
         const invNo = String(inv.invoice_no || inv.name || '');
+        const sellerName = String(inv.seller_name || '-');
+        const displaySummary = String(inv.display_summary || '-');
         const statusMeta = this.resolve_status_meta(inv);
 
         let buyerHtml = `<span class="tax-muted-text">-</span>`;
@@ -816,7 +860,7 @@ class TaxInvoiceCenter {
                 ? `${inv.matched_purchase_invoice} (不符)`
                 : inv.matched_purchase_invoice;
             piHtml = `
-                <button type="button" class="tax-pi-drawer-link${mismatch}" data-pi="${esc(inv.matched_purchase_invoice)}" data-tooltip-force="1" data-tooltip="在抽屉查看采购发票明细">
+                <button type="button" class="tax-pi-drawer-link${mismatch}" data-pi="${esc(inv.matched_purchase_invoice)}" title="${esc(label)}" aria-label="${esc('查看采购发票 ' + label)}" data-tooltip-force="1" data-tooltip="在抽屉查看采购发票明细">
                     <span class="tax-pi-dot ${dotCls}"></span><span class="tax-pi-label">${esc(label)}</span>
                 </button>
             `;
@@ -829,23 +873,22 @@ class TaxInvoiceCenter {
             pdfHtml = `<button type="button" class="btn btn-xs btn-default tax-pdf-drawer-link" data-inv="${esc(invNo)}">查看</button>`;
         }
 
-        const quickBtns = [`<button type="button" class="btn btn-xs btn-default tax-btn-detail" data-inv="${esc(invNo)}">详情</button>`];
+        const quickBtns = [];
         if (inv.can_settle) {
             const settleTitle = inv.settle_mode === 'import_existing_pi'
                 ? '关联已有待整算采购发票生成整算单'
                 : '从税局发票直接生成整算单';
-            quickBtns.unshift(`<button type="button" class="btn btn-xs btn-default tax-btn-settle-single" data-inv="${esc(invNo)}" data-tooltip-force="1" data-tooltip="${esc(settleTitle)}">生整算</button>`);
-        }
-        if (this.can_delete_invalid_buyer_invoice(inv)) {
-            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-danger-outline tax-btn-quick-archive" data-inv="${esc(invNo)}">归档</button>`);
+            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-settle-single" data-inv="${esc(invNo)}" title="${esc(settleTitle)}" aria-label="${esc(settleTitle + '：' + invNo)}" data-tooltip-force="1" data-tooltip="${esc(settleTitle)}">生整算</button>`);
+        } else if (this.can_delete_invalid_buyer_invoice(inv)) {
+            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-danger-outline tax-btn-quick-archive" data-inv="${esc(invNo)}" aria-label="归档税局发票 ${esc(invNo)}">归档</button>`);
         } else if (inv.business_status === '待录入' && !inv.matched_purchase_invoice) {
-            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-quick-rematch" data-inv="${esc(invNo)}">重配</button>`);
+            quickBtns.push(`<button type="button" class="btn btn-xs btn-default tax-btn-quick-rematch" data-inv="${esc(invNo)}" aria-label="重新匹配税局发票 ${esc(invNo)}">重配</button>`);
         }
 
         const canSettle = Boolean(inv.can_settle);
         const isChecked = canSettle && this.selected_invoices.has(invNo);
         const checkHtml = canSettle
-            ? `<input type="checkbox" class="tax-row-check" data-inv="${esc(invNo)}" ${isChecked ? 'checked' : ''} />`
+            ? `<input type="checkbox" class="tax-row-check" data-inv="${esc(invNo)}" aria-label="选择税局发票 ${esc(invNo)} 以生成整算单" ${isChecked ? 'checked' : ''} />`
             : '';
 
         return `
@@ -857,10 +900,10 @@ class TaxInvoiceCenter {
                 </td>
                 <td class="col-w-status col-tax-status ashan-cell-center"><span class="ashan-status-badge ${statusMeta.cls}">${esc(statusMeta.text)}</span></td>
                 <td class="col-w-date col-tax-date ashan-cell-center">${esc(inv.issue_date || '-')}</td>
-                <td class="col-w-supplier col-tax-seller"><div class="ashan-compact-cell-primary">${esc(inv.seller_name || '-')}</div></td>
+                <td class="col-w-supplier col-tax-seller"><div class="ashan-compact-cell-primary" title="${esc(sellerName)}" aria-label="${esc(sellerName)}">${esc(sellerName)}</div></td>
                 <td class="col-w-company-short col-tax-buyer ashan-cell-center">${buyerHtml}</td>
                 <td class="col-w-tax-inv-type col-tax-type"><div class="ashan-compact-cell-primary">${esc(this.format_short_invoice_type(inv.invoice_type))}</div></td>
-                <td class="col-w-fluid col-tax-summary"><div class="ashan-compact-cell-primary">${esc(inv.display_summary || '-')}</div></td>
+                <td class="col-w-details col-tax-summary"><div class="ashan-compact-cell-primary" title="${esc(displaySummary)}" aria-label="${esc(displaySummary)}">${esc(displaySummary)}</div></td>
                 <td class="col-w-money col-tax-amt ashan-money-cell">${taxFmtMoney(inv.amount_without_tax)}</td>
                 <td class="col-w-tax-amount col-tax-tax ashan-money-cell">${taxFmtMoney(inv.tax_amount)}</td>
                 <td class="col-w-amount col-tax-total ashan-money-cell ashan-fw-700">${taxFmtMoney(inv.payable_total)}</td>
@@ -1337,31 +1380,70 @@ class TaxInvoiceCenter {
 
     open_settings_dialog() {
         const self = this;
+        const esc = frappe.utils.escape_html;
         frappe.call({
             method: TAX_INV_API.get_settings,
             callback: (r) => {
                 const s = r.message || {};
+                const companyCount = Array.isArray(s.company_mappings) ? s.company_mappings.length : 0;
+                const fuelRows = Array.isArray(s.fuel_mappings) ? s.fuel_mappings : [];
+                const activeFuelLabels = fuelRows
+                    .filter((row) => cint(row.enabled))
+                    .map((row) => `${esc(row.fuel_grade || '')}#${esc(row.fuel_type || '')} -> ${esc(row.item_code || '')}${row.item_name ? ` (${esc(row.item_name)})` : ''}`);
+                const fuelSummaryHtml = activeFuelLabels.length
+                    ? activeFuelLabels.join('；')
+                    : '尚未配置任何汽油/柴油油号映射';
+
                 const dlg = new frappe.ui.Dialog({
                     title: __('税局发票设置'),
                     static: true,
                     fields: [
                         {
-                            label: __('启用 PDF 留存审计（仅审计不删原件）'),
+                            label: __('启用原始 PDF 留存审计提示（不删除原件）'),
                             fieldname: 'auto_cleanup_enabled',
                             fieldtype: 'Check',
-                            default: s.auto_cleanup_enabled,
+                            default: cint(s.auto_cleanup_enabled),
                         },
                         {
-                            label: __('超期未录入预警天数'),
-                            fieldname: 'overdue_days_threshold',
+                            label: __('原始 PDF 法定留存天数（仅记录策略）'),
+                            fieldname: 'pdf_retention_days',
                             fieldtype: 'Int',
-                            default: s.overdue_days_threshold || 180,
+                            default: cint(s.pdf_retention_days || 730),
                         },
                         {
-                            label: __('买方税号白名单（每行一个）'),
-                            fieldname: 'buyer_tax_id_whitelist',
-                            fieldtype: 'Small Text',
-                            default: (s.buyer_tax_id_whitelist || []).join('\n'),
+                            label: __('留存基准日期'),
+                            fieldname: 'cleanup_reference',
+                            fieldtype: 'Select',
+                            options: '发票日期\n创建日期',
+                            default: s.cleanup_reference || '发票日期',
+                        },
+                        {
+                            label: __('允许在缺少 XML 时使用 PDF 降级解析'),
+                            fieldname: 'pdf_parser_enabled',
+                            fieldtype: 'Check',
+                            default: s.pdf_parser_enabled === undefined ? 1 : cint(s.pdf_parser_enabled),
+                        },
+                        {
+                            label: __('单批次最大文件数限制'),
+                            fieldname: 'max_files_per_batch',
+                            fieldtype: 'Int',
+                            default: cint(s.max_files_per_batch || 200),
+                        },
+                        {
+                            fieldtype: 'HTML',
+                            fieldname: 'mapping_summary_html',
+                            options: `
+                                <div class="tax-settings-summary-box">
+                                    <div class="tax-settings-summary-row">
+                                        <span>购买方公司识别规则：<strong>${companyCount} 条</strong></span>
+                                        <span>成品油油号物料映射：<strong>${fuelRows.length} 条</strong></span>
+                                    </div>
+                                    <div class="tax-settings-summary-detail">${fuelSummaryHtml}</div>
+                                    <div class="tax-settings-summary-actions">
+                                        <button type="button" class="btn btn-sm btn-primary" id="btn-open-full-tax-settings">前往完整设置表单（配置公司规则与汽油/柴油油号物料）</button>
+                                    </div>
+                                </div>
+                            `,
                         },
                         {
                             fieldtype: 'HTML',
@@ -1374,7 +1456,7 @@ class TaxInvoiceCenter {
                             `,
                         },
                     ],
-                    primary_action_label: __('保存设置'),
+                    primary_action_label: __('保存留存设置'),
                     secondary_action_label: __('取消'),
                     primary_action: (values) => {
                         frappe.call({
@@ -1386,6 +1468,11 @@ class TaxInvoiceCenter {
                             },
                         });
                     },
+                });
+
+                dlg.$wrapper.find('#btn-open-full-tax-settings').on('click', () => {
+                    dlg.hide();
+                    frappe.set_route('Form', 'Tax Invoice Settings');
                 });
 
                 dlg.$wrapper.find('#btn-run-cleanup-now').on('click', () => {

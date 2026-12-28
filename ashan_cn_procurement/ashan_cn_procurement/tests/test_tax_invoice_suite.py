@@ -17,6 +17,18 @@ from ashan_cn_procurement.services.tax_invoice_validation import (
 	remove_stale_company_mapping_warnings,
 )
 
+def _assert_isolated_test_site(allow_non_test_site: bool = False) -> None:
+    """Fail closed before this legacy suite writes or deletes Tax Invoice records."""
+    in_test = bool(getattr(getattr(frappe, "flags", None), "in_test", False) or getattr(frappe, "in_test", False))
+    explicitly_isolated = in_test or bool(getattr(frappe.conf, "allow_legacy_tax_invoice_test_mutations", False))
+    if explicitly_isolated or allow_non_test_site:
+        return
+    frappe.throw(
+        "此旧版税票集成套件会插入并删除 Tax Invoice，只能在隔离测试站点运行。"
+        "请设置站点配置 allow_legacy_tax_invoice_test_mutations，或使用 FrappeTestCase 测试环境。"
+    )
+
+
 def run_all_tests():
 	loader = unittest.TestLoader()
 	suite = loader.loadTestsFromTestCase(TestTaxInvoiceSuite)
@@ -29,7 +41,8 @@ def run_all_tests():
 		"was_successful": result.wasSuccessful()
 	}
 
-def import_real_sample_invoices():
+def import_real_sample_invoices(allow_non_test_site: bool = False):
+	_assert_isolated_test_site(allow_non_test_site=allow_non_test_site)
 	import os
 	from ashan_cn_procurement.services.tax_invoice_import import save_private_pdf_file, identify_company
 	frappe.set_user('Administrator')
@@ -85,11 +98,11 @@ def import_real_sample_invoices():
 		doc.save(ignore_permissions=True)
 		imported.append(inv_no)
 
-	frappe.db.commit()
 	return {"imported": imported}
 
 class TestTaxInvoiceSuite(unittest.TestCase):
 	def setUp(self):
+		_assert_isolated_test_site()
 		frappe.set_user("Administrator")
 
 	def test_a_xml_normal_multi_items(self):
