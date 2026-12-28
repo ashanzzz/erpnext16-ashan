@@ -58,6 +58,7 @@ class ProcurementOrderPickerCenter {
         this.$body = $(page.body);
         this.profile = profile;
         this.page_route = profile.route;
+        this._initialized = false;
         this.allowed_stages = [...profile.stages];
         this.active_stage = this.allowed_stages[0];
         this.capabilities = {};
@@ -142,6 +143,9 @@ class ProcurementOrderPickerCenter {
     }
 
     show() {
+        if (!this._initialized) {
+            return;
+        }
         this.bind_global_events();
         const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
         let companyChanged = false;
@@ -188,6 +192,7 @@ class ProcurementOrderPickerCenter {
         this.render_filter_bar();
         this.bind_global_events();
         await this.refresh_all();
+        this._initialized = true;
     }
 
     async load_workbench_context() {
