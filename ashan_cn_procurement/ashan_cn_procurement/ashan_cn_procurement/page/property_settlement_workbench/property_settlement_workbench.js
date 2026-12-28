@@ -1,6 +1,14 @@
 // Copyright (c) 2026, Ashan CN Procurement and contributors
 // For license information, please see license.txt
 
+const propEsc = (v) => (
+    window.AshanUI && typeof window.AshanUI.escapeHtml === 'function'
+        ? window.AshanUI.escapeHtml(v)
+        : (window.frappe && frappe.utils && typeof frappe.utils.escape_html === 'function'
+            ? frappe.utils.escape_html(String(v == null ? '' : v))
+            : String(v == null ? '' : v))
+);
+
 frappe.pages['property-settlement-workbench'].on_page_load = function(wrapper) {
     var page = frappe.ui.make_app_page({
         parent: wrapper,
@@ -8,11 +16,41 @@ frappe.pages['property-settlement-workbench'].on_page_load = function(wrapper) {
         single_column: true
     });
     wrapper.property_settlement_workbench = new PropertySettlementWorkbench(wrapper, page);
+    wrapper.property_settlement_workbench._skipInitialShow = true;
 };
 
 frappe.pages['property-settlement-workbench'].on_page_show = function(wrapper) {
-    if (wrapper.property_settlement_workbench) {
-        wrapper.property_settlement_workbench.refresh();
+    const inst = wrapper.property_settlement_workbench;
+    if (!inst) return;
+    if (!inst.periodSelector && typeof inst.mount_period_selector === 'function') {
+        inst.mount_period_selector();
+    }
+    if (typeof inst.bind_document_events === 'function') {
+        inst.bind_document_events();
+    }
+    if (inst._skipInitialShow) {
+        inst._skipInitialShow = false;
+        return;
+    }
+    inst.refresh();
+};
+
+frappe.pages['property-settlement-workbench'].on_page_hide = function(wrapper) {
+    const inst = wrapper.property_settlement_workbench;
+    if (inst) {
+        inst._skipInitialShow = false;
+        if (inst._autoSaveTimer) {
+            clearTimeout(inst._autoSaveTimer);
+            inst._autoSaveTimer = null;
+        }
+        if (inst.periodSelector && typeof inst.periodSelector.destroy === 'function') {
+            inst.periodSelector.destroy();
+            inst.periodSelector = null;
+        }
+    }
+    $(document).off('.prop_excel_menu');
+    if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === 'function') {
+        window.AshanUI.cleanupScopedListeners(wrapper, 'propertySettlementScope');
     }
 };
 
@@ -26,6 +64,10 @@ class PropertySettlementWorkbench {
         this.currentYear = now.getFullYear();
         this.currentMonth = now.getMonth() + 1;
         this.data = null;
+        this.periodSelector = null;
+        this._isLoading = false;
+        this._isSaving = false;
+        this._skipInitialShow = false;
 
         this.init_dom();
         this.bind_global_events();
@@ -267,13 +309,18 @@ class PropertySettlementWorkbench {
         this.$container.html(html);
     }
 
-    bind_global_events() {
+    mount_period_selector() {
         const self = this;
-
-        // 年月选择切换 (统一标准 AshanUI 胶囊组件)
+        if (this.periodSelector && typeof this.periodSelector.destroy === 'function') {
+            this.periodSelector.destroy();
+            this.periodSelector = null;
+        }
         if (window.AshanUI && typeof window.AshanUI.renderPeriodSelector === "function") {
             const $mount = this.$container.find('#prop-period-mount');
             if ($mount.length) {
+                if (typeof $mount.empty === 'function') {
+                    $mount.empty();
+                }
                 this.periodSelector = window.AshanUI.renderPeriodSelector($mount, {
                     currentYear: self.currentYear,
                     currentMonth: self.currentMonth,
@@ -285,6 +332,13 @@ class PropertySettlementWorkbench {
                 });
             }
         }
+    }
+
+    bind_global_events() {
+        const self = this;
+
+        // 年月选择切换 (统一标准 AshanUI 胶囊组件)
+        this.mount_period_selector();
 
         // 物业公司修改与单价修改即时触发重算与自动保存
         this.$container.find('#inp-prop-mgmt').on('input change blur', () => {
@@ -311,11 +365,7 @@ class PropertySettlementWorkbench {
             $menuDropdown.toggle();
         });
 
-        $(document).on('click.prop_excel_menu', (e) => {
-            if (!$(e.target).closest('#btn-export-dropdown, #menu-export-excel').length) {
-                $menuDropdown.hide();
-            }
-        });
+        this.bind_document_events();
 
         this.$container.find('#act-export-full').on('click', (e) => {
             e.preventDefault();
@@ -349,12 +399,23 @@ class PropertySettlementWorkbench {
         });
     }
 
+    bind_document_events() {
+        const self = this;
+        $(document).off('.prop_excel_menu').on('click.prop_excel_menu', (e) => {
+            if (!$(e.target).closest('#btn-export-dropdown, #menu-export-excel').length) {
+                self.$container.find('#menu-export-excel').hide();
+            }
+        });
+    }
+
     refresh() {
         this.load_month_settlement();
     }
 
     load_month_settlement() {
         const self = this;
+        if (this._isLoading) return;
+        this._isLoading = true;
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.get_settlement',
             args: {
@@ -362,10 +423,15 @@ class PropertySettlementWorkbench {
                 month: self.currentMonth
             },
             callback(r) {
+                self._isLoading = false;
                 if (r.message) {
                     self.data = r.message;
                     self.render_all();
                 }
+            },
+            error() {
+                self._isLoading = false;
+                frappe.show_alert({ message: '加载水电费月结数据失败，请刷新重试', indicator: 'red' }, 4);
             }
         });
     }
@@ -433,7 +499,7 @@ class PropertySettlementWorkbench {
         $compMenu.empty();
         (d.company_summaries || []).forEach(s => {
             const shortName = `${s.company}水电费`;
-            const $item = $(`<a class="dropdown-item" href="#">导出【${shortName}】Excel</a>`);
+            const $item = $(`<a class="dropdown-item" href="#">导出【${propEsc(shortName)}】Excel</a>`);
             $item.on('click', (e) => {
                 e.preventDefault();
                 self.$container.find('#menu-export-excel').hide();
@@ -565,7 +631,7 @@ class PropertySettlementWorkbench {
                 const adjTax = Math.round((adj.amount - adjExcl) * 100) / 100;
                 elecAdjRowsHtml += `
                     <tr style="background:#fffbeb; font-size:12px; color:#92400e;">
-                        <td class="ashan-prop-adj-indent"><b>↳ ${adj.title}</b></td>
+                        <td class="ashan-prop-adj-indent"><b>↳ ${propEsc(adj.title)}</b></td>
                         <td style="text-align: right;">${adj.usage !== 0 ? (adj.usage > 0 ? '+' : '') + format_number(adj.usage) + ' 度' : '—'}</td>
                         <td style="text-align: right;">¥ ${unitElecPrice}/度</td>
                         <td colspan="2"><span style="color:#b45309;">说明: ${frappe.utils.escape_html(adj.desc)}</span></td>
@@ -585,7 +651,7 @@ class PropertySettlementWorkbench {
                 const adjTax = Math.round((adj.amount - adjExcl) * 100) / 100;
                 waterAdjRowsHtml += `
                     <tr style="background:#f0fdfa; font-size:12px; color:#0f766e;">
-                        <td class="ashan-prop-adj-indent"><b>↳ ${adj.title}</b></td>
+                        <td class="ashan-prop-adj-indent"><b>↳ ${propEsc(adj.title)}</b></td>
                         <td style="text-align: right;">${adj.usage !== 0 ? (adj.usage > 0 ? '+' : '') + format_number(adj.usage) + ' m³' : '—'}</td>
                         <td style="text-align: right;">¥ ${unitWaterPrice}/m³</td>
                         <td colspan="2"><span style="color:#0f766e;">说明: ${frappe.utils.escape_html(adj.desc)}</span></td>
@@ -739,32 +805,6 @@ class PropertySettlementWorkbench {
         $container.append($totG);
     }
 
-    auto_save_settlement() {
-        const self = this;
-        if (!this.data || this.data.status === '已结算') return;
-
-        if (this._autoSaveTimer) {
-            clearTimeout(this._autoSaveTimer);
-        }
-
-        this._autoSaveTimer = setTimeout(() => {
-            frappe.call({
-                method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.save_settlement',
-                args: { data: self.data },
-                callback(r) {
-                    if (r.message && r.message.status === 'success') {
-                        const now = new Date();
-                        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-                        self.$container.find('#settle-status-badge')
-                            .removeClass('status-draft status-locked')
-                            .addClass('status-saved')
-                            .html(`🟢 已自动保存 (${timeStr})`);
-                    }
-                }
-            });
-        }, 300);
-    }
-
     render_meter_tables() {
         const self = this;
         const readings = this.data?.meter_readings || [];
@@ -845,20 +885,26 @@ class PropertySettlementWorkbench {
     render_adjustments_table() {
         const self = this;
         const allAdjs = this.data?.adjustments || [];
-        const utilAdjs = allAdjs.filter(a => a.utility_type === '电费' || a.utility_type === '水费' || a.utility_type === '电' || a.utility_type === '水');
+        const utilEntries = [];
+        allAdjs.forEach((adj, rawIdx) => {
+            if (adj && (adj.utility_type === '电费' || adj.utility_type === '水费' || adj.utility_type === '电' || adj.utility_type === '水')) {
+                utilEntries.push({ adj, rawIdx });
+            }
+        });
         const isLocked = (this.data?.status === '已结算');
         const $tbody = this.$container.find('#tbody-adjustments');
         $tbody.empty();
 
-        if (!utilAdjs.length) {
+        if (!utilEntries.length) {
             $tbody.html('<tr><td colspan="11" class="text-center text-muted" style="padding:16px;">本月暂无水电调整项</td></tr>');
             return;
         }
 
-        utilAdjs.forEach((adj, idx) => {
+        utilEntries.forEach(({ adj, rawIdx }) => {
             const isTransfer = (adj.adjustment_scope === '公司间转移');
             const fromDisplay = isTransfer ? frappe.utils.escape_html(adj.from_company || '—') : '—';
             const toDisplay = isTransfer ? frappe.utils.escape_html(adj.to_company || '—') : frappe.utils.escape_html(adj.company || '—');
+            const adjId = adj.id || adj.name || '';
 
             const valDisplay = adj.adjustment_type === '按用量'
                 ? `${adj.usage_adjustment} (度/m³)`
@@ -866,26 +912,40 @@ class PropertySettlementWorkbench {
 
             const row = `
                 <tr>
-                    <td><span class="prop-tag tag-type">${adj.adjustment_type}</span></td>
-                    <td><b>${adj.utility_type}</b></td>
-                    <td>${adj.adjustment_scope}${adj.meter_no ? ` · ${frappe.utils.escape_html(adj.meter_no)}号表` : ''}</td>
+                    <td><span class="prop-tag tag-type">${propEsc(adj.adjustment_type)}</span></td>
+                    <td><b>${propEsc(adj.utility_type)}</b></td>
+                    <td>${propEsc(adj.adjustment_scope)}${adj.meter_no ? ` · ${frappe.utils.escape_html(adj.meter_no)}号表` : ''}</td>
                     <td><span class="company-out">${fromDisplay}</span></td>
                     <td><span class="company-in">${toDisplay}</span></td>
-                    <td style="text-align: right;"><b>${valDisplay}</b></td>
-                    <td style="text-align: right;">${adj.equivalent_usage ? format_number(adj.equivalent_usage) : '—'}</td>
-                    <td style="text-align: right; font-weight: 700; color: #b45309;">¥ ${format_currency(adj.amount_adjustment)}</td>
-                    <td style="text-align: right; color: #c2410c;">¥ ${format_currency(adj.tax_amount || 0)}</td>
+                    <td class="ashan-text-right"><b>${propEsc(valDisplay)}</b></td>
+                    <td class="ashan-text-right">${adj.equivalent_usage ? format_number(adj.equivalent_usage) : '—'}</td>
+                    <td class="ashan-text-right ashan-fw-700 ashan-text-amber">¥ ${format_currency(adj.amount_adjustment)}</td>
+                    <td class="ashan-text-right ashan-text-orange">¥ ${format_currency(adj.tax_amount || 0)}</td>
                     <td>${frappe.utils.escape_html(adj.reason || '—')}</td>
-                    <td style="text-align: center;">
-                        ${!isLocked ? `<button class="prop-btn-del-adj" data-idx="${idx}" title="删除调整"></button>` : ''}
+                    <td class="ashan-text-center">
+                        ${!isLocked ? `<button type="button" class="prop-btn-del-adj" data-raw-idx="${rawIdx}" data-adj-id="${propEsc(adjId)}" title="删除调整">删除</button>` : ''}
                     </td>
                 </tr>
             `;
             const $r = $(row);
             $r.find('.prop-btn-del-adj').on('click', function() {
-                const i = parseInt($(this).attr('data-idx'));
-                self.data.adjustments.splice(i, 1);
-                self.recalculate();
+                const rawIdxAttr = this && typeof this.attr === 'function' ? this.attr('data-raw-idx') : $(this).attr('data-raw-idx');
+                const targetId = this && typeof this.attr === 'function' ? this.attr('data-adj-id') : $(this).attr('data-adj-id');
+                let removeIdx = -1;
+                if (targetId) {
+                    removeIdx = (self.data.adjustments || []).findIndex(a => a && String(a.id || a.name || '') === String(targetId));
+                }
+                if (removeIdx < 0) {
+                    const parsed = parseInt(rawIdxAttr, 10);
+                    if (!Number.isNaN(parsed) && parsed >= 0 && parsed < (self.data.adjustments || []).length) {
+                        removeIdx = parsed;
+                    }
+                }
+                if (removeIdx >= 0) {
+                    self.data.adjustments.splice(removeIdx, 1);
+                    self.recalculate();
+                    self.auto_save_settlement(false);
+                }
             });
             $tbody.append($r);
         });
@@ -942,14 +1002,13 @@ class PropertySettlementWorkbench {
 
         if (this._autoSaveTimer) {
             clearTimeout(this._autoSaveTimer);
+            this._autoSaveTimer = null;
         }
 
         const triggerSave = () => {
+            if (self._isSaving) return;
             const $badge = self.$container.find('#settle-status-badge');
-            $badge.removeClass('status-draft status-saved status-locked').addClass('status-saving');
-            $badge.find('.status-dot').text('');
-            $badge.find('.status-text').text(isManual ? '正在保存...' : '正在自动保存...');
-            $badge.find('.status-time').text('');
+            const $saveBtn = self.$container.find('#btn-save-draft');
 
             self.data.property_management_company = self.$container.find('#inp-prop-mgmt').val().trim();
             self.data.electricity_price = parseFloat(self.$container.find('#inp-elec-price').val());
@@ -959,12 +1018,21 @@ class PropertySettlementWorkbench {
                 return;
             }
 
+            self._isSaving = true;
+            $saveBtn.prop('disabled', true);
+            $badge.removeClass('status-draft status-saved status-locked').addClass('status-saving');
+            $badge.find('.status-dot').text('🟡');
+            $badge.find('.status-text').text(isManual ? '正在保存...' : '正在自动保存...');
+            $badge.find('.status-time').text('');
+
             frappe.call({
                 method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.save_settlement',
                 args: {
                     data: JSON.stringify(self.data)
                 },
                 callback(r) {
+                    self._isSaving = false;
+                    $saveBtn.prop('disabled', false);
                     if (r.message && (r.message.success || r.message.status === 'success')) {
                         const now = new Date();
                         const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -980,7 +1048,19 @@ class PropertySettlementWorkbench {
                         if (r.message.data) {
                             self.data = r.message.data;
                         }
+                    } else {
+                        $badge.removeClass('status-saving status-saved status-locked').addClass('status-draft');
+                        $badge.find('.status-dot').text('🔴');
+                        $badge.find('.status-text').text('保存未确认');
                     }
+                },
+                error() {
+                    self._isSaving = false;
+                    $saveBtn.prop('disabled', false);
+                    $badge.removeClass('status-saving status-saved status-locked').addClass('status-draft');
+                    $badge.find('.status-dot').text('🔴');
+                    $badge.find('.status-text').text('保存失败');
+                    frappe.show_alert({ message: '保存水电费草稿失败，请检查网络后重试', indicator: 'red' }, 4);
                 }
             });
         };
@@ -1251,20 +1331,28 @@ class PropertySettlementWorkbench {
 
     open_finalize_confirm_dialog() {
         const self = this;
+        const $btn = this.$container.find('#btn-finalize-settle');
         frappe.confirm(
             `<b>确定完成并核定锁定【${self.currentYear}年${self.currentMonth}月】水电费结算？</b><br><br>锁定后数据将不能直接修改，可生成正式月结单据与凭证。`,
             () => {
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.finalize_settlement',
                     args: {
                         data: JSON.stringify(self.data)
                     },
                     callback(r) {
+                        $btn.prop('disabled', false);
                         if (r.message?.success) {
                             frappe.show_alert({ message: '水电费已成功核定并锁定！', indicator: 'green' }, 4);
                             self.data = r.message.data;
                             self.render_all();
                         }
+                    },
+                    error() {
+                        $btn.prop('disabled', false);
+                        frappe.show_alert({ message: '核定锁定水电费失败，请重试', indicator: 'red' }, 4);
                     }
                 });
             }
@@ -1273,6 +1361,7 @@ class PropertySettlementWorkbench {
 
     revert_settlement() {
         const self = this;
+        const $btn = this.$container.find('#btn-revert-settle');
         frappe.prompt(
             [{
                 label: '解除锁定原因',
@@ -1281,6 +1370,8 @@ class PropertySettlementWorkbench {
                 reqd: 1,
             }],
             (values) => {
+                if ($btn.prop('disabled')) return;
+                $btn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.revert_settlement',
                     args: {
@@ -1288,10 +1379,15 @@ class PropertySettlementWorkbench {
                         reason: values.reason,
                     },
                     callback(r) {
+                        $btn.prop('disabled', false);
                         if (r.message?.success) {
                             frappe.show_alert({ message: '已取消锁定并退回草稿状态！', indicator: 'orange' }, 3);
                             self.load_month_settlement();
                         }
+                    },
+                    error() {
+                        $btn.prop('disabled', false);
+                        frappe.show_alert({ message: '取消结算锁定失败，请重试', indicator: 'red' }, 4);
                     }
                 });
             },
@@ -1330,6 +1426,9 @@ class PropertySettlementWorkbench {
                 if (r.message) {
                     self.render_bill_preview_modal(r.message);
                 }
+            },
+            error() {
+                frappe.show_alert({ message: '加载水电费单证数据失败，请重试', indicator: 'red' }, 4);
             }
         });
     }
@@ -1454,7 +1553,7 @@ class PropertySettlementWorkbench {
                     ${allCompanies.map(c => {
                         const short = c;
                         const active = (c === bill.company) ? 'btn-primary' : 'btn-default';
-                        return `<button type="button" class="btn btn-xs ${active} tab-switch-comp" data-comp="${frappe.utils.escape_html(c)}">${short}</button>`;
+                        return `<button type="button" class="btn btn-xs ${active} tab-switch-comp" data-comp="${frappe.utils.escape_html(c)}">${propEsc(short)}</button>`;
                     }).join('')}
                     <button type="button" class="btn btn-xs ${bill.is_total ? 'btn-primary' : 'btn-default'} tab-switch-comp" data-comp="total">合计单证</button>
                 </div>

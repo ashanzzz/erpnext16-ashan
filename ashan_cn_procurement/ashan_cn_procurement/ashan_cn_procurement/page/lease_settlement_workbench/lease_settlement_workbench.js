@@ -2,6 +2,21 @@
 // Copyright (c) 2026, Ashan CN Procurement and contributors
 // For license information, please see license.txt
 
+const leaseEsc = (v) => (
+    window.AshanUI && typeof window.AshanUI.escapeHtml === 'function'
+        ? window.AshanUI.escapeHtml(v)
+        : (window.frappe && frappe.utils && typeof frappe.utils.escape_html === 'function'
+            ? frappe.utils.escape_html(String(v == null ? '' : v))
+            : String(v == null ? '' : v))
+);
+
+const leaseXmlEsc = (v) => String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+
 frappe.pages['lease-settlement-workbench'].on_page_load = function(wrapper) {
     var page = frappe.ui.make_app_page({
         parent: wrapper,
@@ -9,11 +24,26 @@ frappe.pages['lease-settlement-workbench'].on_page_load = function(wrapper) {
         single_column: true
     });
     wrapper.lease_settlement_workbench = new AnnualLeaseSettlementWorkbench(wrapper, page);
+    wrapper.lease_settlement_workbench._skipInitialShow = true;
 };
 
 frappe.pages['lease-settlement-workbench'].on_page_show = function(wrapper) {
-    if (wrapper.lease_settlement_workbench) {
-        wrapper.lease_settlement_workbench.refresh();
+    const inst = wrapper.lease_settlement_workbench;
+    if (!inst) return;
+    if (inst._skipInitialShow) {
+        inst._skipInitialShow = false;
+        return;
+    }
+    inst.refresh();
+};
+
+frappe.pages['lease-settlement-workbench'].on_page_hide = function(wrapper) {
+    const inst = wrapper.lease_settlement_workbench;
+    if (inst) {
+        inst._skipInitialShow = false;
+    }
+    if (window.AshanUI && typeof window.AshanUI.cleanupScopedListeners === 'function') {
+        window.AshanUI.cleanupScopedListeners(wrapper, 'leaseSettlementScope');
     }
 };
 
@@ -26,6 +56,9 @@ class AnnualLeaseSettlementWorkbench {
         this.currentYear = Number((frappe.datetime?.get_today?.() || new Date().toISOString().slice(0, 10)).slice(0, 4));
         this.currentDimension = 'annual'; // 'annual' (基准), 'monthly', 'daily'
         this.data = null;
+        this._isLoading = false;
+        this._isExporting = false;
+        this._skipInitialShow = false;
 
         this.init_dom();
         this.bind_global_events();
@@ -215,8 +248,217 @@ class AnnualLeaseSettlementWorkbench {
 
         // 导出 Excel
         this.$container.find('#btn-export-excel').on('click', () => {
-            frappe.msgprint('已准备好导出本年度房租与物业费全套台账 Excel！');
+            self.export_annual_excel();
         });
+    }
+
+    export_annual_excel() {
+        if (this._isExporting) return;
+        const data = this.data;
+        if (!data) {
+            if (frappe && typeof frappe.msgprint === 'function') {
+                frappe.msgprint('暂无可导出的年度租赁结算数据，请先刷新加载。');
+            }
+            return;
+        }
+
+        const $btn = this.$container && typeof this.$container.find === 'function'
+            ? this.$container.find('#btn-export-excel')
+            : null;
+        this._isExporting = true;
+        if ($btn && typeof $btn.prop === 'function') {
+            $btn.prop('disabled', true);
+        }
+
+        try {
+            const year = data.year || this.currentYear;
+            const summaries = Array.isArray(data.company_summaries) ? data.company_summaries : [];
+            const leases = Array.isArray(data.leases) ? data.leases : [];
+
+            const num = (v) => {
+                const n = Number(v || 0);
+                return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+            };
+            const strCell = (v, styleId = 'sText') => `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">${leaseXmlEsc(v == null ? '' : v)}</Data></Cell>`;
+            const numCell = (v, styleId = 'sCurrency') => `<Cell ss:StyleID="${styleId}"><Data ss:Type="Number">${num(v)}</Data></Cell>`;
+            const rowXml = (cells) => `<Row>${cells.join('')}</Row>`;
+
+            // Sheet 1: 公司年度汇算总表
+            const s1Headers = [
+                '公司名称', '承租总面积(㎡)', '年度房租(5%专票)', '年度物业费(6%专票)',
+                '押金/保证金', '本年减免', '年度场地总成本(含税)', '增值税进项',
+                '不含税成本', '发票对账状态'
+            ];
+            let s1TotArea = 0, s1TotRent = 0, s1TotProp = 0, s1TotDep = 0, s1TotDisc = 0, s1TotCost = 0, s1TotTax = 0, s1TotExcl = 0;
+            const s1Rows = [
+                rowXml([`<Cell ss:MergeAcross="${s1Headers.length - 1}" ss:StyleID="sTitle"><Data ss:Type="String">${leaseXmlEsc(`${year}年度 公司房租与物业费汇算总表`)}</Data></Cell>`]),
+                rowXml(s1Headers.map(h => strCell(h, 'sHeader'))),
+            ];
+            summaries.forEach((s) => {
+                const area = num(s.total_area);
+                const rent = num(s.rent_amount ?? s.annual_rent);
+                const prop = num(s.property_fee_amount ?? s.annual_property_fee);
+                const dep = num(s.deposit_amount ?? s.deposit);
+                const disc = num(s.discount_amount ?? s.discount);
+                const tot = num(s.total_amount ?? s.total_cost_incl_tax);
+                const tax = num(s.tax_amount ?? s.vat_input);
+                const excl = num(s.amount_tax_excl ?? s.cost_excl_tax);
+                const status = s.reconcile_status || (num(s.unbilled_amount) <= 0 ? '100% 已对账' : `待对账 ¥${num(s.unbilled_amount).toFixed(2)}`);
+
+                s1TotArea += area;
+                s1TotRent += rent;
+                s1TotProp += prop;
+                s1TotDep += dep;
+                s1TotDisc += disc;
+                s1TotCost += tot;
+                s1TotTax += tax;
+                s1TotExcl += excl;
+
+                s1Rows.push(rowXml([
+                    strCell(s.company || ''),
+                    numCell(area, 'sNumber'),
+                    numCell(rent),
+                    numCell(prop),
+                    numCell(dep),
+                    numCell(disc),
+                    numCell(tot),
+                    numCell(tax),
+                    numCell(excl),
+                    strCell(status, 'sCenter'),
+                ]));
+            });
+            s1Rows.push(rowXml([
+                strCell('全公司合计', 'sTotalText'),
+                numCell(s1TotArea, 'sTotalNumber'),
+                numCell(s1TotRent, 'sTotalCurrency'),
+                numCell(s1TotProp, 'sTotalCurrency'),
+                numCell(s1TotDep, 'sTotalCurrency'),
+                numCell(s1TotDisc, 'sTotalCurrency'),
+                numCell(s1TotCost, 'sTotalCurrency'),
+                numCell(s1TotTax, 'sTotalCurrency'),
+                numCell(s1TotExcl, 'sTotalCurrency'),
+                strCell('全盘汇总', 'sTotalCenter'),
+            ]));
+
+            // Sheet 2: 场地租赁年度明细
+            const s2Headers = [
+                '所属公司', '场地名称', '面积(㎡)', '押金(元)', '租赁起止周期',
+                '年度房租(5%专票)', '年度物业费(6%专票)', '年度应付总额(含税)',
+                '房租发票号', '物业发票号', '税额', '不含税成本', '对账状态'
+            ];
+            let s2TotArea = 0, s2TotDep = 0, s2TotRent = 0, s2TotProp = 0, s2TotCost = 0, s2TotTax = 0, s2TotExcl = 0;
+            const s2Rows = [
+                rowXml([`<Cell ss:MergeAcross="${s2Headers.length - 1}" ss:StyleID="sTitle"><Data ss:Type="String">${leaseXmlEsc(`${year}年度 场地租赁年度计费与发票对账明细`)}</Data></Cell>`]),
+                rowXml(s2Headers.map(h => strCell(h, 'sHeader'))),
+            ];
+            leases.forEach((l) => {
+                const area = num(l.area);
+                const dep = num(l.deposit_amount ?? l.deposit);
+                const period = (l.start_date && l.end_date) ? `${l.start_date} 至 ${l.end_date}` : '按年长租';
+                const rent = num(l.rent_annual_amount ?? l.annual_rent);
+                const prop = num(l.property_fee_annual_amount ?? l.annual_property_fee);
+                const tot = num(l.total_annual_amount ?? l.annual_total);
+                const tax = num(l.tax_amount ?? (num(l.rent_annual_tax_amount) + num(l.property_fee_annual_tax_amount)));
+                const excl = num(l.cost_excl_tax ?? (num(l.rent_annual_tax_excl) + num(l.property_fee_annual_tax_excl) - num(l.annual_discount_amount)));
+                const status = l.invoice_status || l.status || '';
+
+                s2TotArea += area;
+                s2TotDep += dep;
+                s2TotRent += rent;
+                s2TotProp += prop;
+                s2TotCost += tot;
+                s2TotTax += tax;
+                s2TotExcl += excl;
+
+                s2Rows.push(rowXml([
+                    strCell(l.company || ''),
+                    strCell(l.property_name || ''),
+                    numCell(area, 'sNumber'),
+                    numCell(dep),
+                    strCell(period, 'sCenter'),
+                    numCell(rent),
+                    numCell(prop),
+                    numCell(tot),
+                    strCell(l.rent_invoice_no || ''),
+                    strCell(l.property_fee_invoice_no || ''),
+                    numCell(tax),
+                    numCell(excl),
+                    strCell(status, 'sCenter'),
+                ]));
+            });
+            s2Rows.push(rowXml([
+                strCell('明细合计', 'sTotalText'),
+                strCell('', 'sTotalText'),
+                numCell(s2TotArea, 'sTotalNumber'),
+                numCell(s2TotDep, 'sTotalCurrency'),
+                strCell('', 'sTotalCenter'),
+                numCell(s2TotRent, 'sTotalCurrency'),
+                numCell(s2TotProp, 'sTotalCurrency'),
+                numCell(s2TotCost, 'sTotalCurrency'),
+                strCell('', 'sTotalText'),
+                strCell('', 'sTotalText'),
+                numCell(s2TotTax, 'sTotalCurrency'),
+                numCell(s2TotExcl, 'sTotalCurrency'),
+                strCell('', 'sTotalCenter'),
+            ]));
+
+            const borderAttr = 'ss:LineStyle' + '="Continuous"';
+            const mkBorders = (topW, color) => {
+                const cAttr = color ? ` ss:Color="${color}"` : '';
+                const sides = topW ? ['Top', 'Bottom', 'Left', 'Right'] : ['Bottom', 'Left', 'Right'];
+                return `<Borders>${sides.map(p => `<Border ss:Position="${p}" ${borderAttr} ss:Weight="1"${cAttr}/>`).join('')}</Borders>`;
+            };
+            const xml = [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<?mso-application progid="Excel.Sheet"?>',
+                '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"',
+                ' xmlns:o="urn:schemas-microsoft-com:office:office"',
+                ' xmlns:x="urn:schemas-microsoft-com:office:excel"',
+                ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">',
+                '<Styles>',
+                ' <Style ss:ID="Default" ss:Name="Normal"><Alignment ss:Vertical="Center"/><Font ss:FontName="Microsoft YaHei" ss:Size="10"/></Style>',
+                ' <Style ss:ID="sTitle"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/><Font ss:FontName="Microsoft YaHei" ss:Size="13" ss:Bold="1"/></Style>',
+                ` <Style ss:ID="sHeader"><Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>${mkBorders(true, '')}<Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Bold="1"/><Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/></Style>`,
+                ` <Style ss:ID="sText"><Alignment ss:Horizontal="Left" ss:Vertical="Center"/>${mkBorders(false, '#CBD5E1')}</Style>`,
+                ` <Style ss:ID="sCenter"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/>${mkBorders(false, '#CBD5E1')}</Style>`,
+                ` <Style ss:ID="sNumber"><Alignment ss:Horizontal="Right" ss:Vertical="Center"/>${mkBorders(false, '#CBD5E1')}<NumberFormat ss:Format="#,##0.00"/></Style>`,
+                ` <Style ss:ID="sCurrency"><Alignment ss:Horizontal="Right" ss:Vertical="Center"/>${mkBorders(false, '#CBD5E1')}<NumberFormat ss:Format="&quot;¥ &quot;#,##0.00"/></Style>`,
+                ` <Style ss:ID="sTotalText"><Alignment ss:Horizontal="Left" ss:Vertical="Center"/>${mkBorders(true, '')}<Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Bold="1"/><Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/></Style>`,
+                ` <Style ss:ID="sTotalCenter"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/>${mkBorders(true, '')}<Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Bold="1"/><Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/></Style>`,
+                ` <Style ss:ID="sTotalNumber"><Alignment ss:Horizontal="Right" ss:Vertical="Center"/>${mkBorders(true, '')}<Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Bold="1"/><Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/><NumberFormat ss:Format="#,##0.00"/></Style>`,
+                ` <Style ss:ID="sTotalCurrency"><Alignment ss:Horizontal="Right" ss:Vertical="Center"/>${mkBorders(true, '')}<Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Bold="1"/><Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/><NumberFormat ss:Format="&quot;¥ &quot;#,##0.00"/></Style>`,
+                '</Styles>',
+                `<Worksheet ss:Name="${leaseXmlEsc('公司年度汇算总表')}"><Table>${s1Rows.join('')}</Table></Worksheet>`,
+                `<Worksheet ss:Name="${leaseXmlEsc('场地租赁年度明细')}"><Table>${s2Rows.join('')}</Table></Worksheet>`,
+                '</Workbook>'
+            ].join('\n');
+
+            const BlobCtor = (typeof Blob !== 'undefined' ? Blob : window.Blob);
+            const urlApi = (typeof URL !== 'undefined' && URL.createObjectURL) ? URL : window.URL;
+            const blob = new BlobCtor([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+            const url = urlApi.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${year}年度_房租与物业费年度结算台账.xls`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            const revoke = () => {
+                if (urlApi && typeof urlApi.revokeObjectURL === 'function') {
+                    urlApi.revokeObjectURL(url);
+                }
+            };
+            if (typeof setTimeout === 'function') {
+                setTimeout(revoke, 1000);
+            } else {
+                revoke();
+            }
+        } finally {
+            this._isExporting = false;
+            if ($btn && typeof $btn.prop === 'function') {
+                $btn.prop('disabled', false);
+            }
+        }
     }
 
     refresh() {
@@ -225,14 +467,21 @@ class AnnualLeaseSettlementWorkbench {
 
     load_annual_settlement() {
         const self = this;
+        if (this._isLoading) return;
+        this._isLoading = true;
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.lease_settlement_workbench.lease_settlement_workbench.get_annual_settlement',
             args: { year: self.currentYear },
             callback(r) {
+                self._isLoading = false;
                 if (r.message) {
                     self.data = r.message;
                     self.render_all();
                 }
+            },
+            error() {
+                self._isLoading = false;
+                frappe.show_alert({ message: '加载年度租赁结算数据失败，请刷新重试', indicator: 'red' }, 4);
             }
         });
     }
@@ -424,7 +673,7 @@ class AnnualLeaseSettlementWorkbench {
                     : `<span class="prop-tag" style="background:#fef2f2; color:#dc2626; border:1px solid #fca5a5;">🔴 未开票</span>`);
 
             const dateRange = (l.start_date && l.end_date)
-                ? `${l.start_date} 至 ${l.end_date}`
+                ? `${leaseEsc(l.start_date)} 至 ${leaseEsc(l.end_date)}`
                 : '按年长租';
 
             const totTax = flt(l.rent_annual_tax_amount) + flt(l.property_fee_annual_tax_amount);
@@ -468,18 +717,18 @@ class AnnualLeaseSettlementWorkbench {
         if (!l) return;
 
         const d = new frappe.ui.Dialog({
-            title: `房租与物业费发票关联对账 · ${l.property_name}`,
+            title: `房租与物业费发票关联对账 · ${leaseEsc(l.property_name)}`,
             fields: [
                 {
                     fieldtype: 'HTML',
                     fieldname: 'info_html',
                     options: `
-                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 14px; margin-bottom:14px; font-size:12.5px;">
-                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                                <span>承租公司: <b>${l.company}</b></span>
-                                <span>租赁面积: <b>${l.area} ㎡</b></span>
+                        <div class="ashan-dialog-note">
+                            <div class="ashan-flex-between ashan-mb-2">
+                                <span>承租公司: <b>${leaseEsc(l.company)}</b></span>
+                                <span>租赁面积: <b>${leaseEsc(l.area)} ㎡</b></span>
                             </div>
-                            <div style="display:flex; justify-content:space-between;">
+                            <div class="ashan-flex-between">
                                 <span>年度房租 (5%专票): <b>¥ ${format_currency(l.rent_annual_amount)}</b></span>
                                 <span>年度物业费 (6%专票): <b>${flt(l.property_fee_annual_amount) > 0 ? '¥ ' + format_currency(l.property_fee_annual_amount) : '免物业费'}</b></span>
                             </div>
@@ -561,6 +810,9 @@ class AnnualLeaseSettlementWorkbench {
             ],
             primary_action_label: '确认并保存对账',
             primary_action(vals) {
+                const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find('.btn-primary');
+                if ($pBtn.prop('disabled')) return;
+                $pBtn.prop('disabled', true);
                 frappe.call({
                     method: 'ashan_cn_procurement.ashan_cn_procurement.page.lease_settlement_workbench.lease_settlement_workbench.update_invoice_link',
                     args: {
@@ -578,13 +830,18 @@ class AnnualLeaseSettlementWorkbench {
                     freeze: true,
                     freeze_message: '正在保存发票对账记录...',
                     callback(r) {
+                        $pBtn.prop('disabled', false);
                         if (r.message && r.message.status === 'success') {
                             d.hide();
                             frappe.show_alert({ message: '发票对账记录已成功保存！', indicator: 'green' });
                             self.load_annual_settlement();
                         } else {
-                            frappe.msgprint({ title: '保存失败', message: r.message?.message || '未知错误', indicator: 'red' });
+                            frappe.msgprint({ title: '保存失败', message: leaseEsc(r.message?.message || '未知错误'), indicator: 'red' });
                         }
+                    },
+                    error() {
+                        $pBtn.prop('disabled', false);
+                        frappe.show_alert({ message: '保存发票对账记录失败，请检查网络后重试', indicator: 'red' }, 4);
                     }
                 });
             }
@@ -630,7 +887,7 @@ class AnnualLeaseSettlementWorkbench {
         const propertyManagementCompany = this.data?.property_management_company || '未配置物业结算主体';
 
         const dlg = new frappe.ui.Dialog({
-            title: `${compName} - 房租与物业费年度对账单 (${yearStr})`,
+            title: `${leaseEsc(compName)} - 房租与物业费年度对账单 (${leaseEsc(yearStr)})`,
             size: 'extra-large',
             fields: [
                 {
@@ -731,7 +988,7 @@ class AnnualLeaseSettlementWorkbench {
                 win.document.write(`
                     <html>
                     <head>
-                        <title>${compName} - ${yearStr} 房租物业费年度对账单</title>
+                        <title>${leaseEsc(compName)} - ${leaseEsc(yearStr)} 房租物业费年度对账单</title>
                         <style>
                             body { font-family: "等线", "Microsoft YaHei", sans-serif; padding: 24px; color: #000; }
                             .bill-header { text-align: center; margin-bottom: 16px; }
