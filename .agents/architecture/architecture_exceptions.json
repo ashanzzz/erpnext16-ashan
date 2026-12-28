@@ -500,6 +500,62 @@
         "large-change",
         "large-rewrite"
       ]
+    },
+    {
+      "id": "ARCH-2026-1210",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Preapprove the Permission Center custom workbench page, unified Restricted Access Group schema and Role Profile/Custom DocPerm sync, R4 stock amount masking and procurement billing access baseline convergence, sidebar/workspace updates, and verification tests.",
+      "allowed_domains": [
+        "security",
+        "stock",
+        "procurement",
+        "reimbursement",
+        "other_business",
+        "navigation",
+        "shared_ui",
+        "platform",
+        "architecture",
+        "business_center",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/services/authorization_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/work_context_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/billing_export_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/billing_recurring_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/reimbursement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/wire_transfer_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/reimbursement/api.py",
+        "ashan_cn_procurement/ashan_cn_procurement/boot.py",
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/patches.txt",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_4/install_unified_business_sidebar.py",
+        "ashan_cn_procurement/ashan_cn_procurement/patches/v2_7/**",
+        "ashan_cn_procurement/ashan_cn_procurement/__init__.py",
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/ashan_ui_kit.css",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/restricted_access_group/restricted_access_group.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/doctype/restricted_access_group_user/restricted_access_group_user.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/stock_ledger_workbench/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/qifu_billing_workbench/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/jizhong_billing_workbench/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/reimbursement_picker/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/wire_transfer_picker/**",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/workspace_sidebar/home.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/workspace/accounting_and_finance/accounting_and_finance.json",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "tests/**",
+        "scripts/verify_permission_center_live.py",
+        "CHANGELOG.md"
+      ],
+      "capabilities": [
+        "cross-domain",
+        "large-change",
+        "large-rewrite",
+        "migration",
+        "schema-change"
+      ]
     }
   ]
 }

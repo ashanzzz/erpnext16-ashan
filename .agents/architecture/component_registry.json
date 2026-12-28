@@ -740,6 +740,37 @@
         "openReimbursementPrintPreview"
       ],
       "why_existing_cannot_extend": "Replaces the plain Purchase Invoice DocType list link in the sidebar with a unified AshanUI monthly reconciliation Desk Page (monthly posting_date filter, company selector, settled/unsettled/all segmentation, Excel export, A4 list print, and direct settlement/voucher printing) while keeping the standard Purchase Invoice list accessible via a secondary toolbar button."
+    },
+    {
+      "id": "permission-center-page",
+      "kind": "page",
+      "domain": "security",
+      "responsibility": "Independent Permission Center workbench page for managing unified Restricted Access Groups, two-tier manager/staff four-level matrices, employee/user selection, multi-group superposition, company data scopes, permission sandbox simulation, and audit logs.",
+      "owned_roots": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/"
+      ],
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/permission_center.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/permission_center.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/permission_center.js",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/permission_center.css"
+      ],
+      "reuse_keywords": [
+        "permission center",
+        "权限中心",
+        "role profile",
+        "user permission",
+        "restricted access group",
+        "company scope"
+      ],
+      "reuse_searches": [
+        "Restricted Access Group",
+        "services/authorization_service.py",
+        "page/ui_studio/",
+        "page/monthly_closing_center/"
+      ],
+      "why_existing_cannot_extend": "Existing pages cover single business domains or UI component catalog review (ui_studio). None provides a System Manager governance workbench unifying Restricted Access Group tier matrices, User.role_profiles superposition, User Permission company scopes, and server-side sandbox verification.",
+      "parallel_implementations_forbidden": true
     }
   ]
 }
