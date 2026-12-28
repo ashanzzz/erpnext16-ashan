@@ -76,6 +76,8 @@ class ProcurementOrderPickerCenter {
         this.kpis = {};
         this.table_data = [];
         this.selected_map = new Map(); // key -> row object
+        this._resizeDebounce = null;
+        this._onContextChanged = null;
         this.filters = {
             item_to_mr: { match_status: "all", mr_name: "", item_code: "", item_group: "", department: "" },
             mr_to_po: { match_status: "pending", linked_doc: "", supplier: "", department: "", item_code: "", from_date: "", to_date: "" },
@@ -140,6 +142,7 @@ class ProcurementOrderPickerCenter {
     }
 
     show() {
+        this.bind_global_events();
         const globalComp = window.AshanWorkContext ? (window.AshanWorkContext.getCompany() || "All") : "";
         let companyChanged = false;
         if (globalComp && (this.companies.includes(globalComp) || globalComp === "All") && this.active_company !== globalComp) {
@@ -262,14 +265,23 @@ class ProcurementOrderPickerCenter {
         `;
         this.$body.html(html);
         this.render_table_header();
-        if (this.page && this.page.set_title) {
-            this.page.set_title(__(this.profile.title));
-            this.page.clear_actions();
-            if (this.profile.key === "request") {
-                this.page.set_primary_action(__("新建物料申请"), () => this.open_create_mr_dialog());
-            }
-        }
         this.update_action_summary();
+    }
+
+    destroy() {
+        if (this._resizeDebounce) {
+            clearTimeout(this._resizeDebounce);
+            this._resizeDebounce = null;
+        }
+        $(window).off("resize.procurement_picker");
+        $(document).off("click.picker_suggest_edit click.picker_suggest_po_out");
+        if (this._onContextChanged) {
+            document.removeEventListener("ashan-work-context-changed", this._onContextChanged);
+            this._onContextChanged = null;
+        }
+        if (this.$body) {
+            this.$body.off(".procurement_picker");
+        }
     }
 
     async load_companies() {
@@ -305,16 +317,22 @@ class ProcurementOrderPickerCenter {
     bind_global_events() {
         const self = this;
 
+        if (this.$body) {
+            this.$body.off(".procurement_picker");
+        }
+
         // Global Resize & Viewport Auto-Adaptation Engine
-        let _resizeDebounce = null;
         $(window).off("resize.procurement_picker").on("resize.procurement_picker", function () {
-            clearTimeout(_resizeDebounce);
-            _resizeDebounce = setTimeout(() => {
+            clearTimeout(self._resizeDebounce);
+            self._resizeDebounce = setTimeout(() => {
                 self.adjust_table_viewport_height();
             }, 60);
         });
 
-        document.addEventListener("ashan-work-context-changed", (event) => {
+        if (this._onContextChanged) {
+            document.removeEventListener("ashan-work-context-changed", this._onContextChanged);
+        }
+        this._onContextChanged = (event) => {
             const selectedCompany = event.detail?.company || "All";
             if (selectedCompany === self.active_company) return;
             if (selectedCompany !== "All" && !self.companies.includes(selectedCompany)) return;
@@ -323,10 +341,11 @@ class ProcurementOrderPickerCenter {
             self.selected_map.clear();
             self.reset_user_selected_match_status();
             self.refresh_all();
-        });
+        };
+        document.addEventListener("ashan-work-context-changed", this._onContextChanged);
 
         // Company Select Change (Synced with global AshanWorkContext)
-        this.$body.on("change", "#picker-company-select", function () {
+        this.$body.on("change.procurement_picker", "#picker-company-select", function () {
             const comp = $(this).val();
             if (self.active_company === comp) return;
             self.active_company = comp;
@@ -340,15 +359,15 @@ class ProcurementOrderPickerCenter {
         });
 
         // Header buttons and empty state create action
-        this.$body.on("click", "#picker-header-refresh-btn, #picker-refresh-btn", function () {
+        this.$body.on("click.procurement_picker", "#picker-header-refresh-btn, #picker-refresh-btn", function () {
             self.refresh_all();
         });
-        this.$body.on("click", "#picker-header-new-mr-btn, .picker-empty-create-btn", function () {
+        this.$body.on("click.procurement_picker", "#picker-header-new-mr-btn, .picker-empty-create-btn", function () {
             self.open_create_mr_dialog();
         });
 
         // Unlock Button Click
-        this.$body.on("click", "#picker-unlock-btn", function () {
+        this.$body.on("click.procurement_picker", "#picker-unlock-btn", function () {
             self.locked_company = null;
             self.selected_map.clear();
             self.update_company_lock_ui();
@@ -357,7 +376,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // KPI Card Click (Master Flow Navigation)
-        this.$body.on("click", ".picker-kpi-card", function () {
+        this.$body.on("click.procurement_picker", ".picker-kpi-card", function () {
             const stage = $(this).attr("data-stage");
             if (stage && self.active_stage !== stage) {
                 self.switch_stage(stage);
@@ -365,7 +384,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // View Mode Switcher (明细视图 vs 单号视图 for all stages)
-        this.$body.on("click", ".picker-view-btn", function () {
+        this.$body.on("click.procurement_picker", ".picker-view-btn", function () {
             const mode = $(this).attr("data-mode");
             const stage = self.active_stage;
             if (mode && self.view_modes[stage] !== mode) {
@@ -379,12 +398,12 @@ class ProcurementOrderPickerCenter {
         });
 
         // Quick Create Material Request Button
-        this.$body.on("click", "#picker-create-mr-btn", function () {
+        this.$body.on("click.procurement_picker", "#picker-create-mr-btn", function () {
             self.open_create_mr_dialog();
         });
 
         // Toggle Sub-Bills (已付款下级核销账单展开/收起)
-        this.$body.on("click", ".picker-btn-sub-invoices", function (e) {
+        this.$body.on("click.procurement_picker", ".picker-btn-sub-invoices", function (e) {
             e.stopPropagation();
             const pe = $(this).attr("data-pe");
             const $subRow = self.$body.find(`#sub-row-${pe}`);
@@ -404,7 +423,7 @@ class ProcurementOrderPickerCenter {
         }
 
         // Row Checkbox Click
-        this.$body.on("change", ".picker-row-checkbox", function () {
+        this.$body.on("change.procurement_picker", ".picker-row-checkbox", function () {
             const key = $(this).attr("data-key");
             const is_checked = $(this).is(":checked");
             const row = self.table_data.find((r) => self.get_row_key(r) === key);
@@ -444,7 +463,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // Row Qty Input Change (Only in detail views for stages 2..4)
-        this.$body.on("input change", ".picker-input-qty", function () {
+        this.$body.on("input.procurement_picker change.procurement_picker", ".picker-input-qty", function () {
             const $tr = $(this).closest("tr");
             const key = $tr.attr("data-key");
             const val = flt($(this).val());
@@ -460,7 +479,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // Select All / Clear Selection / Fill Max
-        this.$body.on("change", "#picker-select-all-header", function () {
+        this.$body.on("change.procurement_picker", "#picker-select-all-header", function () {
             const is_checked = $(this).prop("checked");
             if (is_checked) {
                 self.select_all_visible();
@@ -468,19 +487,19 @@ class ProcurementOrderPickerCenter {
                 self.clear_selection();
             }
         });
-        this.$body.on("click", "#picker-select-all-btn", () => this.select_all_visible());
-        this.$body.on("click", "#picker-clear-sel-btn", () => this.clear_selection());
-        this.$body.on("click", "#picker-fill-max-btn", () => this.fill_max_quantities());
-        this.$body.on("click", "#picker-batch-delete-btn", () => this.batch_delete_selected());
-        this.$body.on("click", "#picker-cancel-mr-btn", () => this.batch_cancel_material_requests());
-        this.$body.on("click", "#picker-delete-mr-btn", () => this.batch_delete_material_requests());
+        this.$body.on("click.procurement_picker", "#picker-select-all-btn", () => this.select_all_visible());
+        this.$body.on("click.procurement_picker", "#picker-clear-sel-btn", () => this.clear_selection());
+        this.$body.on("click.procurement_picker", "#picker-fill-max-btn", () => this.fill_max_quantities());
+        this.$body.on("click.procurement_picker", "#picker-batch-delete-btn", () => this.batch_delete_selected());
+        this.$body.on("click.procurement_picker", "#picker-cancel-mr-btn", () => this.batch_cancel_material_requests());
+        this.$body.on("click.procurement_picker", "#picker-delete-mr-btn", () => this.batch_delete_material_requests());
 
         // Primary Action Submit
-        this.$body.on("click", "#picker-submit-btn", () => this.execute_primary_action());
-        this.$body.on("click", "#picker-pr-no-invoice-btn", () => this.execute_pr_no_invoice_action());
+        this.$body.on("click.procurement_picker", "#picker-submit-btn", () => this.execute_primary_action());
+        this.$body.on("click.procurement_picker", "#picker-pr-no-invoice-btn", () => this.execute_pr_no_invoice_action());
 
         // Click on document link / badge to open Doc Detail Modal
-        this.$body.on("click", ".picker-doc-clickable-link", function (e) {
+        this.$body.on("click.procurement_picker", ".picker-doc-clickable-link", function (e) {
             e.preventDefault();
             e.stopPropagation();
             const dt = $(this).attr("data-doctype");
@@ -491,7 +510,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // Click to copy formatted PO supplier text
-        this.$body.on("click", ".btn-copy-po-supplier-text", async function (e) {
+        this.$body.on("click.procurement_picker", ".btn-copy-po-supplier-text", async function (e) {
             e.preventDefault();
             e.stopPropagation();
             const po_name = $(this).attr("data-po");
@@ -501,7 +520,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // Click to directly edit PO from row
-        this.$body.on("click", ".btn-edit-po-row", async function (e) {
+        this.$body.on("click.procurement_picker", ".btn-edit-po-row", async function (e) {
             e.preventDefault();
             e.stopPropagation();
             const po_name = $(this).attr("data-po");
@@ -537,7 +556,7 @@ class ProcurementOrderPickerCenter {
 
         // A table row is the primary inspection target. Explicit controls keep
         // their own behavior, so selection and document links never open twice.
-        this.$body.on("click", "#picker-table-tbody tr[data-doctype][data-name]", function (e) {
+        this.$body.on("click.procurement_picker", "#picker-table-tbody tr[data-doctype][data-name]", function (e) {
             const $chkCell = $(e.target).closest("td.picker-col-sticky-2, td.picker-col-checkbox, td:has(input.picker-row-checkbox)");
             if ($chkCell.length) {
                 if (!$(e.target).is("input[type='checkbox']")) {
@@ -560,7 +579,7 @@ class ProcurementOrderPickerCenter {
             }
         });
 
-        this.$body.on("click", ".picker-quota-inspect-btn", function (e) {
+        this.$body.on("click.procurement_picker", ".picker-quota-inspect-btn", function (e) {
             e.preventDefault();
             e.stopPropagation();
             const key = String($(this).attr("data-key") || $(this).closest("tr").attr("data-key") || "");
@@ -590,7 +609,7 @@ class ProcurementOrderPickerCenter {
         });
 
         // Sub-invoice rows under Payment Entry rows are also clickable to open detail drawer
-        this.$body.on("click", ".picker-sub-invoices-wrap tbody tr.ashan-row-clickable[data-doctype][data-name]", function (e) {
+        this.$body.on("click.procurement_picker", ".picker-sub-invoices-wrap tbody tr.ashan-row-clickable[data-doctype][data-name]", function (e) {
             if ($(e.target).closest("input, button, a, .picker-doc-clickable-link").length) {
                 return;
             }
@@ -2150,17 +2169,30 @@ class ProcurementOrderPickerCenter {
         let total_grand = 0;
         let total_gross_amt = 0;
         let total_paid = 0;
+        let total_invoice_amt = 0;
+        let total_claim_amt = 0;
+        let total_occupied = 0;
 
         this.table_data.forEach((r) => {
             if (this.locked_company && r.company !== this.locked_company) return;
-            total_qty += flt(r.pending_qty || r.total_qty || r.qty || 0);
+            const rowQty = flt(r.pending_qty || r.total_qty || r.qty || 0);
+            const rowAmt = flt(r.amount || r.estimated_amount || r.pending_amount || r.net_available_amount || r.total_claim_amount || r.paid_amount || r.allocated_amount || 0);
+            const rowTax = (r.tax_amount !== undefined && r.tax_amount !== null)
+                ? flt(r.tax_amount)
+                : (flt(r.tax_rate) > 0 ? flt(rowAmt * (flt(r.tax_rate) / 100), 2) : 0);
+            const rowGrand = flt(r.grand_total || r.total_amount || (rowAmt + rowTax));
+
+            total_qty += rowQty;
             total_ordered_qty += flt(r.qty || 0);
             total_received_qty += flt(r.received_qty || 0);
-            total_amt += flt(r.amount || r.estimated_amount || r.pending_amount || r.net_available_amount || r.total_claim_amount || r.paid_amount || r.allocated_amount || 0);
-            total_tax += flt(r.tax_amount || 0);
-            total_grand += flt(r.grand_total || r.total_amount || 0);
-            total_gross_amt += flt(r.gross_amount || r.grand_total || r.total_amount || 0);
+            total_amt += rowAmt;
+            total_tax += rowTax;
+            total_grand += rowGrand;
+            total_gross_amt += flt(r.gross_amount || r.grand_total || r.total_amount || (rowAmt + rowTax));
             total_paid += flt(r.paid_amount || (r.grand_total ? (r.grand_total - (r.outstanding_amount || 0)) : 0));
+            total_invoice_amt += flt(r.invoice_amount || r.grand_total || 0);
+            total_claim_amt += flt(r.claim_amount !== undefined ? r.claim_amount : (r.total_claim_amount || 0));
+            total_occupied += flt(r.occupied_amount || 0);
         });
 
         const prefix_cols = 3;
@@ -2196,19 +2228,19 @@ class ProcurementOrderPickerCenter {
             if (ms === "all") {
                 if (mode === "doc") {
                     foot_html += `
-                        <td colspan="5"></td>
+                        <td colspan="7"></td>
                         <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_grand)}</td>
-                        <td colspan="4"></td>
+                        <td colspan="2"></td>
                     `;
                 } else {
                     foot_html += `
-                        <td colspan="6"></td>
-                        <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
-                        <td></td>
+                        <td colspan="8"></td>
+                        <td class="picker-qty-cell">${total_ordered_qty.toFixed(2)}</td>
+                        <td class="picker-qty-cell">${total_received_qty.toFixed(2)}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
-                        <td colspan="5"></td>
+                        <td colspan="4"></td>
                     `;
                 }
             } else {
@@ -2224,13 +2256,14 @@ class ProcurementOrderPickerCenter {
                 } else {
                     foot_html += `
                         <td colspan="8"></td>
-                        <td colspan="2"></td>
+                        <td class="picker-qty-cell">${total_ordered_qty.toFixed(2)}</td>
+                        <td></td>
                         <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
-                        <td class="picker-money-cell">${this.fmt_money(total_amt * 0.13)}</td>
-                        <td class="picker-money-cell">${this.fmt_money(total_amt * 1.13)}</td>
-                        <td colspan="4"></td>
+                        <td class="picker-money-cell">${this.fmt_money(total_tax)}</td>
+                        <td class="picker-money-cell">${this.fmt_money(total_grand)}</td>
+                        <td colspan="3"></td>
                     `;
                 }
             }
@@ -2239,14 +2272,13 @@ class ProcurementOrderPickerCenter {
                 if (mode === "doc") {
                     foot_html += `
                         <td colspan="7"></td>
-                        <td class="picker-qty-cell"></td>
                         <td class="picker-qty-cell"><strong>${total_qty.toFixed(2)}</strong></td>
                         <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(total_grand)}</strong></td>
-                        <td colspan="4"></td>
+                        <td colspan="3"></td>
                     `;
                 } else {
                     foot_html += `
-                        <td colspan="9"></td>
+                        <td colspan="8"></td>
                         <td class="picker-qty-cell"><strong>${total_qty.toFixed(2)}</strong></td>
                         <td colspan="2"></td>
                         <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(total_amt)}</strong></td>
@@ -2257,7 +2289,6 @@ class ProcurementOrderPickerCenter {
                 if (mode === "doc") {
                     foot_html += `
                         <td colspan="7"></td>
-                        <td class="picker-qty-cell"></td>
                         <td class="picker-qty-cell"><strong>${total_qty.toFixed(2)}</strong></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(total_grand)}</strong></td>
@@ -2265,7 +2296,7 @@ class ProcurementOrderPickerCenter {
                     `;
                 } else {
                     foot_html += `
-                        <td colspan="8"></td>
+                        <td colspan="7"></td>
                         <td class="picker-qty-cell">${total_ordered_qty.toFixed(2)}</td>
                         <td class="picker-qty-cell">${total_received_qty.toFixed(2)}</td>
                         <td class="picker-qty-cell"><strong>${total_qty.toFixed(2)}</strong></td>
@@ -2279,15 +2310,15 @@ class ProcurementOrderPickerCenter {
             if (ms === "all") {
                 if (mode === "doc") {
                     foot_html += `
-                        <td colspan="5"></td>
+                        <td colspan="7"></td>
                         <td class="picker-money-cell">${this.fmt_money(total_grand)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_paid)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_grand - total_paid)}</td>
-                        <td colspan="6"></td>
+                        <td colspan="4"></td>
                     `;
                 } else {
                     foot_html += `
-                        <td colspan="7"></td>
+                        <td colspan="8"></td>
                         <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
@@ -2322,16 +2353,16 @@ class ProcurementOrderPickerCenter {
             if (ms === "all") {
                 if (mode === "doc") {
                     foot_html += `
-                        <td colspan="4"></td>
+                        <td colspan="6"></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
-                        <td colspan="3"></td>
+                        <td></td>
                     `;
                 } else {
                     foot_html += `
-                        <td colspan="6"></td>
-                        <td class="picker-money-cell">${this.fmt_money(total_grand)}</td>
-                        <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
-                        <td colspan="2"></td>
+                        <td colspan="9"></td>
+                        <td class="picker-money-cell">${this.fmt_money(total_invoice_amt)}</td>
+                        <td class="picker-money-cell">${this.fmt_money(total_claim_amt || total_amt)}</td>
+                        <td></td>
                     `;
                 }
             } else {
@@ -2340,7 +2371,7 @@ class ProcurementOrderPickerCenter {
                         <td colspan="6"></td>
                         <td class="picker-money-cell">${this.fmt_money(total_grand)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_paid)}</td>
-                        <td></td>
+                        <td class="picker-money-cell">${this.fmt_money(total_occupied)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td colspan="2"></td>
                     `;
@@ -2350,7 +2381,7 @@ class ProcurementOrderPickerCenter {
                         <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
-                        <td></td>
+                        <td class="picker-money-cell">${this.fmt_money(total_occupied)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td colspan="3"></td>
                     `;
@@ -2502,6 +2533,7 @@ class ProcurementOrderPickerCenter {
                     <button class="picker-btn-secondary picker-btn-cancel-action" id="picker-cancel-mr-btn" ${sel_count === 0 ? 'disabled' : ''} title="撤销已提交且未生成下游单据的采购申请单">撤单</button>
                     <button class="picker-btn-secondary picker-btn-delete-action" id="picker-delete-mr-btn" ${sel_count === 0 ? 'disabled' : ''} title="彻底删除申请单（仅限没有关联单据情况允许删除）">删除单据</button>
                     <button class="picker-btn-secondary" id="picker-refresh-btn">刷新</button>
+                    <button type="button" class="picker-btn-primary" id="picker-create-mr-btn">新建物料申请</button>
                 </div>
             `;
             $bar.html(html);
@@ -4080,7 +4112,8 @@ class ProcurementOrderPickerCenter {
             const spec = $(this).attr("data-spec") || "";
             const uom = $(this).attr("data-uom");
             const rate = flt($(this).attr("data-rate"));
-            const tax = flt($(this).attr("data-tax")) || 13.0;
+            const taxAttr = $(this).attr("data-tax");
+            const tax = (taxAttr !== undefined && taxAttr !== "" && taxAttr !== "undefined" && taxAttr !== "null") ? flt(taxAttr) : 0;
 
             rows_data[idx].item_code = code;
             rows_data[idx].item_name = name;
@@ -4629,7 +4662,8 @@ class ProcurementOrderPickerCenter {
             const spec = $(this).attr("data-spec") || "";
             const uom = $(this).attr("data-uom");
             const rate = flt($(this).attr("data-rate"));
-            const tax = flt($(this).attr("data-tax")) || 13.0;
+            const taxAttr = $(this).attr("data-tax");
+            const tax = (taxAttr !== undefined && taxAttr !== "" && taxAttr !== "undefined" && taxAttr !== "null") ? flt(taxAttr) : 0;
 
             rows_data[idx].item_code = code;
             rows_data[idx].item_name = name;
@@ -8402,6 +8436,16 @@ window.AshanProcurementWorkbench = Object.freeze({
         });
         $(page.wrapper).find(".page-head").hide();
         wrapper.ashan_procurement_workbench = new ProcurementOrderPickerCenter(page, profile);
+        if (frappe.pages && frappe.pages[profile.route] && !frappe.pages[profile.route]._ashanHideHooked) {
+            frappe.pages[profile.route]._ashanHideHooked = true;
+            const prevHide = frappe.pages[profile.route].on_page_hide;
+            frappe.pages[profile.route].on_page_hide = function (w) {
+                if (typeof prevHide === "function") prevHide(w);
+                if (w && w.ashan_procurement_workbench) {
+                    w.ashan_procurement_workbench.destroy();
+                }
+            };
+        }
         return wrapper.ashan_procurement_workbench;
     },
 });

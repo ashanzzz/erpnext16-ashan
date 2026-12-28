@@ -28,11 +28,23 @@ frappe.pages["contract-workbench"].on_page_load = function (wrapper) {
     });
     $(page.wrapper).find(".page-head").hide();
     wrapper.contract_workbench = new ProcurementContractWorkbench(page, wrapper);
+    wrapper.contract_workbench._skipInitialShow = true;
 };
 
 frappe.pages["contract-workbench"].on_page_show = function (wrapper) {
     if (wrapper.contract_workbench) {
+        if (wrapper.contract_workbench._skipInitialShow) {
+            wrapper.contract_workbench._skipInitialShow = false;
+            return;
+        }
         wrapper.contract_workbench.refresh();
+    }
+};
+
+frappe.pages["contract-workbench"].on_page_hide = function (wrapper) {
+    if (wrapper.contract_workbench) {
+        wrapper.contract_workbench._skipInitialShow = false;
+        wrapper.contract_workbench.destroy();
     }
 };
 
@@ -47,30 +59,34 @@ class ProcurementContractWorkbench {
         this.current_company = "";
         this.search_query = "";
         this.allowed_companies = [];
+        this._searchTimer = null;
+        this._onResize = null;
+        this._isDeleting = false;
 
         this.init();
     }
 
     async init() {
-        this.setup_page_header();
         this.render_layout();
         this.bind_events();
         await this.load_context();
         this.load_contracts();
     }
 
-    setup_page_header() {
-        const self = this;
-        this.page.set_title(__("采购合同履约工作台"));
-        this.page.clear_actions();
-
-        this.page.set_primary_action(
-            __("新建采购合同"),
-            function () {
-                self.open_contract_form_modal();
-            },
-            "octicon octicon-plus"
-        );
+    destroy() {
+        if (this._searchTimer) {
+            clearTimeout(this._searchTimer);
+            this._searchTimer = null;
+        }
+        $(window).off("resize.contract");
+        if (this._onResize) {
+            document.removeEventListener("ashan-layout-resize", this._onResize);
+            this._onResize = null;
+        }
+        this._resizeBound = false;
+        if (this.page && this.page.main) {
+            this.page.main.off(".contract");
+        }
     }
 
     render_layout() {
@@ -189,13 +205,13 @@ class ProcurementContractWorkbench {
 
         if (!this._resizeBound) {
             this._resizeBound = true;
-            const onResize = () => self.sync_table_viewport();
-            $(window).off("resize.contract").on("resize.contract", onResize);
-            document.addEventListener("ashan-layout-resize", onResize);
+            this._onResize = () => self.sync_table_viewport();
+            $(window).off("resize.contract").on("resize.contract", this._onResize);
+            document.addEventListener("ashan-layout-resize", this._onResize);
         }
 
         // Company filter
-        this.page.main.on("change", "#contract-company-select", function () {
+        this.page.main.off(".contract").on("change.contract", "#contract-company-select", function () {
             self.current_company = $(this).val();
             self._user_selected_status = false;
             self.current_status = "active";
@@ -204,7 +220,7 @@ class ProcurementContractWorkbench {
         });
 
         // Status segmented filter
-        this.page.main.on("click", "#contract-status-btn-group .picker-status-btn", function () {
+        this.page.main.on("click.contract", "#contract-status-btn-group .picker-status-btn", function () {
             $("#contract-status-btn-group .picker-status-btn").removeClass("active");
             $(this).addClass("active");
             self.current_status = $(this).data("status");
@@ -213,28 +229,27 @@ class ProcurementContractWorkbench {
         });
 
         // Search input debounce
-        let searchTimer = null;
-        this.page.main.on("input", "#contract-search-input", function () {
-            clearTimeout(searchTimer);
+        this.page.main.on("input.contract", "#contract-search-input", function () {
+            clearTimeout(self._searchTimer);
             const val = $(this).val();
-            searchTimer = setTimeout(() => {
+            self._searchTimer = setTimeout(() => {
                 self.search_query = val;
                 self.load_contracts();
             }, 300);
         });
 
         // Refresh button
-        this.page.main.on("click", "#contract-refresh-btn", function () {
+        this.page.main.on("click.contract", "#contract-refresh-btn", function () {
             self.load_contracts();
         });
 
         // Create contract button
-        this.page.main.on("click", "#contract-create-btn", function () {
+        this.page.main.on("click.contract", "#contract-create-btn", function () {
             self.open_contract_form_modal();
         });
 
         // Quick create reimbursement from milestone
-        this.page.main.on("click", ".contract-quick-rr-btn", function (e) {
+        this.page.main.on("click.contract", ".contract-quick-rr-btn", function (e) {
             e.preventDefault();
             e.stopPropagation();
             const contractNo = $(this).data("contract-no");
@@ -247,7 +262,7 @@ class ProcurementContractWorkbench {
         });
 
         // Open contract detail modal
-        this.page.main.on("click", ".contract-view-detail-btn, .contract-clickable-doc", function (e) {
+        this.page.main.on("click.contract", ".contract-view-detail-btn, .contract-clickable-doc", function (e) {
             e.preventDefault();
             e.stopPropagation();
             const contractNo = $(this).data("contract-no");
@@ -255,7 +270,7 @@ class ProcurementContractWorkbench {
         });
 
         // Edit draft or unsettled contract
-        this.page.main.on("click", ".contract-edit-btn", function (e) {
+        this.page.main.on("click.contract", ".contract-edit-btn", function (e) {
             e.preventDefault();
             e.stopPropagation();
             const contractNo = $(this).data("contract-no");
@@ -263,7 +278,7 @@ class ProcurementContractWorkbench {
         });
 
         // Delete draft contract
-        this.page.main.on("click", ".contract-delete-btn", function (e) {
+        this.page.main.on("click.contract", ".contract-delete-btn", function (e) {
             e.preventDefault();
             e.stopPropagation();
             const contractNo = $(this).data("contract-no");
@@ -304,6 +319,7 @@ class ProcurementContractWorkbench {
     }
 
     async refresh() {
+        this.bind_events();
         await this.load_context();
         await this.load_contracts();
     }
@@ -398,9 +414,9 @@ class ProcurementContractWorkbench {
 
                 let actionLink = "";
                 if (!isDraft && !isSettled) {
-                    actionLink = `<a href="#" class="step-action-link contract-quick-rr-btn" data-contract-no="${c.contract_no}" data-term-idx="${t.idx}" data-stage-name="${frappe.utils.escape_html(t.stage_name)}" data-ratio="${t.payment_ratio}" data-amt="${t.term_amount}" data-contract-total="${c.total_contract_amount}" title="按此分期动态派生整算单">派生整算</a>`;
+                    actionLink = `<a href="#" class="step-action-link contract-quick-rr-btn" data-contract-no="${frappe.utils.escape_html(c.contract_no)}" data-term-idx="${t.idx}" data-stage-name="${frappe.utils.escape_html(t.stage_name)}" data-ratio="${t.payment_ratio}" data-amt="${t.term_amount}" data-contract-total="${c.total_contract_amount}" title="按此分期动态派生整算单">派生整算</a>`;
                 } else if (t.linked_reimbursement) {
-                    actionLink = `<a href="/desk/reimbursement-picker" class="step-doc-link" title="点击穿透查看关联整算单据">${t.linked_reimbursement}</a>`;
+                    actionLink = `<a href="/desk/reimbursement-picker" class="step-doc-link" title="点击穿透查看关联整算单据">${frappe.utils.escape_html(t.linked_reimbursement)}</a>`;
                 }
 
                 return `
@@ -417,15 +433,16 @@ class ProcurementContractWorkbench {
             const canEdit = isDraft || (flt(c.total_settled_amount) <= 0.0001 && flt(c.total_paid_amount) <= 0.0001);
             const comp_short = (c.company || "").includes("祺富") ? "祺富" : ((c.company || "").includes("吉众") ? "吉众" : (c.company || ""));
             const comp_cls = (c.company || "").includes("祺富") ? "picker-company-badge-qifu" : "picker-company-badge-jizhong";
+            const escNo = frappe.utils.escape_html(c.contract_no);
 
             bodyHtml += `
-                <tr data-contract-no="${c.contract_no}">
+                <tr data-contract-no="${escNo}">
                     <td class="picker-col-sticky-1 text-center font-mono text-xs text-muted">${idx + 1}</td>
                     <td class="picker-col-company-sticky text-center">
                         <span class="picker-company-badge ${comp_cls}">${frappe.utils.escape_html(comp_short)}</span>
                     </td>
-                    <td class="picker-col-sticky-2"><span class="picker-source-docname contract-clickable-doc" data-contract-no="${c.contract_no}">${c.contract_no}</span></td>
-                    <td class="col-w-date font-mono text-xs text-center">${c.effective_date || '-'}</td>
+                    <td class="picker-col-sticky-2"><span class="picker-source-docname contract-clickable-doc" data-contract-no="${escNo}">${escNo}</span></td>
+                    <td class="col-w-date font-mono text-xs text-center">${frappe.utils.escape_html(c.effective_date || '-')}</td>
                     <td class="col-w-status text-center">${statusBadge}</td>
                     <td class="col-w-supplier">${frappe.utils.escape_html(c.supplier)}</td>
                     <td><span class="text-xs text-slate-600">${frappe.utils.escape_html(c.contract_type)}</span></td>
@@ -435,11 +452,11 @@ class ProcurementContractWorkbench {
                     <td class="text-right font-mono font-bold text-green-600">${format_contract_money(c.total_paid_amount)}</td>
                     <td class="text-right font-mono font-bold ${flt(c.outstanding_amount) > 0 ? 'text-amber-600' : 'text-green-600'}">${format_contract_money(c.outstanding_amount)}</td>
                     <td><div class="contract-stepper-wrap">${termsHtml || '<span class="text-muted text-xs">无分期规划</span>'}</div></td>
-                    <td class="col-w-user text-center text-xs text-slate-700">${window.AshanUI ? window.AshanUI.formatUser(c.owner) : (c.owner || '-')}</td>
+                    <td class="col-w-user text-center text-xs text-slate-700">${frappe.utils.escape_html(window.AshanUI ? window.AshanUI.formatUser(c.owner) : (c.owner || '-'))}</td>
                     <td class="col-w-action text-center">
-                        <button type="button" class="ashan-btn-row-action contract-view-detail-btn" data-contract-no="${c.contract_no}" title="查看合同履约台账与明细穿透">台账</button>
-                        ${canEdit ? `<button type="button" class="ashan-btn-row-action contract-edit-btn contract-btn-gap" data-contract-no="${c.contract_no}" title="修改采购合同分期规划">修改</button>` : ''}
-                        ${c.can_delete ? `<button type="button" class="ashan-btn-row-del contract-delete-btn contract-btn-gap" data-contract-no="${c.contract_no}" title="删除草稿合同">删除</button>` : ''}
+                        <button type="button" class="ashan-btn-row-action contract-view-detail-btn" data-contract-no="${escNo}" title="查看合同履约台账与明细穿透">台账</button>
+                        ${canEdit ? `<button type="button" class="ashan-btn-row-action contract-edit-btn contract-btn-gap" data-contract-no="${escNo}" title="修改采购合同分期规划">修改</button>` : ''}
+                        ${c.can_delete ? `<button type="button" class="ashan-btn-row-del contract-delete-btn contract-btn-gap" data-contract-no="${escNo}" title="删除草稿合同">删除</button>` : ''}
                     </td>
                 </tr>
             `;
@@ -498,6 +515,7 @@ class ProcurementContractWorkbench {
                 d.hide();
             },
             primary_action: async function () {
+                if (d._submitting) return;
                 const company = d.$wrapper.find("#modal-contract-company").val();
                 const supplier = d.$wrapper.find("#modal-contract-supplier").val();
                 const title = d.$wrapper.find("#modal-contract-title").val();
@@ -556,6 +574,8 @@ class ProcurementContractWorkbench {
                     return;
                 }
 
+                d._submitting = true;
+                d.get_primary_btn().prop("disabled", true);
                 try {
                     frappe.dom.freeze(__("正在保存采购合同..."));
                     const r = await frappe.call({
@@ -591,6 +611,9 @@ class ProcurementContractWorkbench {
                     }
                 } catch (e) {
                     frappe.dom.unfreeze();
+                    d._submitting = false;
+                    d.get_primary_btn().prop("disabled", false);
+                    frappe.show_alert({ message: (e && e.message) || __("保存采购合同失败，请重试"), indicator: "red" }, 5);
                     console.error("Save contract failed:", e);
                 }
             }
@@ -885,6 +908,7 @@ class ProcurementContractWorkbench {
     // Modal 2: Generate Reimbursement Request from Contract Milestone (Dynamic Custom Ratio Engine)
     open_milestone_settlement_modal(contractNo, termIdx, stageName, plannedRatio, plannedAmount, contractTotal) {
         const self = this;
+        const contractObj = (this.contracts || []).find((x) => x.contract_no === contractNo) || {};
         const totalContract = flt(contractTotal) || (flt(plannedAmount) / (flt(plannedRatio) / 100.0));
         let currentSettleAmt = flt(plannedAmount);
         let currentSettleRatio = flt(plannedRatio);
@@ -912,6 +936,13 @@ class ProcurementContractWorkbench {
                     options: ["专用发票", "普通发票", "无发票"],
                     default: "专用发票",
                     reqd: 1,
+                },
+                {
+                    fieldname: "tax_rate",
+                    label: __("适用税率 (%)"),
+                    fieldtype: "Float",
+                    default: flt(contractObj.tax_rate) || 0,
+                    depends_on: "eval:doc.invoice_type=='专用发票'",
                 },
                 {
                     fieldname: "invoice_no",
@@ -946,6 +977,7 @@ class ProcurementContractWorkbench {
                 d.hide();
             },
             primary_action: async function (values) {
+                if (d._submitting) return;
                 try {
                     const customAmt = flt(d.$wrapper.find("#dynamic-settle-amt-input").val());
                     const customRatio = flt(d.$wrapper.find("#dynamic-settle-ratio-input").val());
@@ -958,6 +990,8 @@ class ProcurementContractWorkbench {
                     const collapseInBill = (frappe.boot && frappe.boot.ashan_can_manage_bill_folding && values.collapse_in_bill) ? 1 : 0;
                     const foldRemark = "";
 
+                    d._submitting = true;
+                    d.get_primary_btn().prop("disabled", true);
                     frappe.dom.freeze(__("正在根据合同分期派生整算单..."));
                     const r = await frappe.call({
                         method: "ashan_cn_procurement.services.contract_service.create_settlement_from_milestone",
@@ -992,6 +1026,9 @@ class ProcurementContractWorkbench {
                     }
                 } catch (e) {
                     frappe.dom.unfreeze();
+                    d._submitting = false;
+                    d.get_primary_btn().prop("disabled", false);
+                    frappe.show_alert({ message: (e && e.message) || __("派生整算单失败，请重试"), indicator: "red" }, 5);
                     console.error("Create settlement from milestone failed:", e);
                 }
             }
@@ -999,10 +1036,23 @@ class ProcurementContractWorkbench {
 
         d.$wrapper.find(".modal-dialog").addClass("ashan-smart-modal");
 
+        const resolveDynamicTaxRatePct = () => {
+            if (values_invoice_type !== "专用发票") return 0;
+            const fieldRate = flt(d.get_value ? d.get_value("tax_rate") : 0);
+            if (fieldRate > 0) return fieldRate;
+            const docRate = flt(contractObj.tax_rate);
+            if (docRate > 0) return docRate;
+            const docTax = flt(contractObj.tax_amount);
+            const docNet = flt(contractObj.net_amount);
+            if (docTax > 0 && docNet > 0) return flt((docTax / docNet) * 100, 2);
+            return 0;
+        };
+
         const update_dynamic_calculations = () => {
             const remainInTerm = Math.max(0, flt(plannedAmount) - flt(currentSettleAmt));
-            const netAmt = values_invoice_type === "专用发票" ? flt(currentSettleAmt / 1.13, 2) : currentSettleAmt;
-            const taxAmt = values_invoice_type === "专用发票" ? flt(currentSettleAmt - netAmt, 2) : 0.0;
+            const taxRatePct = resolveDynamicTaxRatePct();
+            const netAmt = taxRatePct > 0 ? flt(currentSettleAmt / (1 + taxRatePct / 100), 2) : currentSettleAmt;
+            const taxAmt = taxRatePct > 0 ? flt(currentSettleAmt - netAmt, 2) : 0.0;
 
             d.$wrapper.find("#calc-term-remain").text(format_contract_money(remainInTerm));
             d.$wrapper.find("#calc-net-amt").text(format_contract_money(netAmt));
@@ -1104,11 +1154,16 @@ class ProcurementContractWorkbench {
             update_dynamic_calculations();
         });
 
-        // Track invoice type select change
+        // Track invoice type & tax rate changes
         d.fields_dict.invoice_type.$input.on("change", function () {
             values_invoice_type = $(this).val();
             update_dynamic_calculations();
         });
+        if (d.fields_dict.tax_rate && d.fields_dict.tax_rate.$input) {
+            d.fields_dict.tax_rate.$input.on("input change", function () {
+                update_dynamic_calculations();
+            });
+        }
     }
 
     // Modal 3: View Contract Ledger & Full Audit Trail
@@ -1146,7 +1201,7 @@ class ProcurementContractWorkbench {
                 const seqChar = seqDigits[idx] || `${idx + 1}.`;
 
                 const linkBadge = t.linked_reimbursement
-                    ? `<a href="/desk/reimbursement-picker" class="step-doc-link" title="点击穿透查看关联整算单据">${t.linked_reimbursement}</a>`
+                    ? `<a href="/desk/reimbursement-picker" class="step-doc-link" title="点击穿透查看关联整算单据">${frappe.utils.escape_html(t.linked_reimbursement)}</a>`
                     : '<span class="text-muted text-xs">-</span>';
 
                 return `
@@ -1169,9 +1224,9 @@ class ProcurementContractWorkbench {
                 const rrRows = rrs.map((rr, idx) => `
                     <tr>
                         <td class="text-center font-mono text-xs font-bold text-slate-600">${idx + 1}</td>
-                        <td class="font-mono font-bold"><a href="/desk/reimbursement-picker" class="step-doc-link">${rr.name}</a></td>
+                        <td class="font-mono font-bold"><a href="/desk/reimbursement-picker" class="step-doc-link">${frappe.utils.escape_html(rr.name)}</a></td>
                         <td class="font-bold text-slate-800">${frappe.utils.escape_html(rr.title || '-')}</td>
-                        <td class="font-mono text-xs text-slate-600">${rr.posting_date || '-'}</td>
+                        <td class="font-mono text-xs text-slate-600">${frappe.utils.escape_html(rr.posting_date || '-')}</td>
                         <td class="text-right font-mono font-bold text-slate-900">${format_contract_money(rr.total_amount)}</td>
                         <td class="text-right font-mono font-bold ${flt(rr.outstanding_amount) > 0 ? 'text-amber-600' : 'text-green-600'}">${format_contract_money(rr.outstanding_amount)}</td>
                         <td class="text-center"><span class="ashan-status-badge ${rr.docstatus === 1 ? 'ashan-status-green' : 'ashan-status-amber'}">${rr.docstatus === 1 ? '已过账' : '草稿'}</span></td>
@@ -1204,6 +1259,7 @@ class ProcurementContractWorkbench {
                 `;
             }
 
+            const canEditContract = (c.docstatus === 0) || (flt(c.total_settled_amount) <= 0.0001 && flt(c.total_paid_amount) <= 0.0001);
             const d = new frappe.ui.Dialog({
                 title: __("采购合同台账 · {0}", [c.name]),
                 size: "large",
@@ -1217,7 +1273,7 @@ class ProcurementContractWorkbench {
                                     <div class="contract-detail-title-row">
                                         <div class="contract-detail-title-text">
                                             <span>${frappe.utils.escape_html(c.contract_title)}</span>
-                                            <span class="ashan-status-badge ${c.status === '已结清' ? 'ashan-status-green' : 'ashan-status-blue'}">${c.status}</span>
+                                            <span class="ashan-status-badge ${c.status === '已结清' ? 'ashan-status-green' : 'ashan-status-blue'}">${frappe.utils.escape_html(c.status)}</span>
                                         </div>
                                     </div>
                                     <div class="ashan-smart-grid-3">
@@ -1296,6 +1352,18 @@ class ProcurementContractWorkbench {
                         `
                     }
                 ],
+                ...(canEditContract ? {
+                    primary_action_label: __("修改合同"),
+                    primary_action: function () {
+                        d.hide();
+                        setTimeout(() => {
+                            d.$wrapper.remove();
+                            $(".modal-backdrop").remove();
+                            $("body").removeClass("modal-open");
+                            self.open_contract_form_modal(contractNo);
+                        }, 200);
+                    },
+                } : {}),
                 secondary_action_label: __("关闭"),
                 secondary_action: function () {
                     d.hide();
@@ -1303,19 +1371,6 @@ class ProcurementContractWorkbench {
             });
 
             d.$wrapper.find(".modal-dialog").addClass("ashan-smart-modal");
-
-            const canEditContract = (c.docstatus === 0) || (flt(c.total_settled_amount) <= 0.0001 && flt(c.total_paid_amount) <= 0.0001);
-            if (canEditContract) {
-                d.set_primary_action(__("修改合同"), function () {
-                    d.hide();
-                    setTimeout(() => {
-                        d.$wrapper.remove();
-                        $(".modal-backdrop").remove();
-                        $("body").removeClass("modal-open");
-                        self.open_contract_form_modal(contractNo);
-                    }, 200);
-                });
-            }
 
             d.show();
 
@@ -1331,23 +1386,28 @@ class ProcurementContractWorkbench {
     // Delete Draft Contract
     confirm_delete_contract(contractNo) {
         const self = this;
+        if (this._isDeleting) return;
         frappe.confirm(
-            __("确定要删除草稿采购合同 <strong>{0}</strong> 吗？", [contractNo]),
+            __("确定要删除草稿采购合同 <strong>{0}</strong> 吗？", [frappe.utils.escape_html(contractNo)]),
             async function () {
+                if (self._isDeleting) return;
+                self._isDeleting = true;
                 try {
                     frappe.dom.freeze(__("正在删除草稿合同..."));
                     const r = await frappe.call({
                         method: "ashan_cn_procurement.services.contract_service.delete_procurement_contract",
                         args: { contract_no: contractNo }
                     });
-                    frappe.dom.unfreeze();
                     if (r.message && r.message.success) {
                         frappe.show_alert({ message: __("草稿合同已成功删除！"), indicator: "green" });
                         self.load_contracts();
                     }
                 } catch (e) {
-                    frappe.dom.unfreeze();
+                    frappe.show_alert({ message: (e && e.message) || __("删除草稿合同失败，请重试"), indicator: "red" }, 5);
                     console.error("Delete contract failed:", e);
+                } finally {
+                    self._isDeleting = false;
+                    frappe.dom.unfreeze();
                 }
             }
         );
