@@ -84,7 +84,7 @@ class ProcurementFlowOverview {
                 <div class="pfo-header-bar ashan-clean-title-bar">
                     <div class="picker-title-group">
                         <h2>采购业务流程总览</h2>
-                        <div class="picker-subtitle">按当前账号权限展示标准采购、月结补录、报销直采反写与自办电汇的流转进度</div>
+                        <div class="picker-subtitle">只读全链路进度总览：按当前账号权限展示标准采购、月结补录、直接整算与自办电汇流转进度</div>
                     </div>
                     <div class="pfo-header-controls">
                         <div class="ashan-segmented-control" id="pfo-scope-control">
@@ -203,7 +203,9 @@ class ProcurementFlowOverview {
     }
 
     navigate_to_workbench(routeKey) {
-        const routeParts = PFO_WORKBENCH_ROUTE[routeKey];
+        const routeParts = (window.AshanUI && typeof AshanUI.resolveProcurementRoute === "function")
+            ? AshanUI.resolveProcurementRoute(routeKey)
+            : PFO_WORKBENCH_ROUTE[routeKey];
         if (!routeParts || !routeParts.length) return;
         frappe.set_route(...routeParts);
     }

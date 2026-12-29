@@ -2,6 +2,15 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.1.0] - 2026-12-29
+
+### Added
+- **Phase 1 轻量总览只读化、阶段灰度开关基座与权限双读兼容（#163–#167）**：
+  - **两阶段架构预批准**：在 `.agents/architecture/` 完成 Phase 2 独立阶段工作台（`purchase-order-workbench`、`payment-entry-workbench`）与退货/红字发票 API（`make_purchase_return_from_pr`、`make_credit_note_from_pi`）登记。
+  - **零表结构灰度开关基座**：在 `navigation_config.py` 与 `boot.py` 新增 `DEFAULT_PROCUREMENT_P2P_FLAGS`（`overview_readonly_v2`、`stage_po_workbench`、`stage_gr_return`、`stage_pi_center_split`、`stage_rr_pay_split`，默认全关闭支持秒级回退），经 `bootinfo.ashan_procurement_p2p_flags` 下发前端，并通过 `AshanUI.resolveProcurementRoute()` 统一解析跳转目标。
+  - **Permission Center 权限键双读继承**：在 `authorization_service.py` 注册拆分工作台元数据并实现 `_resolve_group_page_pair()` 域隔离双读继承（保留既有 `procurement-execution-workbench` 键不变，保证回退无损）。
+  - **总览与列表动态路由改造**：重塑 `procurement-flow-overview` 为只读进度与动态路由中枢，同步改造 `Material Request` / `Purchase Order` / `Purchase Receipt` / `Purchase Invoice` / `Reimbursement Request` 列表快捷入口走 `AshanUI.resolveProcurementRoute()`。
+
 ## [2.0.9] - 2026-12-29
 
 ### Changed

@@ -21,7 +21,8 @@ frappe.listview_settings['Purchase Receipt'] = Object.assign({}, prevPrList, {
             prevPrOnload.call(this, listview);
         }
         listview.page.add_inner_button(__("发票登记"), function() {
-            frappe.set_route("procurement-execution-workbench", "pr_to_pi");
+            const route = window.AshanUI?.resolveProcurementRoute?.("pi") || ["procurement-execution-workbench", "pr_to_pi"];
+            frappe.set_route(...route);
         });
     },
 

@@ -19,8 +19,11 @@ frappe.listview_settings['Material Request'] = Object.assign({}, prevMrList, {
         if (typeof prevMrOnload === 'function') {
             prevMrOnload.call(this, listview);
         }
-        listview.page.add_inner_button(__("采购执行"), function() {
-            frappe.set_route("procurement-execution-workbench", "mr_to_po");
+        const flags = window.AshanUI?.getProcurementP2PFlags?.() || {};
+        const btnLabel = flags.stage_po_workbench ? __("采购订单") : __("采购执行");
+        listview.page.add_inner_button(btnLabel, function() {
+            const route = window.AshanUI?.resolveProcurementRoute?.("po") || ["procurement-execution-workbench", "mr_to_po"];
+            frappe.set_route(...route);
         });
     },
 

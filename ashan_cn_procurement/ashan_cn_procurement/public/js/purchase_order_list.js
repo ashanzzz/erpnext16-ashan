@@ -21,10 +21,12 @@ frappe.listview_settings['Purchase Order'] = Object.assign({}, prevPoList, {
             prevPoOnload.call(this, listview);
         }
         listview.page.add_inner_button(__("收货入库"), function() {
-            frappe.set_route("material-receipt-workbench", "po_to_pr");
+            const route = window.AshanUI?.resolveProcurementRoute?.("pr") || ["material-receipt-workbench", "po_to_pr"];
+            frappe.set_route(...route);
         });
         listview.page.add_inner_button(__("发票登记"), function() {
-            frappe.set_route("procurement-execution-workbench", "pr_to_pi");
+            const route = window.AshanUI?.resolveProcurementRoute?.("pi") || ["procurement-execution-workbench", "pr_to_pi"];
+            frappe.set_route(...route);
         });
     },
 
