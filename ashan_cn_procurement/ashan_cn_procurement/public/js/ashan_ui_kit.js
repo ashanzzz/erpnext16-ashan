@@ -10256,7 +10256,44 @@
     AshanUI.positionFloatingDropdown = position_floating_dropdown;
     AshanUI.rosterPrintColumnCss = roster_print_column_css;
     AshanUI.rosterPrintStatsHtml = roster_print_stats_html;
+    function get_procurement_p2p_flags() {
+        const raw = (window.frappe && frappe.boot && frappe.boot.ashan_procurement_p2p_flags) || {};
+        return {
+            overview_readonly_v2: Boolean(raw.overview_readonly_v2),
+            stage_po_workbench: Boolean(raw.stage_po_workbench),
+            stage_gr_return: Boolean(raw.stage_gr_return),
+            stage_pi_center_split: Boolean(raw.stage_pi_center_split),
+            stage_rr_pay_split: Boolean(raw.stage_rr_pay_split),
+        };
+    }
+
+    function resolve_procurement_route(stageKey) {
+        const flags = get_procurement_p2p_flags();
+        const key = String(stageKey || "").trim().toLowerCase();
+        const map = {
+            mr: ["material-request-workbench"],
+            item_to_mr: ["material-request-workbench"],
+            po: flags.stage_po_workbench ? ["purchase-order-workbench"] : ["procurement-execution-workbench", "mr_to_po"],
+            mr_to_po: flags.stage_po_workbench ? ["purchase-order-workbench"] : ["procurement-execution-workbench", "mr_to_po"],
+            pr: ["material-receipt-workbench"],
+            po_to_pr: ["material-receipt-workbench"],
+            pi: flags.stage_pi_center_split ? ["purchase-invoice-center"] : ["procurement-execution-workbench", "pr_to_pi"],
+            pr_to_pi: flags.stage_pi_center_split ? ["purchase-invoice-center"] : ["procurement-execution-workbench", "pr_to_pi"],
+            rr: flags.stage_rr_pay_split ? ["reimbursement-picker"] : ["procurement-execution-workbench", "pi_to_rr"],
+            pi_to_rr: flags.stage_rr_pay_split ? ["reimbursement-picker"] : ["procurement-execution-workbench", "pi_to_rr"],
+            pe: flags.stage_rr_pay_split ? ["payment-entry-workbench"] : ["procurement-execution-workbench", "pi_to_pay"],
+            pi_to_pay: flags.stage_rr_pay_split ? ["payment-entry-workbench"] : ["procurement-execution-workbench", "pi_to_pay"],
+            monthly: ["monthly-settlement-picker"],
+            reim: ["reimbursement-picker"],
+            wire: ["wire-transfer-picker"],
+            stock_issue: ["stock-issue-workbench"],
+        };
+        return (map[key] || []).slice();
+    }
+
     AshanUI.canReadTaxInvoices = can_read_tax_invoices;
+    AshanUI.getProcurementP2PFlags = get_procurement_p2p_flags;
+    AshanUI.resolveProcurementRoute = resolve_procurement_route;
 
     AshanUI.TaxInvoicePicker = TaxInvoicePicker;
 })();
