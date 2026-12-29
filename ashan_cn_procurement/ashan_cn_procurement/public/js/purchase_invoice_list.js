@@ -10,7 +10,8 @@ frappe.listview_settings['Purchase Invoice'] = Object.assign({}, prevPiList, {
             prevPiOnload(listview);
         }
         listview.page.add_inner_button(__("付款报销"), function() {
-            frappe.set_route("procurement-execution-workbench", "pi_to_rr");
+            const route = window.AshanUI?.resolveProcurementRoute?.("rr") || ["procurement-execution-workbench", "pi_to_rr"];
+            frappe.set_route(...route);
         });
     }
 });
