@@ -196,13 +196,7 @@ def save_procurement_contract(contract_data: str) -> dict:
         doc = frappe.get_doc("Procurement Contract", contract_name)
         was_submitted = doc.docstatus == 1
         if was_submitted:
-            if flt(doc.total_settled_amount) > 0.0001 or flt(doc.total_paid_amount) > 0.0001:
-                frappe.throw(_("采购合同 {0} 已有关联的下游整算单或已付款出账，处于下游财务锁定状态，禁止直接修改源头单据。如需纠错，请从做账层面处理。").format(contract_name))
-            if not (frappe.has_permission("Procurement Contract", "write", doc) and frappe.has_permission("Procurement Contract", "cancel", doc)):
-                frappe.throw(_("您没有修改已提交采购合同的权限。"), frappe.PermissionError)
-            doc.cancel()
-            frappe.db.set_value("Procurement Contract", doc.name, "docstatus", 0)
-            doc.reload()
+            frappe.throw(_("已提交的采购合同不允许直接覆盖修改；请先作废并通过修订重新发起。"))
     else:
         doc = frappe.new_doc("Procurement Contract")
         doc.company = company
@@ -373,7 +367,7 @@ def create_settlement_from_milestone(
         "rr_name": rr.name,
         "contract_no": contract.name,
         "stage_name": term.stage_name,
-        "amount": term_amt,
+        "amount": settle_amt,
         "message": _("已成功根据合同第 {0} 期（{1} · 比例 {2}%）生成电汇整算单【{3}】！").format(term_idx, term.stage_name, term.payment_ratio, rr.name)
     }
 
