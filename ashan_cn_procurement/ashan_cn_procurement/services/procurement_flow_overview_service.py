@@ -41,6 +41,14 @@ NODE_META = {
 }
 
 
+def _assert_authenticated_overview_user() -> str:
+    """Reject Guest or unauthenticated callers on overview endpoints."""
+    user = str(getattr(getattr(frappe, "session", None), "user", "") or "").strip()
+    if not user or user == "Guest":
+        frappe.throw(_("请先登录后查看采购业务流程总览。"), frappe.PermissionError)
+    return user
+
+
 def _resolve_scope_companies(company: str | None = None) -> tuple[list[str], list[str], str]:
     """Return (all_accessible_companies, query_companies, effective_active_company)."""
     all_companies = frappe.db.sql(
@@ -753,6 +761,7 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
 @frappe.whitelist(methods=["GET", "POST"])
 def get_procurement_flow_overview(company: str | None = None, scope: str = "mine") -> dict:
     """Return permission-aware procurement business flow overview metrics."""
+    user = _assert_authenticated_overview_user()
     accessible, target_companies, active_company = _resolve_scope_companies(company)
     caps = _get_capabilities()
     effective_scope, can_view_company = _resolve_effective_scope(scope, caps)
@@ -893,13 +902,13 @@ def get_procurement_flow_node_records(
     scope: str = "mine",
 ) -> dict:
     """Return drill-down records for one node in 采购业务流程总览 with permission redaction."""
+    user = _assert_authenticated_overview_user()
     if node_key not in NODE_META:
         frappe.throw(_("未知的流程节点：{0}").format(node_key))
 
     accessible, target_companies, active_company = _resolve_scope_companies(company)
     caps = _get_capabilities()
     effective_scope, can_view_company = _resolve_effective_scope(scope, caps)
-    user = frappe.session.user
 
     if not target_companies:
         return {"node_key": node_key, "redacted": False, "access_mode": "restricted_muted", "rows": []}
