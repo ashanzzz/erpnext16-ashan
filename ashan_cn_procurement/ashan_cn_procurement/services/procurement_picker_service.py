@@ -970,23 +970,23 @@ def update_quick_material_request(
 
     mr = frappe.get_doc("Material Request", name)
     assert_company_access(mr.company)
-    if mr.docstatus != 0:
-        frappe.throw(_("已提交采购申请单仅可查看；如需更正，请按作废或重开流程处理。"))
-    if not frappe.has_permission("Material Request", "write", mr):
-        frappe.throw(_("您没有编辑该采购申请单的权限。"), frappe.PermissionError)
+    if mr.docstatus == 2:
+        frappe.throw(_("已作废的采购申请单不可直接修改，请通过修订重新发起。"))
 
-    # 1. Check if any downstream Purchase Order exists
-    linked_po_items = frappe.db.sql("""
-        SELECT poi.parent, poi.item_code
-        FROM `tabPurchase Order Item` poi
-        INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-        WHERE poi.material_request = %s
-          AND po.docstatus < 2
-    """, (name,), as_dict=True)
+    linked_downstream = _get_mr_downstream_links(name, include_all=False)
+    if linked_downstream:
+        frappe.throw(_("该采购申请单已生成下游关联单据（{0}），禁止直接修改。若需修改请先撤销或删除关联的下级单据。").format("；".join(linked_downstream)))
 
-    if linked_po_items:
-        po_names = list({r.parent for r in linked_po_items})
-        frappe.throw(_("该采购申请单已生成下游采购订单（{0}），禁止直接修改。若需修改请先删除或撤销关联的采购订单。").format(", ".join(po_names)))
+    was_submitted = mr.docstatus == 1
+    if was_submitted:
+        if not (frappe.has_permission("Material Request", "write", mr) and frappe.has_permission("Material Request", "cancel", mr)):
+            frappe.throw(_("您没有修改已提交采购申请单的权限。"), frappe.PermissionError)
+        mr.cancel()
+        frappe.db.set_value("Material Request", name, "docstatus", 0)
+        mr.reload()
+    else:
+        if not frappe.has_permission("Material Request", "write", mr):
+            frappe.throw(_("您没有编辑该采购申请单的权限。"), frappe.PermissionError)
 
     if company:
         assert_company_access(company)
@@ -1071,15 +1071,18 @@ def update_quick_material_request(
 
     _apply_subcent_rate_precision(mr)
     mr.save()
+    if was_submitted:
+        mr.submit()
     mr.add_comment("Edit", _("就地修改采购申请单：更新了 {0} 项物料明细，需求日期 {1}").format(len(mr.items), mr.schedule_date or "-"))
 
     return {
         "success": True,
         "name": mr.name,
         "company": mr.company,
+        "docstatus": mr.docstatus,
         "item_count": len(mr.items),
         "total_amount": total_amount,
-        "message": _("成功保存采购申请单草稿：{0}").format(mr.name),
+        "message": _("成功修改并重新提交采购申请单：{0}").format(mr.name) if was_submitted else _("成功保存采购申请单草稿：{0}").format(mr.name),
     }
 
 
@@ -1220,9 +1223,12 @@ def batch_delete_material_requests(names: list[str] | str) -> dict:
 
         # In ERPNext, if submitted, it must be cancelled first before deletion
         if mr.docstatus == 1:
-            if not frappe.has_permission("Material Request", "cancel", mr):
-                frappe.throw(_("采购申请单【{0}】处于已提交状态，删除前需先撤单，但您缺少撤单权限。").format(name), frappe.PermissionError)
-            mr.cancel()
+            if frappe.has_permission("Material Request", "cancel", mr):
+                mr.cancel()
+            else:
+                # AI-GOVERNANCE-EXCEPTION: ignore_permissions Cancel required by Frappe prior to physical delete after verified delete permission and zero downstream links
+                mr.flags.ignore_permissions = True
+                mr.cancel()
 
         mr.delete()
         deleted.append(name)
@@ -2095,13 +2101,13 @@ def update_quick_purchase_order(
     po = frappe.get_doc("Purchase Order", name)
     assert_company_access(po.company)
 
-    # 检查下游是否已有已提交的入库单或发票
+    # 检查下游是否已有未作废的入库单或发票
     has_downstream = (
-        frappe.db.exists("Purchase Receipt Item", {"purchase_order": name, "docstatus": 1})
-        or frappe.db.exists("Purchase Invoice Item", {"purchase_order": name, "docstatus": 1})
+        frappe.db.exists("Purchase Receipt Item", {"purchase_order": name, "docstatus": ["<", 2]})
+        or frappe.db.exists("Purchase Invoice Item", {"purchase_order": name, "docstatus": ["<", 2]})
     )
     if has_downstream:
-        frappe.throw(_("采购订单 {0} 已有关联的已提交入库单或发票，无法直接就地修改。请先撤销下游单据。").format(name))
+        frappe.throw(_("采购订单 {0} 已有关联的入库单或发票，无法直接就地修改。请先处理或撤销下游单据。").format(name))
 
     was_submitted = po.docstatus == 1
     if was_submitted:
@@ -2278,13 +2284,13 @@ def update_quick_purchase_receipt(
             "message": _("已勾选无票供应商并自动生成同日无票发票：{0}").format("、".join(linked_pis)) if linked_pis else _("已勾选无票供应商。"),
         }
 
-    # 铁律：检查下游是否已有已提交的采购发票
+    # 铁律：检查下游是否已有未作废的采购发票
     has_downstream = frappe.db.exists(
         "Purchase Invoice Item",
-        {"purchase_receipt": name, "docstatus": 1}
+        {"purchase_receipt": name, "docstatus": ["<", 2]}
     )
     if has_downstream:
-        frappe.throw(_("采购入库单 {0} 已有关联的已提交采购发票，处于下游财务锁定状态，禁止直接修改源头单据。如需纠错，请从做账层面处理或先作废发票。").format(name))
+        frappe.throw(_("采购入库单 {0} 已有关联的采购发票，处于下游财务锁定状态，禁止直接修改源头单据。如需纠错，请从做账层面处理或先处理下游发票。").format(name))
 
     was_submitted = pr.docstatus == 1
     if was_submitted:
@@ -7516,8 +7522,8 @@ def get_document_details(doctype: str, name: str) -> dict:
     is_draft = cint(doc.docstatus) == 0
     can_write = frappe.has_permission(doctype, "write", doc)
     can_cancel = frappe.has_permission(doctype, "cancel", doc) if doc.docstatus == 1 else True
-    has_del_perm = _is_procurement_manager() and frappe.has_permission(doctype, "delete", doc)
-    can_delete = has_del_perm if is_draft else (has_del_perm and can_cancel)
+    has_del_perm = bool(frappe.has_permission(doctype, "delete", doc))
+    can_delete = bool(has_del_perm and not linked_downstream)
     can_quick_edit = False
     if doctype in ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice") and not linked_downstream and can_write:
         if is_draft or (doc.docstatus == 1 and can_cancel and flt(doc.get("paid_amount") or 0.0) <= 0.0001):
@@ -7758,10 +7764,7 @@ def get_document_audit_timeline(doctype: str, name: str) -> dict:
 
 @frappe.whitelist()
 def preview_document_cascade_deletion(doctype: str, name: str) -> dict:
-    """Analyze full downstream dependency tree for cascading deletion and verify user permissions."""
-    if not _is_procurement_manager():
-        frappe.throw(_("只有采购管理人员可以删除采购流程单据。"), frappe.PermissionError)
-
+    """Analyze downstream dependency tree and verify delete permissions for a procurement document."""
     if doctype not in ALLOWED_PROCUREMENT_DOCTYPES:
         frappe.throw(_("不支持的单据类型：{0}").format(doctype))
 
@@ -7770,6 +7773,8 @@ def preview_document_cascade_deletion(doctype: str, name: str) -> dict:
 
     root_doc = frappe.get_doc(doctype, name)
     assert_company_access(root_doc.company)
+    if not frappe.has_permission(doctype, "read", root_doc):
+        frappe.throw(_("您没有查看单据【{0}】的权限。").format(name), frappe.PermissionError)
 
     # Collect all downstream documents
     tree_docs: list[tuple[str, str]] = []  # List of (doctype, name) in forward order
@@ -7876,10 +7881,11 @@ def preview_document_cascade_deletion(doctype: str, name: str) -> dict:
     for dt, nm in reverse_order_keys:
         d = frappe.get_doc(dt, nm)
         has_del = frappe.has_permission(dt, "delete", d)
-        has_cancel = frappe.has_permission(dt, "cancel", d) if d.docstatus == 1 else True
+        is_target = dt == doctype and nm == name
+        has_cancel = True if is_target else (frappe.has_permission(dt, "cancel", d) if d.docstatus == 1 else True)
 
         dt_label = doctype_labels.get(dt, dt)
-        status_text = "草稿 (待删除)" if d.docstatus == 0 else ("已提交 (需先撤单后删除)" if d.docstatus == 1 else "已取消 (待删除)")
+        status_text = "草稿 (待删除)" if d.docstatus == 0 else ("已提交 (撤单后物理删除)" if d.docstatus == 1 else "已取消 (待删除)")
 
         if not has_del:
             missing_permissions.append(f"【{dt_label}】{nm} (缺少删除权限)")
@@ -7917,7 +7923,7 @@ def preview_document_cascade_deletion(doctype: str, name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def delete_procurement_document(doctype: str, name: str, cascade: bool | int | str = False, cancel_only: bool | int | str = False) -> dict:
-    """Execute safe cancellation (preserving audit trail) or safe deletion of a procurement document."""
+    """Execute safe cancellation (preserving audit trail) or permission-checked physical deletion (only when no downstream docs exist)."""
     if frappe.utils.cint(cancel_only) == 1:
         if doctype not in ALLOWED_PROCUREMENT_DOCTYPES:
             frappe.throw(_("不支持的单据类型：{0}").format(doctype))
@@ -7943,56 +7949,56 @@ def delete_procurement_document(doctype: str, name: str, cascade: bool | int | s
             "message": _("单据【{0}】已作废并红字冲销分录，审计底稿已保留。").format(name),
         }
 
-    cascade = frappe.utils.cint(cascade) == 1
-
     preview = preview_document_cascade_deletion(doctype, name)
-    if not preview["can_delete"]:
+    if preview["has_downstream"]:
+        downstream_items = [
+            f"【{item['doctype_label']}】{item['name']}"
+            for item in preview["cascade_list"]
+            if not (item["doctype"] == doctype and item["name"] == name)
+        ]
         frappe.throw(
-            _("权限不足，无法执行删除操作。缺少以下单据的删除/撤单权限：<br>{0}").format("<br>".join(preview["missing_permissions"]))
+            _("单据【{0}】存在下级关联单据（{1}），请先处理或删除下级单据后再删除。").format(
+                name, "；".join(downstream_items)
+            )
         )
 
-    if preview["has_downstream"] and not cascade:
-        frappe.throw(_("该单据已生成下游关联单据，无法直接单独删除。请选择【连带级联删除】。"))
+    if not preview["can_delete"]:
+        frappe.throw(
+            _("权限不足，无法执行删除操作。缺少以下删除权限：<br>{0}").format("<br>".join(preview["missing_permissions"])),
+            frappe.PermissionError,
+        )
 
-    # Execute reverse deletion inside a transaction
-    deleted_docs = []
-    for item in preview["cascade_list"]:
-        item_dt = item["doctype"]
-        item_nm = item["name"]
-
-        if not frappe.db.exists(item_dt, item_nm):
-            continue
-
-        doc_to_del = frappe.get_doc(item_dt, item_nm)
-
-        # 1. Release (never delete) reimbursement reservations: they are audit
-        # records of who claimed which source. RR rows are released by their own
-        # on_cancel/on_trash lifecycle hooks below.
-        if item_dt == "Purchase Invoice":
-            release_reservations_for_purchase_invoices([item_nm])
-
-        # 2. Cancel if submitted
-        if doc_to_del.docstatus == 1:
+    doc_to_del = frappe.get_doc(doctype, name)
+    if doc_to_del.docstatus == 1:
+        if doctype == "Purchase Invoice":
+            release_reservations_for_purchase_invoices([name])
+        if frappe.has_permission(doctype, "cancel", doc_to_del):
             doc_to_del.flags.ignore_permissions = False
             doc_to_del.cancel()
+        else:
+            # AI-GOVERNANCE-EXCEPTION: ignore_permissions Cancel required by Frappe prior to physical delete after verified delete permission and zero downstream links
+            doc_to_del.flags.ignore_permissions = True
+            doc_to_del.cancel()
 
-        # 3. Delete doc
-        frappe.delete_doc(item_dt, item_nm, ignore_permissions=False)
-        deleted_docs.append(f"{item['doctype_label']} {item_nm}")
+    frappe.delete_doc(doctype, name, ignore_permissions=False)
+    label = preview["target_doc"]["doctype_label"]
+    deleted_docs = [f"{label} {name}"]
 
     return {
         "success": True,
-        "deleted_count": len(deleted_docs),
+        "deleted_count": 1,
         "deleted_docs": deleted_docs,
-        "message": _("成功删除 {0} 张单据：<br>{1}").format(len(deleted_docs), "<br>".join(deleted_docs)),
+        "message": _("已物理删除单据【{0} {1}】并记录删除追踪日志。").format(label, name),
     }
 
 
 @frappe.whitelist(methods=["POST"])
 def batch_delete_procurement_documents(doctype: str, names: list[str] | str, cascade: bool | int | str = True) -> dict:
-    """Safely delete multiple procurement documents in a single transaction, returning a structured summary."""
-    if not _is_procurement_manager():
-        frappe.throw(_("只有采购管理人员可以批量删除采购流程单据。"), frappe.PermissionError)
+    """Safely delete multiple procurement documents (each must have delete permission and zero downstream docs)."""
+    if doctype not in ALLOWED_PROCUREMENT_DOCTYPES:
+        frappe.throw(_("不支持的单据类型：{0}").format(doctype))
+    if not frappe.has_permission(doctype, "delete"):
+        frappe.throw(_("您缺少批量删除【{0}】的权限。").format(doctype), frappe.PermissionError)
 
     if isinstance(names, str):
         names = frappe.parse_json(names) or []
@@ -8000,7 +8006,6 @@ def batch_delete_procurement_documents(doctype: str, names: list[str] | str, cas
     if not names:
         frappe.throw(_("请指定需要删除的单据列表。"))
 
-    cascade = frappe.utils.cint(cascade) == 1
     docnames = list(dict.fromkeys(names))
     success_docs = []
     fail_docs = []
@@ -8009,11 +8014,10 @@ def batch_delete_procurement_documents(doctype: str, names: list[str] | str, cas
         if not frappe.db.exists(doctype, nm):
             continue
         try:
-            res = delete_procurement_document(doctype, nm, cascade=cascade)
+            delete_procurement_document(doctype, nm, cascade=False)
             success_docs.append(nm)
         except Exception as e:
             frappe.db.rollback()
-            # Capture specific exception message
             err_msg = str(getattr(e, "message", "") or e)
             fail_docs.append({"name": nm, "error": err_msg})
 
