@@ -21,8 +21,11 @@ frappe.listview_settings['Reimbursement Request'] = Object.assign({}, prevRrList
         if (typeof prevRrOnload === 'function') {
             prevRrOnload.call(this, listview);
         }
-        listview.page.add_inner_button(__("采购执行"), function() {
-            frappe.set_route("procurement-execution-workbench", "pi_to_rr");
+        const flags = window.AshanUI?.getProcurementP2PFlags?.() || {};
+        const btnLabel = flags.stage_rr_pay_split ? __("整算工作台") : __("采购执行");
+        listview.page.add_inner_button(btnLabel, function() {
+            const route = window.AshanUI?.resolveProcurementRoute?.("rr") || ["procurement-execution-workbench", "pi_to_rr"];
+            frappe.set_route(...route);
         });
     },
 
