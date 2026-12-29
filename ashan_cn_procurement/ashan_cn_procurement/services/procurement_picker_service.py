@@ -38,6 +38,7 @@ from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
     assert_company_access,
     assert_module_access,
+    can_view_confidential_expenses,
     get_allowed_companies,
 )
 from ashan_cn_procurement.services.permission_query_service import (
@@ -5478,6 +5479,13 @@ def get_payment_entry_sub_invoices(payment_entry_name: str) -> dict:
 # Overall Summary KPI Endpoint (5-Step Flow)
 # =========================================================================
 
+def _restricted_sql_clause(alias: str, doctype: str) -> str:
+    """Return static SQL filter hiding restricted docs for users without restricted access."""
+    if can_view_confidential_expenses() or not _meta_has(doctype, "custom_is_restricted_doc"):
+        return ""
+    return " AND COALESCE(" + alias + ".custom_is_restricted_doc, 0) = 0 "
+
+
 @frappe.whitelist()
 def get_procurement_picker_overview_kpis(
     company: str | None = None,
@@ -5488,77 +5496,69 @@ def get_procurement_picker_overview_kpis(
     allowed_stages = set(context["allowed_stages"])
     companies = _resolve_companies(company)
     kpis: dict[str, dict] = {}
+    mr_rest = _restricted_sql_clause("mr", "Material Request")
+    po_rest = _restricted_sql_clause("po", "Purchase Order")
+    pr_rest = _restricted_sql_clause("pr", "Purchase Receipt")
 
     if "item_to_mr" in allowed_stages:
-        count = frappe.db.sql("""
-            SELECT COUNT(DISTINCT mr.name)
-            FROM `tabMaterial Request` mr
-            WHERE mr.docstatus = 0
-              AND mr.material_request_type = 'Purchase'
-              AND mr.company IN %s
-        """, (companies,))[0][0] or 0
+        count = frappe.db.sql(
+            "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request` mr "
+            "WHERE mr.docstatus = 0 AND mr.material_request_type = 'Purchase' AND mr.company IN %s" + mr_rest,
+            (companies,),
+        )[0][0] or 0
         kpis["item_to_mr"] = {"count": count, "label": "草稿"}
 
     if "mr_to_po" in allowed_stages:
         if _meta_has("Material Request", "custom_pending_item_count"):
-            count = frappe.db.sql("""
-                SELECT COUNT(mr.name)
-                FROM `tabMaterial Request` mr
-                WHERE mr.docstatus = 1
-                  AND mr.material_request_type = 'Purchase'
-                  AND mr.company IN %s
-                  AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')
-                  AND mr.custom_pending_item_count > 0
-            """, (companies,))[0][0] or 0
+            count = frappe.db.sql(
+                "SELECT COUNT(mr.name) FROM `tabMaterial Request` mr "
+                "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
+                "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
+                "AND mr.custom_pending_item_count > 0" + mr_rest,
+                (companies,),
+            )[0][0] or 0
         else:
-            count = frappe.db.sql("""
-                SELECT COUNT(DISTINCT mr.name)
-                FROM `tabMaterial Request Item` mri
-                INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent
-                WHERE mr.docstatus = 1
-                  AND mr.material_request_type = 'Purchase'
-                  AND mr.company IN %s
-                  AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')
-                  AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001
-            """, (companies,))[0][0] or 0
+            count = frappe.db.sql(
+                "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request Item` mri "
+                "INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent "
+                "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
+                "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
+                "AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001" + mr_rest,
+                (companies,),
+            )[0][0] or 0
         kpis["mr_to_po"] = {"count": count, "label": "待采购"}
 
     if "po_to_pr" in allowed_stages:
-        count = frappe.db.sql("""
-            SELECT COUNT(DISTINCT po.name)
-            FROM `tabPurchase Order Item` poi
-            INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-            WHERE po.docstatus = 1
-              AND po.company IN %s
-              AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered')
-              AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001
-        """, (companies,))[0][0] or 0
+        count = frappe.db.sql(
+            "SELECT COUNT(DISTINCT po.name) FROM `tabPurchase Order Item` poi "
+            "INNER JOIN `tabPurchase Order` po ON po.name = poi.parent "
+            "WHERE po.docstatus = 1 AND po.company IN %s "
+            "AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered') "
+            "AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001" + po_rest,
+            (companies,),
+        )[0][0] or 0
         kpis["po_to_pr"] = {"count": count, "label": "待入库"}
 
     if "pr_to_pi" in allowed_stages:
-        pr_count = frappe.db.sql("""
-            SELECT COUNT(DISTINCT pr.name)
-            FROM `tabPurchase Receipt Item` pri
-            INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
-            WHERE pr.docstatus = 1
-              AND pr.company IN %s
-              AND pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')
-              AND (pri.amount - COALESCE(pri.billed_amt, 0)) > 0.01
-        """, (companies,))[0][0] or 0
+        pr_count = frappe.db.sql(
+            "SELECT COUNT(DISTINCT pr.name) FROM `tabPurchase Receipt Item` pri "
+            "INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent "
+            "WHERE pr.docstatus = 1 AND pr.company IN %s "
+            "AND pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued') "
+            "AND (pri.amount - COALESCE(pri.billed_amt, 0)) > 0.01" + pr_rest,
+            (companies,),
+        )[0][0] or 0
         po_count = 0
         if frappe.has_permission("Purchase Order", "read"):
             avail_expr = _unreceived_po_available_qty_expr()
-            po_sql = f"""
-                SELECT COUNT(DISTINCT po.name)
-                FROM `tabPurchase Order Item` poi
-                INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-                WHERE po.docstatus = 1
-                  AND po.company IN %(companies)s
-                  AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed')
-                  AND po.supplier != %(no_invoice_supplier)s
-                  AND COALESCE(poi.is_free_item, 0) = 0
-                  AND {avail_expr} > 0.0001
-            """
+            po_sql = (
+                "SELECT COUNT(DISTINCT po.name) FROM `tabPurchase Order Item` poi "
+                "INNER JOIN `tabPurchase Order` po ON po.name = poi.parent "
+                "WHERE po.docstatus = 1 AND po.company IN %(companies)s "
+                "AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed') "
+                "AND po.supplier != %(no_invoice_supplier)s "
+                "AND COALESCE(poi.is_free_item, 0) = 0 AND " + avail_expr + " > 0.0001" + po_rest
+            )
             po_count = frappe.db.sql(po_sql, {"companies": companies, "no_invoice_supplier": NO_INVOICE_SUPPLIER})[0][0] or 0
         kpis["pr_to_pi"] = {"count": int(pr_count) + int(po_count), "label": "待开票"}
 
@@ -5625,61 +5625,56 @@ def get_sidebar_notification_kpis(company: str | None = None) -> dict:
     from ashan_cn_procurement.services.reimbursement_picker_service import get_reimbursement_reminder_summary
 
     companies = tuple(_resolve_companies(company))
+    mr_rest = _restricted_sql_clause("mr", "Material Request")
+    po_rest = _restricted_sql_clause("po", "Purchase Order")
+    se_rest = _restricted_sql_clause("se", "Stock Entry")
 
     po_to_pr_count = 0
     if frappe.has_permission("Purchase Order", "read"):
-        po_to_pr_count = frappe.db.sql("""
-            SELECT COUNT(DISTINCT po.name)
-            FROM `tabPurchase Order Item` poi
-            INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-            WHERE po.docstatus = 1
-              AND po.company IN %s
-              AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed')
-              AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001
-        """, (companies,))[0][0] or 0
+        po_to_pr_count = frappe.db.sql(
+            "SELECT COUNT(DISTINCT po.name) FROM `tabPurchase Order Item` poi "
+            "INNER JOIN `tabPurchase Order` po ON po.name = poi.parent "
+            "WHERE po.docstatus = 1 AND po.company IN %s "
+            "AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed') "
+            "AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001" + po_rest,
+            (companies,),
+        )[0][0] or 0
 
     mr_to_po_count = 0
     item_to_mr_count = 0
     if frappe.has_permission("Material Request", "read"):
         if _meta_has("Material Request", "custom_pending_item_count"):
-            mr_to_po_count = frappe.db.sql("""
-                SELECT COUNT(mr.name)
-                FROM `tabMaterial Request` mr
-                WHERE mr.docstatus = 1
-                  AND mr.material_request_type = 'Purchase'
-                  AND mr.company IN %s
-                  AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')
-                  AND mr.custom_pending_item_count > 0
-            """, (companies,))[0][0] or 0
+            mr_to_po_count = frappe.db.sql(
+                "SELECT COUNT(mr.name) FROM `tabMaterial Request` mr "
+                "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
+                "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
+                "AND mr.custom_pending_item_count > 0" + mr_rest,
+                (companies,),
+            )[0][0] or 0
         else:
-            mr_to_po_count = frappe.db.sql("""
-                SELECT COUNT(DISTINCT mr.name)
-                FROM `tabMaterial Request Item` mri
-                INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent
-                WHERE mr.docstatus = 1
-                  AND mr.material_request_type = 'Purchase'
-                  AND mr.company IN %s
-                  AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')
-                  AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001
-            """, (companies,))[0][0] or 0
+            mr_to_po_count = frappe.db.sql(
+                "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request Item` mri "
+                "INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent "
+                "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
+                "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
+                "AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001" + mr_rest,
+                (companies,),
+            )[0][0] or 0
 
-        item_to_mr_count = frappe.db.sql("""
-            SELECT COUNT(DISTINCT mr.name)
-            FROM `tabMaterial Request` mr
-            WHERE mr.docstatus = 0
-              AND mr.material_request_type = 'Purchase'
-              AND mr.company IN %s
-        """, (companies,))[0][0] or 0
+        item_to_mr_count = frappe.db.sql(
+            "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request` mr "
+            "WHERE mr.docstatus = 0 AND mr.material_request_type = 'Purchase' AND mr.company IN %s" + mr_rest,
+            (companies,),
+        )[0][0] or 0
 
     stock_issue_draft_count = 0
     if frappe.has_permission("Stock Entry", "read"):
-        stock_issue_draft_count = frappe.db.sql("""
-            SELECT COUNT(DISTINCT se.name)
-            FROM `tabStock Entry` se
-            WHERE se.docstatus = 0
-              AND se.purpose IN ('Material Issue', 'Manufacture', 'Material Transfer')
-              AND se.company IN %s
-        """, (companies,))[0][0] or 0
+        stock_issue_draft_count = frappe.db.sql(
+            "SELECT COUNT(DISTINCT se.name) FROM `tabStock Entry` se "
+            "WHERE se.docstatus = 0 AND se.purpose IN ('Material Issue', 'Manufacture', 'Material Transfer') "
+            "AND se.company IN %s" + se_rest,
+            (companies,),
+        )[0][0] or 0
 
     env_alert_count = 0
     if frappe.db.exists("DocType", "Environmental Compliance Item") and (
@@ -6526,6 +6521,8 @@ def _resolve_trace_status_label(doctype: str, docstatus: int, status_str: str | 
 
 def _fetch_trace_node_meta(doctype: str, name: str, company: str | None = None) -> dict | None:
     if not frappe.db.exists(doctype, name):
+        return None
+    if not frappe.has_permission(doctype, "read", name):
         return None
 
     stage_cfg = _TRACE_STAGE_CONFIG.get(doctype, {"order": 99, "label": doctype})

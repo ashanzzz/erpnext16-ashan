@@ -32,6 +32,7 @@ from ashan_cn_procurement.reimbursement.service import (
 )
 from ashan_cn_procurement.services.authorization_service import (
     assert_company_access,
+    assert_page_access,
     get_allowed_companies,
 )
 from ashan_cn_procurement.services.permission_query_service import (
@@ -163,6 +164,7 @@ def get_monthly_purchase_invoices(
     search_text: str | None = None,
 ) -> dict:
     """Query submitted monthly Purchase Invoices with settlement links, payment modes, and tax breakdown."""
+    assert_page_access("purchase-invoice-center", "read")
     assert_doctype_permission("Purchase Invoice", "read")
     target_companies = _resolve_target_companies(company)
     start_ym, end_ym, start_date, end_date, is_range = _resolve_month_bounds(period_month, end_month)
@@ -541,6 +543,7 @@ def export_monthly_purchase_invoices_excel(
     search_text: str | None = None,
 ):
     """Export monthly Purchase Invoices to Excel including all Sheet1 columns plus reconciliation columns."""
+    assert_page_access("purchase-invoice-center", "export")
     data = get_monthly_purchase_invoices(
         company=company,
         period_month=period_month,
