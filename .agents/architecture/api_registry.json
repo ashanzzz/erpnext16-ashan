@@ -931,6 +931,28 @@
       "permission_guard": "frappe.only_for('System Manager')",
       "company_scope": "required (evaluates requested company against target user's User Permission scope)",
       "reason": "Simulate server-side page tier, company scope, stock amount masking, confidential access, and HTTP 200/403 verdict for a target user, page, company, and action."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.make_purchase_return_from_pr",
+      "domain": "procurement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "_assert_stage_access('po_to_pr', 'create') plus Purchase Receipt create/submit/write permission and assert_company_access",
+      "company_scope": "required",
+      "reason": "Create and optionally submit a standard ERPNext Purchase Receipt return (is_return=1, return_against=PR) to record physical goods returned to supplier and update unbilled balance."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.make_credit_note_from_pi",
+      "domain": "procurement",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "_assert_stage_access('pr_to_pi', 'create') plus Purchase Invoice create/submit/write permission and assert_company_access",
+      "company_scope": "required",
+      "reason": "Create and optionally submit a standard ERPNext Purchase Invoice return / credit note (is_return=1, return_against=PI) for returned goods or price allowance adjustments."
     }
   ]
 }
