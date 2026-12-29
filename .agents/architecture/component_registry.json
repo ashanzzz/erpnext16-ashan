@@ -771,6 +771,59 @@
       ],
       "why_existing_cannot_extend": "Existing pages cover single business domains or UI component catalog review (ui_studio). None provides a System Manager governance workbench unifying Restricted Access Group tier matrices, User.role_profiles superposition, User Permission company scopes, and server-side sandbox verification.",
       "parallel_implementations_forbidden": true
+    },
+    {
+      "id": "purchase-order-workbench-page",
+      "kind": "page",
+      "domain": "procurement",
+      "responsibility": "Dedicated Purchase Order workbench (split from procurement-execution-workbench mr_to_po tab) for converting pending Material Requests into Purchase Orders with independent buyer SoD and Permission Center control.",
+      "owned_roots": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_order_workbench/"
+      ],
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_order_workbench/purchase_order_workbench.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_order_workbench/purchase_order_workbench.js",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_order_workbench/purchase_order_workbench.css"
+      ],
+      "reuse_keywords": [
+        "purchase order",
+        "mr_to_po",
+        "采购订单"
+      ],
+      "reuse_searches": [
+        "page/procurement_execution_workbench/",
+        "public/js/procurement_workbench.js",
+        "services/procurement_picker_service.py"
+      ],
+      "why_existing_cannot_extend": "Separating Purchase Order execution from invoice verification, reimbursement settlement, and cashier payment requires an independent Desk Page so Permission Center and Frappe sidebar navigation can grant/hide buyer operations without exposing downstream finance tabs.",
+      "parallel_implementations_forbidden": true
+    },
+    {
+      "id": "payment-entry-workbench-page",
+      "kind": "page",
+      "domain": "procurement",
+      "responsibility": "Dedicated cashier Payment Entry & clearing workbench (split from procurement-execution-workbench pi_to_pay tab) for settling approved Purchase Invoices and Reimbursement Requests.",
+      "owned_roots": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/payment_entry_workbench/"
+      ],
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/payment_entry_workbench/payment_entry_workbench.json",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/payment_entry_workbench/payment_entry_workbench.js",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/payment_entry_workbench/payment_entry_workbench.css"
+      ],
+      "reuse_keywords": [
+        "payment entry",
+        "pi_to_pay",
+        "付款核销",
+        "出纳付款"
+      ],
+      "reuse_searches": [
+        "page/procurement_execution_workbench/",
+        "public/js/procurement_workbench.js",
+        "services/procurement_picker_service.py"
+      ],
+      "why_existing_cannot_extend": "Separating cashier Payment Entry execution from purchasing and warehouse functions requires an independent Desk Page so Permission Center and Frappe sidebar navigation enforce Segregation of Duties between buyer ordering, invoice checking, and outgoing cash/bank clearing.",
+      "parallel_implementations_forbidden": true
     }
   ]
 }
