@@ -794,6 +794,8 @@ class TestPermissionCenterRuntime(FrappeTestCase):
         self.assertIn('assert_page_access("purchase-invoice-center", "export")', pic_py)
 
     def test_p2p_split_page_dual_read_inheritance_and_baseline_isolation(self):
+        from ashan_cn_procurement.services import authorization_service
+
         buyer_perms = {
             "material-request-workbench": {"staff": 2, "manager": 3},
             "procurement-execution-workbench": {"staff": 2, "manager": 3},
