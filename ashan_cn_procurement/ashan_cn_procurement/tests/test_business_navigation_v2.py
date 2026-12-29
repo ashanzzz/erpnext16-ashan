@@ -98,12 +98,13 @@ class TestBusinessNavigationV2(TestCase):
         icons = [sec.get("icon") for sec in sections]
         self.assertEqual(len(icons), len(set(icons)))
 
-    def test_home_sidebar_and_install_patch_have_74_unique_identity_keys(self):
+    def test_home_sidebar_and_install_patch_have_73_unique_identity_keys(self):
         home_items = _load_home_sidebar_items()
         patch_items = install_unified_business_sidebar.ITEMS
 
-        self.assertEqual(len(home_items), 74)
+        self.assertEqual(len(home_items), 73)
         self.assertEqual(len(patch_items), len(home_items))
+        self.assertNotIn("contract-workbench", [item.get("link_to") for item in home_items])
 
         home_links = [item for item in home_items if item.get("type") == "Link"]
         patch_links = [item for item in patch_items if item.get("type") == "Link"]
@@ -163,7 +164,7 @@ class TestBusinessNavigationV2(TestCase):
     def test_boot_session_filters_frappe_16_module_sidebars_for_admin_and_operators(self):
         home_items = _load_home_sidebar_items()
 
-        # 1. System Manager sees all 74 items (including 系统管理 -> 权限中心) in module_sidebars
+        # 1. System Manager sees all 73 items (including 系统管理 -> 权限中心; contract-workbench parked) in module_sidebars
         admin_boot = frappe._dict(
             {
                 "module_sidebars": {
@@ -193,7 +194,8 @@ class TestBusinessNavigationV2(TestCase):
         self.assertIn("付款凭证", admin_labels)
         self.assertIn("吉众月度薪酬核定", admin_labels)
         self.assertIn("吉众社保公积金设置", admin_labels)
-        self.assertEqual(len(admin_sb["items"]), 74)
+        self.assertNotIn("采购合同", admin_labels)
+        self.assertEqual(len(admin_sb["items"]), 73)
 
         # 2. Oil Card Operator: Home hidden, 系统管理 & 权限中心 pruned, zero empty sections, no Holiday Calendar
         oil_boot = frappe._dict(

@@ -88,17 +88,6 @@ ITEMS = [
         "show_arrow": 0
     },
     {
-        "label": "采购合同",
-        "type": "Link",
-        "link_type": "Page",
-        "link_to": "contract-workbench",
-        "child": 1,
-        "indent": 0,
-        "collapsible": 0,
-        "keep_closed": 0,
-        "show_arrow": 0
-    },
-    {
         "label": "月结补录",
         "type": "Link",
         "link_type": "Page",
