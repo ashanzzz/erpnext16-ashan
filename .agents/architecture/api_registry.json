@@ -953,6 +953,52 @@
       "permission_guard": "_assert_stage_access('pr_to_pi', 'create') plus Purchase Invoice create/submit/write permission and assert_company_access",
       "company_scope": "required",
       "reason": "Create and optionally submit a standard ERPNext Purchase Invoice return / credit note (is_return=1, return_against=PI) for returned goods or price allowance adjustments."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.save_p2p_if_owner_policy",
+      "domain": "security",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager') plus explicit role/user target validation, Custom DocPerm.if_owner sync, and audit logging",
+      "company_scope": "not-applicable (System Manager global role/user if_owner policy configuration)",
+      "reason": "Save per-role and per-user if_owner (owner-only) overrides for Purchase Order, Purchase Receipt, and Purchase Invoice from Permission Center."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.authorization_service.set_procurement_p2p_flags",
+      "domain": "security",
+      "mutation": true,
+      "http_methods": [
+        "POST"
+      ],
+      "permission_guard": "frappe.only_for('System Manager') plus explicit boolean flag validation and cache clearing",
+      "company_scope": "not-applicable (System Manager global P2P stage routing switch configuration)",
+      "reason": "Persist v2.2.0 native P2P stage feature flags or trigger instant rollback_all to legacy workbenches."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.get_document_p2p_timeline",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission(doctype, 'read', doc) plus assert_company_access(doc.company) and server-side commercial redaction via can_view_procurement_commercial_info",
+      "company_scope": "required (validated against document company via assert_company_access)",
+      "reason": "Fetch single-document lifecycle audit events and downstream/upstream P2P stage progress with strict rate/amount/supplier redaction for non-commercial roles."
+    },
+    {
+      "endpoint": "ashan_cn_procurement.services.procurement_picker_service.get_p2p_doctype_list_stats",
+      "domain": "procurement",
+      "mutation": false,
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "permission_guard": "frappe.has_permission(doctype, 'read') plus assert_company_access and frappe.get_list permission/if_owner/restricted filtering",
+      "company_scope": "required (validated via assert_company_access when company specified, else user allowed companies)",
+      "reason": "Compute permission-consistent summary counts for the 6 native P2P DocType list views synced with AshanWorkContext."
     }
   ]
 }

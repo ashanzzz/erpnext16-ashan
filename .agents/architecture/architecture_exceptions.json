@@ -556,6 +556,52 @@
         "migration",
         "schema-change"
       ]
+    },
+    {
+      "id": "ARCH-2026-1211",
+      "enabled": true,
+      "expires": "2027-06-30",
+      "reason": "Deliver v2.2.0 native P2P document modules (MR/PO/PR/PI/RR/PE) with feature-flag sidebar switching and instant rollback, strict MR/RR if_owner isolation, configurable PO/PR/PI role/user if_owner overrides, Payment Entry restricted document guard, AshanWorkContext list sync, per-document P2P timeline with commercial redaction, and live E2E verification.",
+      "allowed_domains": [
+        "navigation",
+        "security",
+        "shared_ui",
+        "procurement",
+        "reimbursement",
+        "platform",
+        "architecture",
+        "other_business",
+        "unclassified"
+      ],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/navigation_config.py",
+        "ashan_cn_procurement/ashan_cn_procurement/boot.py",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_cn_sidebar_v2.js",
+        "ashan_cn_procurement/ashan_cn_procurement/services/authorization_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/permission_center/**",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_ui_kit.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/css/ashan_ui_kit.css",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/doc_details_list.js",
+        "ashan_cn_procurement/ashan_cn_procurement/services/procurement_picker_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/services/procurement_flow_overview_service.py",
+        "ashan_cn_procurement/ashan_cn_procurement/overrides/document_details.py",
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/hooks.py",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/purchase_invoice_tax_calculator.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/*_list.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/payment_entry*.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/reimbursement_request*.js",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/**",
+        "scripts/verify_p2p_native_live.py",
+        "ashan_cn_procurement/ashan_cn_procurement/__init__.py",
+        "CHANGELOG.md"
+      ],
+      "capabilities": [
+        "hooks",
+        "cross-domain",
+        "large-change",
+        "large-rewrite"
+      ]
     }
   ]
 }
