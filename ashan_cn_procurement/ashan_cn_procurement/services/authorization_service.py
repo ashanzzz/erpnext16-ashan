@@ -771,13 +771,13 @@ def _get_user_active_group_memberships(user: str) -> list[dict[str, Any]]:
 
     matched: list[dict[str, Any]] = []
     for g in groups:
-        gname = g["group_name"]
-        mgr_prof = g["manager_role_profile"] or _tier_role_name(gname, "manager")
-        stf_prof = g["staff_role_profile"] or _tier_role_name(gname, "staff")
+        gname = str(g.get("group_name") or g.get("name") or "").strip()
+        mgr_prof = g.get("manager_role_profile") or _tier_role_name(gname, "manager")
+        stf_prof = g.get("staff_role_profile") or _tier_role_name(gname, "staff")
         mgr_role = _tier_role_name(gname, "manager")
         stf_role = _tier_role_name(gname, "staff")
 
-        tier: str | None = g["member_tiers"].get(user)
+        tier: str | None = (g.get("member_tiers") or {}).get(user)
         if mgr_prof in user_profiles or mgr_role in user_roles:
             tier = "manager"
         elif tier is None and (stf_prof in user_profiles or stf_role in user_roles):

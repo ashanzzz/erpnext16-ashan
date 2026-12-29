@@ -508,8 +508,16 @@ def main() -> int:
                     "GET",
                 )
                 item_rows = any_item.get("data", {}).get("message") or []
+                any_wh = api_call(
+                    page,
+                    "frappe.client.get_list",
+                    {"doctype": "Warehouse", "filters": {"company": "天津吉众科技有限公司", "is_group": 0, "disabled": 0}, "fields": ["name"], "limit_page_length": 1},
+                    "GET",
+                )
+                wh_rows = any_wh.get("data", {}).get("message") or []
                 created_restricted_mr = ""
-                if item_rows:
+                if item_rows and wh_rows:
+                    wh_name = wh_rows[0]["name"]
                     mr_res = api_call(
                         page,
                         "frappe.client.insert",
@@ -519,21 +527,33 @@ def main() -> int:
                                 "material_request_type": "Purchase",
                                 "company": "天津吉众科技有限公司",
                                 "schedule_date": "2026-12-30",
+                                "set_warehouse": wh_name,
                                 "custom_is_restricted_doc": 1,
                                 "items": [
                                     {
                                         "item_code": item_rows[0]["name"],
                                         "qty": 1,
                                         "uom": item_rows[0].get("stock_uom") or "Nos",
+                                        "warehouse": wh_name,
                                         "schedule_date": "2026-12-30",
+                                        "custom_line_remark": "高权限测试备注",
                                     }
                                 ],
                             }
                         },
                         "POST",
                     )
-                    if mr_res.get("ok"):
-                        created_restricted_mr = (mr_res["data"].get("message") or {}).get("name") or ""
+                    assert mr_res.get("ok"), f"Failed to insert restricted MR: {mr_res}"
+                    created_restricted_mr = (mr_res["data"].get("message") or {}).get("name") or ""
+                    assert created_restricted_mr, f"Empty restricted MR name: {mr_res}"
+
+                    admin_get = api_call(
+                        page,
+                        "frappe.client.get",
+                        {"doctype": "Material Request", "name": created_restricted_mr},
+                        "GET",
+                    )
+                    assert admin_get.get("ok"), f"Admin could not read restricted MR {created_restricted_mr}: {admin_get}"
 
                 p_ctx = browser.new_context(viewport={"width": 1366, "height": 768})
                 try:
