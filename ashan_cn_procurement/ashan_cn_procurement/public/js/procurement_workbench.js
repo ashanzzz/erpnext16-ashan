@@ -8097,22 +8097,27 @@ class ProcurementOrderPickerCenter {
             if (!r || !r.message) return;
             const preview = r.message;
 
+            if (preview.has_downstream) {
+                this.show_cascade_delete_dialog(preview, parent_dialog);
+                return;
+            }
+
             if (!preview.can_delete) {
                 frappe.msgprint({
                     title: __("权限不足，无法删除"),
                     indicator: "red",
-                    message: __("您缺少以下关联单据的删除或撤单权限：<br><br>") + preview.missing_permissions.map(p => `• <strong>${frappe.utils.escape_html(p)}</strong>`).join("<br>")
+                    message: __("您缺少以下删除权限：<br><br>") + preview.missing_permissions.map(p => `• <strong>${frappe.utils.escape_html(p)}</strong>`).join("<br>")
                 });
                 return;
             }
 
-            if (preview.has_downstream) {
-                this.show_cascade_delete_dialog(preview, parent_dialog);
-            } else {
-                frappe.confirm(__("确定要删除单据 <strong>{0}</strong> ({1}) 吗？<br><br><span class='picker-danger-confirm-hint'>警告：删除后数据将无法恢复！</span>", [name, preview.target_doc.doctype_label]), async () => {
-                    await this.execute_document_deletion(doctype, name, false, parent_dialog);
-                });
-            }
+            const isSubmittedDoc = Number(preview.target_doc?.docstatus || 0) >= 1;
+            const delHint = isSubmittedDoc
+                ? __("警告：该单据已提交，物理删除后系统将自动写入删除审计日志供追溯。")
+                : __("警告：草稿删除后将无法恢复！");
+            frappe.confirm(__("确定要删除单据 <strong>{0}</strong> ({1}) 吗？<br><br><span class='picker-danger-confirm-hint'>{2}</span>", [name, preview.target_doc.doctype_label, delHint]), async () => {
+                await this.execute_document_deletion(doctype, name, false, parent_dialog);
+            });
         } catch (e) {
             frappe.dom.unfreeze();
             frappe.msgprint(e.message || __("删除预检失败"));
@@ -8120,12 +8125,13 @@ class ProcurementOrderPickerCenter {
     }
 
     show_cascade_delete_dialog(preview, parent_dialog) {
-        const self = this;
+        const downstreamItems = (preview.cascade_list || []).filter(
+            (item) => !(item.doctype === preview.target_doc.doctype && item.name === preview.target_doc.name)
+        );
         let tree_items_html = "";
-        preview.cascade_list.forEach((item, idx) => {
-            const is_root = item.doctype === preview.target_doc.doctype && item.name === preview.target_doc.name;
+        downstreamItems.forEach((item, idx) => {
             tree_items_html += `
-                <li class="picker-cascade-tree-item ${is_root ? 'root-item' : ''}">
+                <li class="picker-cascade-tree-item">
                     <div>
                         <span>${idx + 1}. </span>
                         <strong>${frappe.utils.escape_html(item.doctype_label)}</strong>:
@@ -8133,15 +8139,14 @@ class ProcurementOrderPickerCenter {
                         <span class="picker-cascade-item-comp">(${frappe.utils.escape_html(item.company || '')})</span>
                     </div>
                     <div class="picker-cascade-tree-item-actions">
-                        <span class="picker-cascade-item-status">${item.status_text}</span>
-                        <span class="picker-cascade-perm-badge-ok">权限齐备</span>
+                        <span class="picker-cascade-item-status">${frappe.utils.escape_html(item.status_text || "")}</span>
                     </div>
                 </li>
             `;
         });
 
-        const cascade_dialog = new frappe.ui.Dialog({
-            title: __("关联单据级联连带删除确认"),
+        const block_dialog = new frappe.ui.Dialog({
+            title: __("存在下级单据，禁止直接删除"),
             fields: [
                 {
                     fieldtype: "HTML",
@@ -8149,30 +8154,26 @@ class ProcurementOrderPickerCenter {
                     options: `
                         <div class="picker-cascade-box">
                             <div class="picker-cascade-warning-alert">
-                                <strong>警告：检测到该单据已生成下游关联业务单据！</strong><br>
-                                若继续删除，系统将按照业务依赖严格逆序（最下游 ➔ 最上游）依次执行<strong>撤销提交、还原库存/已订数量、彻底删除单据</strong>。
+                                <strong>拦截提示：检测到单据【${frappe.utils.escape_html(preview.target_doc.name)}】已生成下级关联业务单据！</strong><br>
+                                根据单据追踪与内控规范，存在下级单据时禁止直接删除上游单据。请先逐级处理或删除下级单据后再执行删除。
                             </div>
                             <div class="picker-cascade-target-heading">
-                                将连带逆序删除以下全部 ${preview.cascade_count} 张单据：
+                                以下 ${downstreamItems.length} 张下级关联单据正在阻塞删除：
                             </div>
                             <ul class="picker-cascade-tree-list">
                                 ${tree_items_html}
                             </ul>
-                            <div class="picker-cascade-security-hint">
-                                系统已完成全链路权限校验：当前用户对上述全部单据均拥有删除与撤单权限。
-                            </div>
                         </div>
                     `,
                 }
             ],
-            primary_action_label: __("确认连带删除全部 {0} 张单据", [preview.cascade_count]),
-            primary_action: async () => {
-                cascade_dialog.hide();
-                await self.execute_document_deletion(preview.target_doc.doctype, preview.target_doc.name, true, parent_dialog);
+            primary_action_label: __("✕ 我知道了"),
+            primary_action: () => {
+                block_dialog.hide();
             }
         });
 
-        cascade_dialog.show();
+        block_dialog.show();
     }
 
     async execute_document_deletion(doctype, name, cascade, parent_dialog) {
@@ -8276,12 +8277,12 @@ class ProcurementOrderPickerCenter {
         if (docname_list.length === 1) {
             this.handle_document_deletion(doctype, docname_list[0]);
         } else {
-            frappe.confirm(__("确定要删除勾选的 <strong>{0}</strong> 张单据吗？<br><br>{1}<br><br><span class='picker-danger-confirm-hint'>提示：若所选单据存在下游业务依赖，系统将按全链路依赖严格逆序自动连带撤单与删除。</span>", [docname_list.length, docname_list.map(n => `• ${frappe.utils.escape_html(n)}`).join("<br>")]), async () => {
-                frappe.dom.freeze(__("正在批量分析并安全删除单据..."));
+            frappe.confirm(__("确定要删除勾选的 <strong>{0}</strong> 张单据吗？<br><br>{1}<br><br><span class='picker-danger-confirm-hint'>提示：仅无下级单据且当前账号拥有删除权限的单据可执行物理删除（已提交单据删除后自动留痕审计）；存在下级单据将被自动拦截。</span>", [docname_list.length, docname_list.map(n => `• ${frappe.utils.escape_html(n)}`).join("<br>")]), async () => {
+                frappe.dom.freeze(__("正在核验依赖并执行安全删除..."));
                 try {
                     const r = await frappe.call({
                         method: "ashan_cn_procurement.services.procurement_picker_service.batch_delete_procurement_documents",
-                        args: { doctype: doctype, names: docname_list, cascade: 1 }
+                        args: { doctype: doctype, names: docname_list, cascade: 0 }
                     });
                     frappe.dom.unfreeze();
                     if (r && r.message) {
