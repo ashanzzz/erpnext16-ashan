@@ -419,6 +419,11 @@ class StockLedgerWorkbench {
         `;
 
         this.$body.html(html);
+        const slCaps = (frappe.boot && frappe.boot.ashan_page_capabilities && frappe.boot.ashan_page_capabilities['stock-ledger-workbench']) || null;
+        if (slCaps) {
+            if (!slCaps.export) this.$body.find('.sl-export-btn, .sl-modal-export-btn').hide();
+            if (!slCaps.create && !slCaps.write) this.$body.find('.sl-modal-quick-issue-btn, .sl-modal-footer-issue-btn').hide();
+        }
         this.render_period_label();
         this.bind_events();
     }
@@ -1610,6 +1615,11 @@ class StockLedgerWorkbench {
     }
 
     export_modal_ledger_csv() {
+        const slCaps = (frappe.boot && frappe.boot.ashan_page_capabilities && frappe.boot.ashan_page_capabilities['stock-ledger-workbench']) || null;
+        if (slCaps && !slCaps.export) {
+            frappe.msgprint('权限不足：当前账号未开通库存台账导出权限。');
+            return;
+        }
         const raw = this.modal_context.raw_data || this.modal_ledger_data || {};
         const movements = (this.modal_context.movements && this.modal_context.movements.length)
             ? this.modal_context.movements
@@ -1694,6 +1704,11 @@ class StockLedgerWorkbench {
     }
 
     export_table_data() {
+        const slCaps = (frappe.boot && frappe.boot.ashan_page_capabilities && frappe.boot.ashan_page_capabilities['stock-ledger-workbench']) || null;
+        if (slCaps && !slCaps.export) {
+            frappe.msgprint('权限不足：当前账号未开通库存台账导出权限。');
+            return;
+        }
         const items = this.summary_data.items || [];
         if (!items.length) {
             frappe.msgprint('暂无可导出的收发存汇总数据');

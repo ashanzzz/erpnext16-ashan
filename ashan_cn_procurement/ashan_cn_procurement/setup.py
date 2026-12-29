@@ -281,27 +281,57 @@ def setup_material_request_pending_cache_fields():
 
 def setup_stock_restricted_custom_fields():
 	"""
-	确保库存与物料相关单据（Stock Entry, Delivery Note, Item）具备受限保密自定义字段
+	确保采购、库存与物料相关单据（Material Request, Purchase Order, Purchase Receipt, Stock Entry, Delivery Note, Item）具备受限单据自定义字段
 	"""
 	custom_fields = {
+		"Material Request": [
+			{
+				"fieldname": "custom_is_restricted_doc",
+				"label": "高权限受限单据",
+				"fieldtype": "Check",
+				"insert_after": "material_request_type",
+				"default": "0",
+				"description": "勾选后此单据及下游采购单、入库单、发票仅限高权限授权人员可见。"
+			}
+		],
+		"Purchase Order": [
+			{
+				"fieldname": "custom_is_restricted_doc",
+				"label": "高权限受限单据",
+				"fieldtype": "Check",
+				"insert_after": "supplier",
+				"default": "0",
+				"description": "勾选或由受限物料申请流转后，仅限高权限授权人员可见。"
+			}
+		],
+		"Purchase Receipt": [
+			{
+				"fieldname": "custom_is_restricted_doc",
+				"label": "高权限受限单据",
+				"fieldtype": "Check",
+				"insert_after": "supplier",
+				"default": "0",
+				"description": "勾选或由受限采购订单流转后，仅限高权限授权人员可见。"
+			}
+		],
 		"Stock Entry": [
 			{
 				"fieldname": "custom_is_restricted_doc",
-				"label": "受限单据",
+				"label": "高权限受限单据",
 				"fieldtype": "Check",
 				"insert_after": "purpose",
 				"default": "0",
-				"description": "勾选后此单据仅总经理及保密特权人员可见，普通库存台账中不予计算。"
+				"description": "勾选后此单据仅高权限授权人员可见，普通库存台账中不予计算。"
 			}
 		],
 		"Delivery Note": [
 			{
 				"fieldname": "custom_is_restricted_doc",
-				"label": "受限单据",
+				"label": "高权限受限单据",
 				"fieldtype": "Check",
 				"insert_after": "title",
 				"default": "0",
-				"description": "勾选后此单据仅总经理及保密特权人员可见，普通库存台账中不予计算。"
+				"description": "勾选后此单据仅高权限授权人员可见，普通库存台账中不予计算。"
 			}
 		],
 		"Item": [
@@ -311,7 +341,7 @@ def setup_stock_restricted_custom_fields():
 				"fieldtype": "Check",
 				"insert_after": "item_group",
 				"default": "0",
-				"description": "勾选后此物料及其库存仅总经理及保密特权人员可见，普通库存台账中不予呈现。"
+				"description": "勾选后此物料及其库存仅高权限授权人员可见，普通库存台账中不予呈现。"
 			}
 		]
 	}

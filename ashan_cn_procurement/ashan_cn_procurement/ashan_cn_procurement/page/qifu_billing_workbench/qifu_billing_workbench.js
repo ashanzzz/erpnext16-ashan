@@ -54,6 +54,13 @@ frappe.pages['qifu-billing-workbench'].on_page_load = function(wrapper) {
 
     $container.html(skeleton);
 
+    const qfCaps = (frappe.boot && frappe.boot.ashan_page_capabilities && frappe.boot.ashan_page_capabilities['qifu-billing-workbench']) || null;
+    if (qfCaps) {
+        if (!qfCaps.create && !qfCaps.write) $container.find('#btn-qf-quick-add, #btn-qf-transfer-income').hide();
+        if (!qfCaps.lock) $container.find('#btn-qf-toggle-lock, #btn-qf-recurring').hide();
+        if (!qfCaps.export) $container.find('#btn-qf-export-xlsx').hide();
+    }
+
     let qf_period_selector = null;
     let recently_expanded_rr = '';
     let load_seq = 0;

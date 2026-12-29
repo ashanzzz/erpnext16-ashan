@@ -57,6 +57,13 @@ frappe.pages['jizhong-billing-workbench'].on_page_load = function(wrapper) {
 
     $container.html(skeleton);
 
+    const jzCaps = (frappe.boot && frappe.boot.ashan_page_capabilities && frappe.boot.ashan_page_capabilities['jizhong-billing-workbench']) || null;
+    if (jzCaps) {
+        if (!jzCaps.create && !jzCaps.write) $container.find('#btn-jz-quick-add, #btn-jz-transfer-income').hide();
+        if (!jzCaps.lock) $container.find('#btn-jz-toggle-lock, #btn-jz-recurring, #btn-jz-hw-suppliers').hide();
+        if (!jzCaps.export) $container.find('#btn-jz-export-month, #btn-jz-export-all').hide();
+    }
+
     let jz_period_selector = null;
     let recently_expanded_rr = '';
     let load_seq = 0;
