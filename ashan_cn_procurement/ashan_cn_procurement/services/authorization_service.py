@@ -297,16 +297,126 @@ FINANCE_WORKSPACE_PAGES = RESTRICTED_FINANCE_PAGES | {
 }
 TIER_LABELS = {0: "禁止", 1: "只读", 2: "制单+导出", 3: "全权"}
 
+NATIVE_PERMISSION_FLAGS: tuple[str, ...] = (
+    "read",
+    "select",
+    "report",
+    "export",
+    "print",
+    "email",
+    "create",
+    "write",
+    "submit",
+    "delete",
+    "cancel",
+    "amend",
+    "lock",
+    "if_owner",
+)
+
+NATIVE_DOCPERM_FLAGS: tuple[str, ...] = (
+    "read",
+    "select",
+    "report",
+    "export",
+    "print",
+    "email",
+    "create",
+    "write",
+    "submit",
+    "delete",
+    "cancel",
+    "amend",
+    "if_owner",
+)
+
+_ACTION_TO_NATIVE_FLAG: dict[str, str] = {
+    "read": "read",
+    "view": "read",
+    "list": "read",
+    "select": "select",
+    "report": "report",
+    "export": "export",
+    "print": "print",
+    "email": "email",
+    "create": "create",
+    "write": "write",
+    "edit": "write",
+    "save": "write",
+    "operate": "write",
+    "calculate": "write",
+    "import": "write",
+    "unlock_request": "write",
+    "submit": "submit",
+    "delete": "delete",
+    "cancel": "cancel",
+    "amend": "amend",
+    "lock": "lock",
+    "unlock": "lock",
+    "unlock_approve": "lock",
+    "configure": "lock",
+    "fold": "lock",
+    "manage": "lock",
+}
+
+_LOCKABLE_PAGES: set[str] = {
+    "qifu-billing-workbench",
+    "jizhong-billing-workbench",
+    "monthly-settlement-picker",
+    "tax-invoice-center",
+    "payroll-settlement-workbench",
+    "qifu-hr-salary-workbench",
+    "jizhong-hr-salary-workbench",
+    "meal-settlement-workbench",
+    "property-settlement-workbench",
+    "lease-settlement-workbench",
+    "oil-card-ledger",
+    "monthly-closing-center",
+    "environmental-management",
+    "special-equipment-center",
+    "print-template-studio",
+    "holiday-calendar",
+}
+
+_KNOWN_SUBMITTABLE_DOCTYPES: set[str] = {
+    "Material Request",
+    "Purchase Order",
+    "Purchase Receipt",
+    "Purchase Invoice",
+    "Reimbursement Request",
+    "Payment Entry",
+    "Journal Entry",
+    "Stock Entry",
+    "Delivery Note",
+    "Procurement Contract",
+    "Oil Card Topup",
+    "Oil Card Transaction",
+}
+
+RESTRICTED_DOC_DOCTYPES: tuple[str, ...] = (
+    "Material Request",
+    "Purchase Order",
+    "Purchase Receipt",
+    "Purchase Invoice",
+    "Reimbursement Request",
+    "Stock Entry",
+    "Delivery Note",
+)
+
 _PAGE_ACTION_REQUIRED_TIER = {
     "read": 1,
     "view": 1,
     "list": 1,
+    "select": 1,
+    "report": 1,
     "write": 2,
     "create": 2,
     "edit": 2,
     "save": 2,
     "submit": 2,
     "export": 2,
+    "print": 2,
+    "email": 2,
     "operate": 2,
     "calculate": 2,
     "import": 2,
@@ -326,6 +436,111 @@ _PAGE_ACTION_REQUIRED_TIER = {
 _AUDIT_REF_DOCTYPE = "DocType"
 _AUDIT_REF_NAME = "Restricted Access Group"
 _AUDIT_SUBJECT_PREFIX = "PERMISSION_CENTER:"
+
+
+def _empty_flags() -> dict[str, int]:
+    """Return all 14 permission flags initialized to 0."""
+    return {flag: 0 for flag in NATIVE_PERMISSION_FLAGS}
+
+
+def _tier_int_to_flags(tier_int: int) -> dict[str, int]:
+    """Expand a legacy 0-3 scalar tier into its 14-flag permission map."""
+    lvl = max(0, min(3, cint(tier_int)))
+    flags = _empty_flags()
+    if lvl <= 0:
+        return flags
+    flags["read"] = 1
+    flags["select"] = 1
+    flags["report"] = 1
+    if lvl >= 2:
+        flags["export"] = 1
+        flags["print"] = 1
+        flags["create"] = 1
+        flags["write"] = 1
+        flags["submit"] = 1
+    if lvl >= 3:
+        flags["email"] = 1
+        flags["delete"] = 1
+        flags["cancel"] = 1
+        flags["amend"] = 1
+        flags["lock"] = 1
+    return flags
+
+
+def _flags_to_tier_int(flags: dict[str, Any] | None) -> int:
+    """Summarize a 14-flag permission map into a compatible 0-3 scalar tier."""
+    if not isinstance(flags, dict) or not cint(flags.get("read", 0)):
+        return 0
+    if any(cint(flags.get(k, 0)) for k in ("delete", "cancel", "amend", "lock")):
+        return 3
+    if any(cint(flags.get(k, 0)) for k in ("create", "write", "submit", "export", "print", "email")):
+        return 2
+    return 1
+
+
+def _normalize_flags_dict(raw: Any) -> dict[str, int]:
+    """Normalize a 14-flag dict with Frappe permission dependency rules."""
+    flags = _empty_flags()
+    if not isinstance(raw, dict):
+        return flags
+    for key in NATIVE_PERMISSION_FLAGS:
+        flags[key] = 1 if cint(raw.get(key, 0)) else 0
+
+    if any(
+        flags[k]
+        for k in (
+            "select",
+            "report",
+            "export",
+            "print",
+            "email",
+            "create",
+            "write",
+            "submit",
+            "delete",
+            "cancel",
+            "amend",
+            "lock",
+        )
+    ):
+        flags["read"] = 1
+    if flags["create"] or flags["submit"]:
+        flags["write"] = 1
+    if flags["amend"]:
+        flags["cancel"] = 1
+        flags["submit"] = 1
+        flags["write"] = 1
+        flags["create"] = 1
+    if not flags["write"]:
+        flags["submit"] = 0
+    if not flags["cancel"]:
+        flags["amend"] = 0
+    if not flags["read"]:
+        return _empty_flags()
+    return flags
+
+
+def _resolve_pair_flags(pair: dict[str, Any] | None, tier_key: str) -> dict[str, int]:
+    """Resolve explicit 14-flag map or fall back cleanly to legacy scalar tier."""
+    if not isinstance(pair, dict):
+        return _empty_flags()
+    flags_key = f"{tier_key}_flags"
+    if isinstance(pair.get(flags_key), dict):
+        return _normalize_flags_dict(pair[flags_key])
+    return _tier_int_to_flags(cint(pair.get(tier_key, 0)))
+
+
+def _group_allows_confidential_for_tier(group: dict[str, Any], tier_key: str) -> bool:
+    """Resolve per-tier restricted-document visibility with legacy fallback."""
+    tier = "manager" if str(tier_key or "").strip().lower() == "manager" else "staff"
+    split_key = f"allow_confidential_{tier}"
+    if split_key in group:
+        has_any_split = cint(group.get("allow_confidential_staff", 0)) or cint(
+            group.get("allow_confidential_manager", 0)
+        )
+        if has_any_split or cint(group.get("allow_confidential", 0)) == 0:
+            return cint(group.get(split_key, 0)) == 1
+    return cint(group.get("allow_confidential", 0)) == 1
 
 
 def _current_user(user: str | None = None) -> str:
@@ -354,8 +569,8 @@ def _tier_role_name(group_name: str, tier: str) -> str:
     return f"{str(group_name or '').strip()}-{suffix}"
 
 
-def _parse_page_permissions_json(raw: Any) -> dict[str, dict[str, int]]:
-    """Parse stored page_permissions_json into normalized {page: {staff, manager}}."""
+def _parse_page_permissions_json(raw: Any) -> dict[str, dict[str, Any]]:
+    """Parse stored page_permissions_json into normalized {page: {staff, manager, staff_flags, manager_flags}}."""
     if not raw:
         return {}
     try:
@@ -364,44 +579,60 @@ def _parse_page_permissions_json(raw: Any) -> dict[str, dict[str, int]]:
         return {}
     if not isinstance(parsed, dict):
         return {}
-    normalized: dict[str, dict[str, int]] = {}
+    normalized: dict[str, dict[str, Any]] = {}
     for page_name, pair in parsed.items():
         if not isinstance(pair, dict):
             continue
         pname = str(page_name or "").strip()
         if not pname or pname in EXCLUDED_PERMISSION_CENTER_PAGES:
             continue
-        staff_val = max(0, min(3, cint(pair.get("staff", 0))))
-        manager_val = max(0, min(3, cint(pair.get("manager", 0))))
-        normalized[pname] = {"staff": staff_val, "manager": manager_val}
+        staff_flags = _resolve_pair_flags(pair, "staff")
+        manager_flags = _resolve_pair_flags(pair, "manager")
+        normalized[pname] = {
+            "staff": _flags_to_tier_int(staff_flags),
+            "manager": _flags_to_tier_int(manager_flags),
+            "staff_flags": staff_flags,
+            "manager_flags": manager_flags,
+        }
     return normalized
 
 
-def _validate_and_normalize_page_permissions(raw: Any) -> dict[str, dict[str, int]]:
-    """Validate incoming page permission matrix payload (tiers strictly in {0, 1, 2, 3})."""
+def _validate_and_normalize_page_permissions(raw: Any) -> dict[str, dict[str, Any]]:
+    """Validate incoming page permission matrix payload (tiers 0-3 or 14-flag dicts)."""
     if raw is None or raw == "":
         return {}
     parsed = frappe.parse_json(raw) if isinstance(raw, str) else raw
     if not isinstance(parsed, dict):
         frappe.throw("页面权限矩阵格式无效。", frappe.ValidationError)
-    normalized: dict[str, dict[str, int]] = {}
+    normalized: dict[str, dict[str, Any]] = {}
     for page_name, pair in parsed.items():
         pname = str(page_name or "").strip()
         if not pname or pname in EXCLUDED_PERMISSION_CENTER_PAGES:
             continue
         if not isinstance(pair, dict):
             frappe.throw(f"页面 {pname} 权限档位格式无效。", frappe.ValidationError)
-        cleaned_pair: dict[str, int] = {}
+
+        entry: dict[str, Any] = {}
         for tier_key in ("staff", "manager"):
-            raw_val = pair.get(tier_key, 0)
-            try:
-                int_val = int(raw_val)
-            except (TypeError, ValueError):
-                frappe.throw(f"页面 {pname} 的 {tier_key} 档位必须为 0-3 整数。", frappe.ValidationError)
-            if int_val not in {0, 1, 2, 3}:
-                frappe.throw(f"页面 {pname} 的 {tier_key} 档位 {int_val} 超出 0-3 范围。", frappe.ValidationError)
-            cleaned_pair[tier_key] = int_val
-        normalized[pname] = cleaned_pair
+            flags_key = f"{tier_key}_flags"
+            if flags_key in pair and pair[flags_key] is not None:
+                if not isinstance(pair[flags_key], dict):
+                    frappe.throw(f"页面 {pname} 的 {flags_key} 格式无效。", frappe.ValidationError)
+                flags = _normalize_flags_dict(pair[flags_key])
+                entry[flags_key] = flags
+                entry[tier_key] = _flags_to_tier_int(flags)
+            else:
+                raw_val = pair.get(tier_key, 0)
+                try:
+                    int_val = int(raw_val)
+                except (TypeError, ValueError):
+                    frappe.throw(f"页面 {pname} 的 {tier_key} 档位必须为 0-3 整数。", frappe.ValidationError)
+                if int_val not in {0, 1, 2, 3}:
+                    frappe.throw(f"页面 {pname} 的 {tier_key} 档位 {int_val} 超出 0-3 范围。", frappe.ValidationError)
+                flags = _tier_int_to_flags(int_val)
+                entry[tier_key] = int_val
+                entry[flags_key] = flags
+        normalized[pname] = entry
     return normalized
 
 
@@ -426,6 +657,7 @@ def _load_permission_groups_runtime(*, active_only: bool = True) -> list[dict[st
     if not _table_exists_safe("Restricted Access Group"):
         return []
     has_ext_cols = _has_column_safe("Restricted Access Group", "page_permissions_json")
+    has_split_conf_cols = _has_column_safe("Restricted Access Group", "allow_confidential_staff")
     fields = ["name", "group_name", "is_active", "description"]
     if has_ext_cols:
         fields.extend([
@@ -435,6 +667,8 @@ def _load_permission_groups_runtime(*, active_only: bool = True) -> list[dict[st
             "staff_role_profile",
             "page_permissions_json",
         ])
+    if has_split_conf_cols:
+        fields.extend(["allow_confidential_staff", "allow_confidential_manager"])
     filters: dict[str, Any] = {"is_active": 1} if active_only else {}
     try:
         groups = frappe.get_all(
@@ -479,12 +713,25 @@ def _load_permission_groups_runtime(*, active_only: bool = True) -> list[dict[st
     result: list[dict[str, Any]] = []
     for g in groups:
         gname = str(g.get("group_name") or g.get("name") or "").strip()
+        legacy_conf = cint(g.get("allow_confidential", 0))
+        if has_split_conf_cols:
+            conf_staff = cint(g.get("allow_confidential_staff", 0))
+            conf_manager = cint(g.get("allow_confidential_manager", 0))
+            if legacy_conf == 1 and not conf_staff and not conf_manager:
+                conf_staff = 1
+                conf_manager = 1
+        else:
+            conf_staff = legacy_conf
+            conf_manager = legacy_conf
+        effective_conf = 1 if (conf_staff or conf_manager) else 0
         result.append({
             "name": g["name"],
             "group_name": gname,
             "is_active": cint(g.get("is_active")),
             "description": str(g.get("description") or ""),
-            "allow_confidential": cint(g.get("allow_confidential", 0)),
+            "allow_confidential": effective_conf,
+            "allow_confidential_staff": conf_staff,
+            "allow_confidential_manager": conf_manager,
             "mask_stock_amount": cint(g.get("mask_stock_amount", 1)),
             "manager_role_profile": str(g.get("manager_role_profile") or _tier_role_name(gname, "manager")),
             "staff_role_profile": str(g.get("staff_role_profile") or _tier_role_name(gname, "staff")),
@@ -660,41 +907,85 @@ def _get_baseline_page_tier(page_name: str, user: str) -> int:
     return 0
 
 
-def get_user_page_tier(page_name: str, user: str | None = None) -> int:
-    """Return effective tier (0=none, 1=read, 2=operate+export, 3=full) for a page."""
+def get_user_page_flags(page_name: str, user: str | None = None) -> dict[str, int]:
+    """Return effective 14 native permission flags for a user on one workbench page."""
     user = _current_user(user)
     if not user or user == "Guest":
-        return 0
+        return _empty_flags()
     if _has_system_access(user):
-        return 3
+        return _tier_int_to_flags(3)
 
     page_name = str(page_name or "").strip()
-    if not page_name:
-        return 0
-    if page_name in EXCLUDED_PERMISSION_CENTER_PAGES:
-        return 0
-
-    pc_tier = 0
-    for membership in _get_user_active_group_memberships(user):
-        tier_val = cint((membership["group"]["perms"].get(page_name) or {}).get(membership["tier"], 0))
-        if tier_val > pc_tier:
-            pc_tier = tier_val
+    if not page_name or page_name in EXCLUDED_PERMISSION_CENTER_PAGES:
+        return _empty_flags()
 
     baseline_tier = _get_baseline_page_tier(page_name, user)
-    return max(pc_tier, baseline_tier)
+    merged = _tier_int_to_flags(baseline_tier)
+    has_unrestricted_grant = baseline_tier > 0
+    saw_group_read = False
+    all_group_grants_if_owner = True
+
+    for membership in _get_user_active_group_memberships(user):
+        pair = membership["group"]["perms"].get(page_name) or {}
+        gflags = _resolve_pair_flags(pair, membership["tier"])
+        if not gflags["read"]:
+            continue
+        saw_group_read = True
+        if not gflags["if_owner"]:
+            has_unrestricted_grant = True
+            all_group_grants_if_owner = False
+        for key in NATIVE_PERMISSION_FLAGS:
+            if key != "if_owner" and gflags[key]:
+                merged[key] = 1
+
+    if merged["read"] and saw_group_read and not has_unrestricted_grant and all_group_grants_if_owner:
+        merged["if_owner"] = 1
+    else:
+        merged["if_owner"] = 0
+    return merged
+
+
+def get_user_all_page_capabilities(user: str | None = None) -> dict[str, dict[str, int]]:
+    """Return {page_name: flags_dict} across all registered pages for client button gating."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return {}
+    return {
+        pname: get_user_page_flags(pname, user=user)
+        for pname in PERMISSION_PAGE_CATALOG
+        if pname not in EXCLUDED_PERMISSION_CENTER_PAGES
+    }
+
+
+def get_user_page_tier(page_name: str, user: str | None = None) -> int:
+    """Return effective tier (0=none, 1=read, 2=operate/export, 3=full) for a page."""
+    return _flags_to_tier_int(get_user_page_flags(page_name, user=user))
+
+
+def _resolve_effective_page_flags(page_name: str, user: str | None = None) -> dict[str, int]:
+    """Resolve 14 flags while respecting tests that patch only get_user_page_tier."""
+    flags = get_user_page_flags(page_name, user=user)
+    derived_tier = _flags_to_tier_int(flags)
+    actual_tier = get_user_page_tier(page_name, user=user)
+    if actual_tier != derived_tier:
+        return _tier_int_to_flags(actual_tier)
+    return flags
 
 
 def can_access_page(page_name: str, action: str = "read", user: str | None = None) -> bool:
-    """Return whether a user has sufficient tier on a workbench page for an action."""
+    """Return whether a user has sufficient permission on a workbench page for an action."""
     action_key = str(action or "read").strip().lower()
-    required = _PAGE_ACTION_REQUIRED_TIER.get(action_key)
-    if required is None:
+    if action_key == "full":
+        flags = _resolve_effective_page_flags(page_name, user=user)
+        return any(cint(flags.get(k, 0)) for k in ("delete", "cancel", "amend", "lock"))
+    flag_key = _ACTION_TO_NATIVE_FLAG.get(action_key)
+    if flag_key is None:
         return False
-    return get_user_page_tier(page_name, user=user) >= required
+    return bool(_resolve_effective_page_flags(page_name, user=user).get(flag_key, 0))
 
 
 def assert_page_access(page_name: str, action: str = "read", user: str | None = None) -> None:
-    """Raise frappe.PermissionError when user lacks page tier for the requested action."""
+    """Raise frappe.PermissionError when user lacks page permission for the requested action."""
     user = _current_user(user)
     action_key = str(action or "read").strip().lower()
     if action_key not in _PAGE_ACTION_REQUIRED_TIER:
@@ -717,7 +1008,9 @@ def should_mask_stock_amounts(user: str | None = None) -> bool:
     stock_page_groups = [
         m["group"]
         for m in _get_user_active_group_memberships(user)
-        if cint((m["group"]["perms"].get("stock-ledger-workbench") or {}).get(m["tier"], 0)) >= 1
+        if _resolve_pair_flags(
+            m["group"]["perms"].get("stock-ledger-workbench"), m["tier"]
+        )["read"]
     ]
     if stock_page_groups:
         return not any(cint(g.get("mask_stock_amount", 1)) == 0 for g in stock_page_groups)
@@ -741,9 +1034,107 @@ def can_view_confidential_expenses(user: str | None = None) -> bool:
 
     memberships = _get_user_active_group_memberships(user)
     if memberships:
-        return any(cint(m["group"].get("allow_confidential", 0)) == 1 for m in memberships)
+        return any(_group_allows_confidential_for_tier(m["group"], m["tier"]) for m in memberships)
 
     return bool(roles & {"Accounts Manager", "Accounts User"})
+
+
+def can_edit_restricted_doc_flag(user: str | None = None) -> bool:
+    """Return whether the user may view or toggle custom_is_restricted_doc on documents."""
+    return can_view_confidential_expenses(user)
+
+
+def restricted_doc_permission_query_conditions(user: str | None = None, doctype: str | None = None) -> str:
+    """Frappe permission_query_conditions hook isolating restricted docs and items."""
+    user = _current_user(user)
+    if can_view_confidential_expenses(user):
+        return ""
+    dt = str(doctype or "").strip()
+    if dt == "Item":
+        if _has_column_safe("Item", "custom_is_restricted_item"):
+            return "COALESCE(`tabItem`.custom_is_restricted_item, 0) = 0"
+        return ""
+    if dt in RESTRICTED_DOC_DOCTYPES and _has_column_safe(dt, "custom_is_restricted_doc"):
+        return f"COALESCE(`tab{dt}`.custom_is_restricted_doc, 0) = 0"
+    return ""
+
+
+def has_restricted_doc_permission(doc: Any, ptype: str | None = None, user: str | None = None, debug: bool = False) -> bool:
+    """Frappe has_permission hook blocking direct read/write/export/print of restricted records."""
+    user = _current_user(user)
+    if can_view_confidential_expenses(user):
+        return True
+    if not doc:
+        return True
+    is_restricted = cint(doc.get("custom_is_restricted_doc") or 0) == 1
+    if getattr(doc, "doctype", "") == "Item":
+        is_restricted = is_restricted or cint(doc.get("custom_is_restricted_item") or 0) == 1
+    if is_restricted:
+        return False
+    return True
+
+
+def _doc_or_linked_item_is_restricted(doctype: str, name: str | None, fieldname: str = "custom_is_restricted_doc") -> bool:
+    """Safely inspect whether a referenced document or item carries a restriction marker."""
+    docname = str(name or "").strip()
+    if not docname or not _has_column_safe(doctype, fieldname):
+        return False
+    try:
+        return cint(frappe.db.get_value(doctype, docname, fieldname) or 0) == 1
+    except Exception:
+        return False
+
+
+def inherit_restricted_doc_flag(doc: Any, method: str | None = None) -> None:
+    """Propagate custom_is_restricted_doc downstream and guard against unauthorized clearing."""
+    if not doc:
+        return
+    meta = frappe.get_meta(doc.doctype) if getattr(doc, "doctype", None) else None
+    if not meta or not meta.has_field("custom_is_restricted_doc"):
+        return
+
+    if not doc.is_new() and _has_column_safe(doc.doctype, "custom_is_restricted_doc"):
+        prev_flag = cint(frappe.db.get_value(doc.doctype, doc.name, "custom_is_restricted_doc") or 0)
+        if prev_flag == 1 and cint(doc.get("custom_is_restricted_doc") or 0) == 0:
+            if not can_view_confidential_expenses():
+                frappe.throw("权限不足：仅高权限授权人员可取消受限单据标记。", frappe.PermissionError)
+
+    if cint(doc.get("custom_is_restricted_doc") or 0) == 1:
+        return
+
+    upstream_link_fields = (
+        ("material_request", "Material Request"),
+        ("purchase_order", "Purchase Order"),
+        ("purchase_receipt", "Purchase Receipt"),
+        ("purchase_invoice", "Purchase Invoice"),
+        ("bill_no", "Purchase Invoice"),
+        ("reimbursement_request", "Reimbursement Request"),
+    )
+    for fieldname, target_dt in upstream_link_fields:
+        if _doc_or_linked_item_is_restricted(target_dt, doc.get(fieldname)):
+            doc.custom_is_restricted_doc = 1
+            return
+
+    for child in doc.get("items") or []:
+        if _doc_or_linked_item_is_restricted("Item", child.get("item_code"), "custom_is_restricted_item"):
+            doc.custom_is_restricted_doc = 1
+            return
+        for fieldname, target_dt in upstream_link_fields:
+            if _doc_or_linked_item_is_restricted(target_dt, child.get(fieldname)):
+                doc.custom_is_restricted_doc = 1
+                return
+
+    for child_field in ("references", "invoices", "reimbursement_invoices"):
+        for row in doc.get(child_field) or []:
+            ref_dt = str(row.get("reference_doctype") or row.get("voucher_type") or "").strip()
+            ref_nm = str(row.get("reference_name") or row.get("voucher_no") or row.get("purchase_invoice") or "").strip()
+            if ref_dt in RESTRICTED_DOC_DOCTYPES and _doc_or_linked_item_is_restricted(ref_dt, ref_nm):
+                doc.custom_is_restricted_doc = 1
+                return
+            for fieldname, target_dt in upstream_link_fields:
+                if _doc_or_linked_item_is_restricted(target_dt, row.get(fieldname)):
+                    doc.custom_is_restricted_doc = 1
+                    return
 
 
 def can_access_reimbursement_payment(action: str = "write", user: str | None = None) -> bool:
@@ -776,10 +1167,29 @@ def _get_user_module_permission_tier(module: str, user: str) -> int:
         perms = membership["group"]["perms"]
         tier_key = membership["tier"]
         for pname in module_pages:
-            val = cint((perms.get(pname) or {}).get(tier_key, 0))
+            val = _flags_to_tier_int(_resolve_pair_flags(perms.get(pname), tier_key))
             if val > best:
                 best = val
     return best
+
+
+def _user_has_module_action_in_groups(module: str, action: str, user: str) -> bool:
+    """Check whether any active Permission Center group grants ``action`` on ``module``."""
+    flag_key = _ACTION_TO_NATIVE_FLAG.get(str(action or "read").strip().lower())
+    if not flag_key:
+        return False
+    module_pages = [
+        pname for pname, meta in PERMISSION_PAGE_CATALOG.items() if meta.get("module") == module
+    ]
+    if not module_pages:
+        return False
+    for membership in _get_user_active_group_memberships(user):
+        perms = membership["group"]["perms"]
+        tier_key = membership["tier"]
+        for pname in module_pages:
+            if _resolve_pair_flags(perms.get(pname), tier_key).get(flag_key, 0):
+                return True
+    return False
 
 
 def _company_values_from_user_permissions(user: str) -> set[str]:
@@ -888,21 +1298,25 @@ def assert_module_access(
 ) -> bool:
     """Authorize a custom module through its two-role model, Permission Center, and company scope."""
     user = _current_user(user)
-    role_pair = get_module_role_pair(module)
+    module_key = str(module or "").strip().lower()
+    role_pair = get_module_role_pair(module_key)
+    raw_action = str(action or "read").strip().lower()
     normalized_action = {
         "create": "write",
+        "submit": "write",
         "operate": "write",
         "import": "write",
         "calculate": "write",
+        "print": "export",
+        "email": "export",
         "unlock_approve": "unlock",
-    }.get(str(action or "read").strip().lower(), str(action or "read").strip().lower())
+    }.get(raw_action, raw_action)
     operator_actions = {"read", "write", "export", "unlock_request"}
-    manager_actions = operator_actions | {"delete", "configure", "lock", "unlock"}
+    manager_actions = operator_actions | {"delete", "cancel", "amend", "configure", "lock", "unlock"}
     if normalized_action not in manager_actions:
         frappe.throw(f"未知的{role_pair['label']}授权动作：{normalized_action}", frappe.PermissionError)
 
-    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in operator_actions else 3)
-    if _get_user_module_permission_tier(str(module or "").strip().lower(), user) < required_tier:
+    if not _user_has_module_action_in_groups(module_key, raw_action, user):
         allowed_roles = {"System Manager", role_pair["manager_role"]}
         if normalized_action in operator_actions:
             allowed_roles.add(role_pair["operator_role"])
@@ -922,11 +1336,17 @@ def can_module_access(module: str, action: str = "read", user: str | None = None
         role_pair = get_module_role_pair(module_key)
     except frappe.PermissionError:
         return False
-    normalized_action = {"create": "write", "operate": "write", "import": "write"}.get(
-        str(action or "read").strip().lower(), str(action or "read").strip().lower()
-    )
+    raw_action = str(action or "read").strip().lower()
+    normalized_action = {
+        "create": "write",
+        "submit": "write",
+        "operate": "write",
+        "import": "write",
+        "print": "export",
+        "email": "export",
+    }.get(raw_action, raw_action)
     operator_actions = {"read", "write", "export", "unlock_request"}
-    manager_actions = operator_actions | {"delete", "configure", "lock", "unlock"}
+    manager_actions = operator_actions | {"delete", "cancel", "amend", "configure", "lock", "unlock"}
     if normalized_action not in manager_actions:
         return False
     roles = set(frappe.get_roles(user))
@@ -934,22 +1354,21 @@ def can_module_access(module: str, action: str = "read", user: str | None = None
         return True
     if normalized_action in operator_actions and role_pair["operator_role"] in roles:
         return True
-    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in operator_actions else 3)
-    return _get_user_module_permission_tier(module_key, user) >= required_tier
+    return _user_has_module_action_in_groups(module_key, raw_action, user)
 
 
 def can_payroll_access(action: str = "read", user: str | None = None) -> bool:
     """Return whether a user holds the role or Permission Center grant for a payroll action."""
     user = _current_user(user)
-    normalized_action = {"create": "write", "operate": "write", "calculate": "write", "import": "write"}.get(
-        str(action or "read").strip().lower(), str(action or "read").strip().lower()
+    raw_action = str(action or "read").strip().lower()
+    normalized_action = {"create": "write", "submit": "write", "operate": "write", "calculate": "write", "import": "write"}.get(
+        raw_action, raw_action
     )
     if normalized_action not in PAYROLL_ACCESS_MATRIX:
         return False
     if _has_system_access(user) or bool(set(frappe.get_roles(user)) & PAYROLL_ACCESS_MATRIX[normalized_action]):
         return True
-    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in {"write", "export", "unlock_request"} else 3)
-    return _get_user_module_permission_tier("payroll", user) >= required_tier
+    return _user_has_module_action_in_groups("payroll", raw_action, user)
 
 
 def _request_company(company: str | None = None) -> str:
@@ -987,13 +1406,11 @@ def _company_from_oil_card(oil_card: str | None) -> str:
 def assert_oil_ledger_access(action: str = "read", oil_card: str | None = None, user: str | None = None) -> bool:
     """Authorize an oil-card ledger action and bind it to the card's company."""
     user = _current_user(user)
-    normalized_action = {"create": "write", "operate": "write"}.get(
-        str(action or "read").strip().lower(), str(action or "read").strip().lower()
-    )
+    raw_action = str(action or "read").strip().lower()
+    normalized_action = {"create": "write", "operate": "write"}.get(raw_action, raw_action)
     if normalized_action not in OIL_LEDGER_ACCESS_MATRIX:
         frappe.throw(f"未知的油卡台账授权动作：{normalized_action}", frappe.PermissionError)
-    required_tier = 1 if normalized_action == "read" else (2 if normalized_action in {"write", "unlock_request"} else 3)
-    if _get_user_module_permission_tier("oil_card", user) < required_tier:
+    if not _user_has_module_action_in_groups("oil_card", raw_action, user):
         _assert_role_for_action(normalized_action, OIL_LEDGER_ACCESS_MATRIX, "油卡台账", user)
     if oil_card:
         assert_company_access(_company_from_oil_card(oil_card), user)
@@ -1088,18 +1505,34 @@ def _build_dynamic_page_catalog() -> list[dict[str, Any]]:
             db_by_name[pname] = {"name": pname, "page_name": pname, "title": pname}
         ordered_names = list(PERMISSION_PAGE_CATALOG.keys())
 
+    submittable_doctypes = set(_KNOWN_SUBMITTABLE_DOCTYPES)
+    all_doctypes = sorted({dt for meta in PERMISSION_PAGE_CATALOG.values() for dt in (meta.get("doctypes") or ())})
+    if all_doctypes and _table_exists_safe("DocType"):
+        try:
+            db_sub = frappe.get_all(
+                "DocType",
+                filters={"name": ["in", all_doctypes], "is_submittable": 1},
+                pluck="name",
+            )
+            submittable_doctypes.update(str(d) for d in db_sub if d)
+        except Exception:
+            pass
+
     catalog: list[dict[str, Any]] = []
     for pname in ordered_names:
         meta = PERMISSION_PAGE_CATALOG.get(pname, {})
         db_row = db_by_name[pname]
+        dts = list(meta.get("doctypes") or ())
         catalog.append({
             "name": db_row["name"],
             "page_name": pname,
             "title": db_row["title"],
             "domain": meta.get("domain") or "其他业务",
-            "doctypes": list(meta.get("doctypes") or ()),
+            "doctypes": dts,
             "module": meta.get("module") or "",
             "full_note": meta.get("full_note") or "含作废、删除与管理配置",
+            "submittable": any(dt in submittable_doctypes for dt in dts),
+            "lockable": pname in _LOCKABLE_PAGES,
             "roles": roles_by_page.get(db_row["name"], []),
         })
     return catalog
@@ -1200,7 +1633,7 @@ def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
     catalog_pages = _build_dynamic_page_catalog()
 
     desired_page_tier_roles: dict[str, set[str]] = {}
-    desired_doctype_tier_levels: dict[str, dict[str, int]] = {}
+    desired_doctype_tier_flags: dict[str, dict[str, dict[str, Any]]] = {}
 
     for page_meta in catalog_pages:
         pname = page_meta["page_name"]
@@ -1208,14 +1641,27 @@ def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
         for g in active_groups:
             pair = g["perms"].get(pname) or {}
             for tier_key in ("staff", "manager"):
-                lvl = cint(pair.get(tier_key, 0))
-                if lvl >= 1:
-                    rname = _tier_role_name(g["group_name"], tier_key)
-                    tier_roles_for_page.add(rname)
-                    for dt in page_meta["doctypes"]:
-                        dt_map = desired_doctype_tier_levels.setdefault(dt, {})
-                        if lvl > dt_map.get(rname, 0):
-                            dt_map[rname] = lvl
+                flags = _resolve_pair_flags(pair, tier_key)
+                if not flags["read"]:
+                    continue
+                rname = _tier_role_name(g["group_name"], tier_key)
+                tier_roles_for_page.add(rname)
+                for dt in page_meta["doctypes"]:
+                    dt_map = desired_doctype_tier_flags.setdefault(dt, {})
+                    acc = dt_map.setdefault(
+                        rname,
+                        {
+                            "flags": _empty_flags(),
+                            "has_unrestricted": False,
+                            "saw_grant": False,
+                        },
+                    )
+                    acc["saw_grant"] = True
+                    if not flags["if_owner"]:
+                        acc["has_unrestricted"] = True
+                    for k in NATIVE_DOCPERM_FLAGS:
+                        if k != "if_owner" and flags[k]:
+                            acc["flags"][k] = 1
         desired_page_tier_roles[pname] = tier_roles_for_page
 
     # 1. Sync Page.roles without clobbering standard non-managed roles.
@@ -1246,7 +1692,7 @@ def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
     for dt in sorted(candidate_doctypes):
         if not frappe.db.exists("DocType", dt):
             continue
-        desired_roles_map = desired_doctype_tier_levels.get(dt, {})
+        desired_roles_map = desired_doctype_tier_flags.get(dt, {})
         has_existing_custom = bool(frappe.db.exists("Custom DocPerm", {"parent": dt}))
         if not desired_roles_map and not has_existing_custom:
             continue
@@ -1269,18 +1715,23 @@ def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
                 frappe.delete_doc("Custom DocPerm", dp_name)
                 changed = True
 
-        for rname, lvl in desired_roles_map.items():
+        for rname, acc in desired_roles_map.items():
+            uflags = acc["flags"]
+            if_owner_val = 1 if (acc["saw_grant"] and not acc["has_unrestricted"]) else 0
             perm_values = {
-                "read": 1,
-                "select": 1,
-                "report": 1,
-                "export": 1 if lvl >= 2 else 0,
-                "create": 1 if lvl >= 2 else 0,
-                "write": 1 if lvl >= 2 else 0,
-                "submit": 1 if (lvl >= 2 and is_submittable) else 0,
-                "cancel": 1 if (lvl >= 3 and is_submittable) else 0,
-                "amend": 1 if (lvl >= 3 and is_submittable) else 0,
-                "delete": 1 if lvl >= 3 else 0,
+                "read": 1 if uflags["read"] else 0,
+                "select": 1 if uflags["select"] else 0,
+                "report": 1 if uflags["report"] else 0,
+                "export": 1 if uflags["export"] else 0,
+                "print": 1 if uflags["print"] else 0,
+                "email": 1 if uflags["email"] else 0,
+                "create": 1 if uflags["create"] else 0,
+                "write": 1 if uflags["write"] else 0,
+                "submit": 1 if (uflags["submit"] and is_submittable) else 0,
+                "cancel": 1 if (uflags["cancel"] and is_submittable) else 0,
+                "amend": 1 if (uflags["amend"] and is_submittable) else 0,
+                "delete": 1 if uflags["delete"] else 0,
+                "if_owner": if_owner_val,
             }
             if rname in existing_by_role:
                 dp_doc = frappe.get_doc("Custom DocPerm", existing_by_role[rname])
@@ -1582,6 +2033,8 @@ def _serialize_groups(
             "is_active": g["is_active"],
             "description": g["description"],
             "allow_confidential": g["allow_confidential"],
+            "allow_confidential_staff": g.get("allow_confidential_staff", g["allow_confidential"]),
+            "allow_confidential_manager": g.get("allow_confidential_manager", g["allow_confidential"]),
             "mask_stock_amount": g["mask_stock_amount"],
             "manager_role_profile": g["manager_role_profile"],
             "staff_role_profile": g["staff_role_profile"],
@@ -1688,7 +2141,14 @@ def save_permission_group(group_data: str | dict[str, Any]) -> dict[str, Any]:
         frappe.throw("权限组名称长度不能超过 120 个字符。", frappe.ValidationError)
 
     is_active = 1 if cint(payload.get("is_active", 1)) else 0
-    allow_confidential = 1 if cint(payload.get("allow_confidential", 0)) else 0
+    if "allow_confidential_staff" in payload or "allow_confidential_manager" in payload:
+        allow_conf_staff = 1 if cint(payload.get("allow_confidential_staff", 0)) else 0
+        allow_conf_manager = 1 if cint(payload.get("allow_confidential_manager", 0)) else 0
+        allow_confidential = 1 if (allow_conf_staff or allow_conf_manager) else 0
+    else:
+        allow_confidential = 1 if cint(payload.get("allow_confidential", 0)) else 0
+        allow_conf_staff = allow_confidential
+        allow_conf_manager = allow_confidential
     mask_stock_amount = 1 if cint(payload.get("mask_stock_amount", 1)) else 0
     description = str(payload.get("description") or "").strip()
     perms = _validate_and_normalize_page_permissions(payload.get("perms"))
@@ -1750,6 +2210,10 @@ def save_permission_group(group_data: str | dict[str, Any]) -> dict[str, Any]:
     doc.is_active = is_active
     doc.description = description
     doc.allow_confidential = allow_confidential
+    if _has_column_safe("Restricted Access Group", "allow_confidential_staff"):
+        doc.allow_confidential_staff = allow_conf_staff
+    if _has_column_safe("Restricted Access Group", "allow_confidential_manager"):
+        doc.allow_confidential_manager = allow_conf_manager
     doc.mask_stock_amount = mask_stock_amount
     doc.staff_role_profile = staff_profile
     doc.manager_role_profile = manager_profile
@@ -1814,6 +2278,8 @@ def save_permission_group(group_data: str | dict[str, Any]) -> dict[str, Any]:
         {
             "is_active": is_active,
             "allow_confidential": allow_confidential,
+            "allow_confidential_staff": allow_conf_staff,
+            "allow_confidential_manager": allow_conf_manager,
             "mask_stock_amount": mask_stock_amount,
             "member_count": len(normalized_members),
             "authorized_pages": auth_pages,
@@ -2169,8 +2635,13 @@ def simulate_permission_sandbox(
 
     is_sys_mgr = _has_system_access(uid)
     required_tier = _PAGE_ACTION_REQUIRED_TIER[req_action]
+    effective_flags = _resolve_effective_page_flags(pname, user=uid)
     effective_tier = get_user_page_tier(pname, user=uid)
-    page_allowed = effective_tier >= required_tier
+    if req_action == "full":
+        page_allowed = any(cint(effective_flags.get(k, 0)) for k in ("delete", "cancel", "amend", "lock"))
+    else:
+        flag_key = _ACTION_TO_NATIVE_FLAG.get(req_action, "read")
+        page_allowed = bool(effective_flags.get(flag_key, 0))
 
     allowed_companies_set = get_allowed_companies(uid)
     allowed_companies = None if allowed_companies_set is None else sorted(allowed_companies_set)
@@ -2187,21 +2658,29 @@ def simulate_permission_sandbox(
     matched_groups: list[dict[str, Any]] = []
     for m in _get_user_active_group_memberships(uid):
         g = m["group"]
+        pair = g["perms"].get(pname) or {}
+        m_flags = _resolve_pair_flags(pair, m["tier"])
         matched_groups.append({
             "group_name": g["group_name"],
             "tier": m["tier"],
-            "page_tier": cint((g["perms"].get(pname) or {}).get(m["tier"], 0)),
-            "allow_confidential": cint(g.get("allow_confidential", 0)),
+            "page_tier": _flags_to_tier_int(m_flags),
+            "page_flags": m_flags,
+            "allow_confidential": 1 if _group_allows_confidential_for_tier(g, m["tier"]) else 0,
             "mask_stock_amount": cint(g.get("mask_stock_amount", 1)),
         })
 
     allowed = bool(page_allowed and company_allowed)
+    granted_flag_names = [k for k in NATIVE_PERMISSION_FLAGS if k != "if_owner" and effective_flags.get(k)]
+    scope_owner_note = "（限本人创建）" if effective_flags.get("if_owner") else ""
     checks = [
         {
             "key": "page_tier",
-            "label": "页面功能档位",
+            "label": "工作台原生动作能力",
             "passed": page_allowed,
-            "detail": f"有效档位 {effective_tier}（{TIER_LABELS.get(effective_tier, '未知')}），动作需求 {required_tier}（{TIER_LABELS.get(required_tier, '未知')}）",
+            "detail": (
+                f"已开通能力：{', '.join(granted_flag_names) or '无'}{scope_owner_note}；"
+                f"请求动作【{req_action}】{'放行' if page_allowed else '被禁止'}"
+            ),
         },
         {
             "key": "company_scope",
@@ -2229,9 +2708,9 @@ def simulate_permission_sandbox(
         },
         {
             "key": "confidential",
-            "label": "机密费用与受限单据",
+            "label": "高权限受限单据与机密费用",
             "passed": True,
-            "detail": "允许查看机密条目与受限单据" if allow_conf else "服务端过滤剔除机密条目与受限单据",
+            "detail": "允许查看高权限受限单据与机密条目" if allow_conf else "仅看普通单据（受限单据列表隐藏且直链 403）",
         },
     ]
 
@@ -2242,6 +2721,7 @@ def simulate_permission_sandbox(
         "action": req_action,
         "required_tier": required_tier,
         "effective_tier": effective_tier,
+        "effective_flags": effective_flags,
         "tier_label": TIER_LABELS.get(effective_tier, "禁止"),
         "is_system_manager": is_sys_mgr,
         "page_allowed": page_allowed,

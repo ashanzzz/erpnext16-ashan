@@ -97,10 +97,23 @@ class TestPermissionCenterStaticContracts(unittest.TestCase):
         rag_user_fields = {f["fieldname"] for f in json.loads(rag_user_path.read_text(encoding="utf-8")).get("fields", [])}
 
         self.assertTrue(
-            {"allow_confidential", "mask_stock_amount", "manager_role_profile", "staff_role_profile", "page_permissions_json"}
+            {
+                "allow_confidential",
+                "allow_confidential_staff",
+                "allow_confidential_manager",
+                "mask_stock_amount",
+                "manager_role_profile",
+                "staff_role_profile",
+                "page_permissions_json",
+            }
             <= rag_fields
         )
         self.assertIn("tier", rag_user_fields)
+
+        setup_src = (ROOT / "ashan_cn_procurement" / "ashan_cn_procurement" / "setup.py").read_text(encoding="utf-8")
+        self.assertIn('"Material Request":', setup_src)
+        self.assertIn('"Purchase Order":', setup_src)
+        self.assertIn('"fieldname": "custom_is_restricted_doc"', setup_src)
 
     def test_permission_center_mounted_in_home_sidebar_system_management(self):
         home_path = PKG / "ashan_cn_procurement" / "workspace_sidebar" / "home.json"
@@ -622,6 +635,137 @@ class TestPermissionCenterRuntime(FrappeTestCase):
                         ),
                         expected_tier >= 1,
                     )
+
+    def test_native_14_flag_export_separation_and_if_owner_union(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        read_export_only = authorization_service._normalize_flags_dict({"read": 1, "select": 1, "report": 1, "export": 1})
+        write_no_export = authorization_service._normalize_flags_dict({"create": 1, "write": 1, "submit": 1, "export": 0})
+        owner_only_flags = authorization_service._normalize_flags_dict({"create": 1, "write": 1, "if_owner": 1})
+
+        fake_groups = [
+            {
+                "name": "审计复核组",
+                "group_name": "审计复核组",
+                "is_active": 1,
+                "allow_confidential": 0,
+                "allow_confidential_staff": 0,
+                "allow_confidential_manager": 1,
+                "mask_stock_amount": 1,
+                "perms": {
+                    "qifu-billing-workbench": {
+                        "staff": 2,
+                        "manager": 3,
+                        "staff_flags": read_export_only,
+                        "manager_flags": authorization_service._tier_int_to_flags(3),
+                    },
+                    "stock-ledger-workbench": {
+                        "staff": 2,
+                        "manager": 3,
+                        "staff_flags": write_no_export,
+                        "manager_flags": authorization_service._tier_int_to_flags(3),
+                    },
+                    "procurement-picker": {
+                        "staff": 2,
+                        "manager": 3,
+                        "staff_flags": owner_only_flags,
+                        "manager_flags": authorization_service._tier_int_to_flags(3),
+                    },
+                },
+                "member_tiers": {"staff.audit@example.invalid": "staff", "mgr.audit@example.invalid": "manager"},
+            }
+        ]
+
+        with (
+            patch.object(authorization_service, "_load_permission_groups_runtime", return_value=fake_groups),
+            patch.object(authorization_service, "_get_user_role_profile_names", return_value=set()),
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+            patch.object(authorization_service, "_get_page_baseline_roles", return_value=set()),
+        ):
+            # Staff: Read + Export ONLY on qifu-billing-workbench (no create/write/submit/delete/lock)
+            self.assertTrue(authorization_service.can_access_page("qifu-billing-workbench", "read", user="staff.audit@example.invalid"))
+            self.assertTrue(authorization_service.can_access_page("qifu-billing-workbench", "export", user="staff.audit@example.invalid"))
+            self.assertFalse(authorization_service.can_access_page("qifu-billing-workbench", "create", user="staff.audit@example.invalid"))
+            self.assertFalse(authorization_service.can_access_page("qifu-billing-workbench", "write", user="staff.audit@example.invalid"))
+            self.assertFalse(authorization_service.can_access_page("qifu-billing-workbench", "lock", user="staff.audit@example.invalid"))
+
+            # Staff: Create + Write + Submit WITHOUT Export on stock-ledger-workbench
+            self.assertTrue(authorization_service.can_access_page("stock-ledger-workbench", "create", user="staff.audit@example.invalid"))
+            self.assertTrue(authorization_service.can_access_page("stock-ledger-workbench", "write", user="staff.audit@example.invalid"))
+            self.assertTrue(authorization_service.can_access_page("stock-ledger-workbench", "submit", user="staff.audit@example.invalid"))
+            self.assertFalse(authorization_service.can_access_page("stock-ledger-workbench", "export", user="staff.audit@example.invalid"))
+            self.assertFalse(authorization_service.can_access_page("stock-ledger-workbench", "delete", user="staff.audit@example.invalid"))
+
+            # Staff: if_owner preserved when only owner-scoped group grants read
+            proc_flags = authorization_service.get_user_page_flags("procurement-picker", user="staff.audit@example.invalid")
+            self.assertEqual(proc_flags["if_owner"], 1)
+
+            # Per-tier Restricted Document visibility: staff blocked, manager allowed
+            self.assertFalse(authorization_service.can_view_confidential_expenses("staff.audit@example.invalid"))
+            self.assertTrue(authorization_service.can_view_confidential_expenses("mgr.audit@example.invalid"))
+
+    def test_restricted_doc_query_hook_and_downstream_inheritance(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        with (
+            patch.object(authorization_service, "can_view_confidential_expenses", return_value=False),
+            patch.object(authorization_service, "_has_column_safe", return_value=True),
+        ):
+            sql_cond = authorization_service.restricted_doc_permission_query_conditions(
+                user="staff@example.invalid", doctype="Material Request"
+            )
+            self.assertEqual(sql_cond, "COALESCE(`tabMaterial Request`.custom_is_restricted_doc, 0) = 0")
+            self.assertFalse(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Material Request", custom_is_restricted_doc=1),
+                    ptype="read",
+                    user="staff@example.invalid",
+                )
+            )
+            self.assertTrue(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Material Request", custom_is_restricted_doc=0),
+                    ptype="read",
+                    user="staff@example.invalid",
+                )
+            )
+
+        with patch.object(authorization_service, "can_view_confidential_expenses", return_value=True):
+            self.assertEqual(
+                authorization_service.restricted_doc_permission_query_conditions(
+                    user="boss@example.invalid", doctype="Material Request"
+                ),
+                "",
+            )
+            self.assertTrue(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Material Request", custom_is_restricted_doc=1),
+                    ptype="read",
+                    user="boss@example.invalid",
+                )
+            )
+
+        # Downstream inheritance from Material Request -> Purchase Order
+        po_doc = frappe._dict(
+            doctype="Purchase Order",
+            name="PO-TEST-001",
+            custom_is_restricted_doc=0,
+            items=[frappe._dict(item_code="WL-00001", material_request="MR-SECRET-001")],
+            is_new=lambda: True,
+        )
+        fake_meta = MagicMock()
+        fake_meta.has_field.return_value = True
+        with (
+            patch.object(authorization_service.frappe, "get_meta", return_value=fake_meta),
+            patch.object(authorization_service, "_has_column_safe", return_value=True),
+            patch.object(
+                authorization_service.frappe.db,
+                "get_value",
+                side_effect=lambda dt, nm, fld=None: 1 if (dt == "Material Request" and nm == "MR-SECRET-001") else 0,
+            ),
+        ):
+            authorization_service.inherit_restricted_doc_flag(po_doc)
+            self.assertEqual(po_doc.custom_is_restricted_doc, 1)
 
 
 if __name__ == "__main__":

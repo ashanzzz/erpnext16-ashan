@@ -20,6 +20,264 @@
         { val: 3, label: "全权", cls: "is-full" },
     ];
 
+    const FLAG_GROUPS = [
+        {
+            key: "view",
+            title: "查看与外发",
+            desc: "看单, 引用, 报表与导出/外发",
+            flags: [
+                { key: "read", label: "查看单据", code: "read", hint: "基础进入与列表详情查看" },
+                { key: "select", label: "下拉引用", code: "select", hint: "在关联单据下拉中被检索选择" },
+                { key: "report", label: "报表查询", code: "report", hint: "运行原生报表与台账统计" },
+                { key: "export", label: "导出 Excel", code: "export", hint: "独立控制导出台账, 账单与明细" },
+                { key: "print", label: "打印凭据", code: "print", hint: "独立控制打印或生成 PDF 凭据" },
+                { key: "email", label: "邮件发送", code: "email", hint: "从单据直接发送邮件" },
+            ],
+        },
+        {
+            key: "edit",
+            title: "制单与过账",
+            desc: "添加草稿, 修改与提交生效",
+            flags: [
+                { key: "create", label: "新建制单", code: "create", hint: "允许新增单据或登记新记录" },
+                { key: "write", label: "修改保存", code: "write", hint: "编辑草稿内容或台账明细并保存" },
+                { key: "submit", label: "提交过账", code: "submit", hint: "把草稿正式提交过账, 仅可提交单据生效", requiresSubmittable: true },
+            ],
+        },
+        {
+            key: "admin",
+            title: "高危回退与管理",
+            desc: "删单, 冲销, 修订与封账配置",
+            flags: [
+                { key: "delete", label: "删除单据", code: "delete", hint: "删除未提交草稿, 作废单或普通记录" },
+                { key: "cancel", label: "作废冲销", code: "cancel", hint: "取消已过账单据, 仅可提交单据生效", requiresSubmittable: true },
+                { key: "amend", label: "修订重开", code: "amend", hint: "基于已作废单据发起修订, 仅可提交单据生效", requiresSubmittable: true },
+                { key: "lock", label: "封账与配置", code: "lock/configure", hint: "执行月度封账, 反审核解锁或规则配置", requiresLockable: true },
+            ],
+        },
+        {
+            key: "scope",
+            title: "数据边界隔离",
+            desc: "控制仅看本人或全员协同",
+            flags: [
+                { key: "if_owner", label: "仅限本人创建", code: "if_owner", hint: "开启后仅可操作本人创建的记录" },
+            ],
+        },
+    ];
+
+    const ALL_FLAG_KEYS = FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.key));
+
+    const FLAG_LABEL_SHORT = {
+        read: "查看",
+        select: "引用",
+        report: "报表",
+        export: "导出",
+        print: "打印",
+        email: "邮件",
+        create: "新建",
+        write: "修改",
+        submit: "提交",
+        delete: "删除",
+        cancel: "作废",
+        amend: "修订",
+        lock: "封账配置",
+        if_owner: "仅限本人",
+    };
+
+    const PRESET_DEFS = [
+        { key: "none", label: "禁止", cls: "is-none" },
+        { key: "read", label: "只读", cls: "is-read" },
+        { key: "draft", label: "仅草稿", cls: "is-draft" },
+        { key: "submit", label: "制单过账", cls: "is-submit" },
+        { key: "full", label: "全权", cls: "is-full" },
+    ];
+
+    const PRESET_LABEL_MAP = {
+        none: "禁止",
+        read: "只读",
+        draft: "仅草稿",
+        submit: "制单过账",
+        full: "全权",
+        custom: "自定义组合",
+    };
+
+    function emptyFlags() {
+        const out = {};
+        ALL_FLAG_KEYS.forEach((k) => { out[k] = 0; });
+        return out;
+    }
+
+    function normalizeFlagsDict(raw) {
+        const out = emptyFlags();
+        if (!raw || typeof raw !== "object") return out;
+        ALL_FLAG_KEYS.forEach((k) => { out[k] = Number(raw[k] || 0) ? 1 : 0; });
+        if (["select", "report", "export", "print", "email", "create", "write", "submit", "delete", "cancel", "amend", "lock"].some((k) => out[k])) {
+            out.read = 1;
+        }
+        if (out.create || out.submit) out.write = 1;
+        if (out.amend) {
+            out.cancel = 1;
+            out.submit = 1;
+            out.write = 1;
+            out.create = 1;
+        }
+        if (!out.write) out.submit = 0;
+        if (!out.cancel) out.amend = 0;
+        if (!out.read) return emptyFlags();
+        return out;
+    }
+
+    function tierIntToFlags(tierVal, pageMeta) {
+        const lvl = Math.max(0, Math.min(3, Number(tierVal || 0)));
+        const out = emptyFlags();
+        if (lvl <= 0) return out;
+        out.read = 1;
+        out.select = 1;
+        out.report = 1;
+        if (lvl >= 2) {
+            out.export = 1;
+            out.print = 1;
+            out.create = 1;
+            out.write = 1;
+            if (!pageMeta || pageMeta.submittable !== false) out.submit = 1;
+        }
+        if (lvl >= 3) {
+            out.email = 1;
+            out.delete = 1;
+            if (!pageMeta || pageMeta.submittable !== false) {
+                out.cancel = 1;
+                out.amend = 1;
+            }
+            if (!pageMeta || pageMeta.lockable !== false) out.lock = 1;
+        }
+        return out;
+    }
+
+    function flagsToTierInt(flags) {
+        if (!flags || !flags.read) return 0;
+        if (flags.delete || flags.cancel || flags.amend || flags.lock) return 3;
+        if (flags.create || flags.write || flags.submit || flags.export || flags.print || flags.email) return 2;
+        return 1;
+    }
+
+    function makePresetFlags(presetKey, pageMeta) {
+        const out = emptyFlags();
+        const sub = !pageMeta || Boolean(pageMeta.submittable);
+        const lockable = !pageMeta || Boolean(pageMeta.lockable);
+        if (presetKey === "none") return out;
+        out.read = 1;
+        out.select = 1;
+        out.report = 1;
+        if (presetKey === "read") return out;
+        out.create = 1;
+        out.write = 1;
+        if (presetKey === "draft") return out;
+        if (sub) out.submit = 1;
+        if (presetKey === "submit") return out;
+        out.export = 1;
+        out.print = 1;
+        out.email = 1;
+        out.delete = 1;
+        if (sub) {
+            out.cancel = 1;
+            out.amend = 1;
+        }
+        if (lockable) out.lock = 1;
+        return out;
+    }
+
+    function resolvePairFlags(pair, tierKey, pageMeta) {
+        if (!pair || typeof pair !== "object") return emptyFlags();
+        const fk = `${tierKey}_flags`;
+        if (pair[fk] && typeof pair[fk] === "object") {
+            return normalizeFlagsDict(pair[fk]);
+        }
+        return tierIntToFlags(pair[tierKey], pageMeta);
+    }
+
+    function isFlagApplicable(flagDef, pageMeta) {
+        if (flagDef.requiresSubmittable && pageMeta && pageMeta.submittable === false) return false;
+        if (flagDef.requiresLockable && pageMeta && pageMeta.lockable === false) return false;
+        return true;
+    }
+
+    function matchesPreset(flags, pageMeta) {
+        for (const p of PRESET_DEFS) {
+            const target = makePresetFlags(p.key, pageMeta);
+            const same = ALL_FLAG_KEYS.every((k) => {
+                const fl = { requiresSubmittable: k === "submit" || k === "cancel" || k === "amend", requiresLockable: k === "lock" };
+                if (!isFlagApplicable(fl, pageMeta)) return true;
+                return Number(flags[k] || 0) === Number(target[k] || 0);
+            });
+            if (same) return p.key;
+        }
+        return "custom";
+    }
+
+    function applyFlagWithDependencies(flags, flagKey, checked, pageMeta) {
+        const next = normalizeFlagsDict(flags);
+        const val = checked ? 1 : 0;
+        next[flagKey] = val;
+        if (val === 1) {
+            if (flagKey !== "read" && flagKey !== "if_owner") next.read = 1;
+            if (flagKey === "create" || flagKey === "submit") next.write = 1;
+            if (flagKey === "amend" && (!pageMeta || pageMeta.submittable)) {
+                next.cancel = 1;
+                next.submit = 1;
+                next.write = 1;
+                next.create = 1;
+            }
+        } else {
+            if (flagKey === "read") return emptyFlags();
+            if (flagKey === "write") next.submit = 0;
+            if (flagKey === "cancel") next.amend = 0;
+        }
+        return normalizeFlagsDict(next);
+    }
+
+    function summarizeTierCapabilities(flags, pageMeta) {
+        const viewLabels = [];
+        if (flags.read) viewLabels.push("查");
+        if (flags.report) viewLabels.push("报");
+        const hasExport = Boolean(flags.export);
+        const hasPrint = Boolean(flags.print);
+
+        const editParts = [];
+        if (flags.create) editParts.push("建");
+        if (flags.write) editParts.push("改");
+        if ((!pageMeta || pageMeta.submittable) && flags.submit) editParts.push("提");
+
+        const adminParts = [];
+        if (flags.delete) adminParts.push("删");
+        if ((!pageMeta || pageMeta.submittable) && flags.cancel) adminParts.push("作废");
+        if ((!pageMeta || pageMeta.submittable) && flags.amend) adminParts.push("修");
+        if ((!pageMeta || pageMeta.lockable) && flags.lock) adminParts.push("封账/配置");
+
+        return {
+            hasAny: ALL_FLAG_KEYS.some((k) => k !== "if_owner" && Boolean(flags[k])),
+            viewText: viewLabels.length ? viewLabels.join("·") : "禁看",
+            exportText: hasExport ? (hasPrint ? "可导出·印" : "可导出") : (hasPrint ? "禁导·可印" : "禁导出"),
+            hasExport: hasExport,
+            editText: editParts.length ? editParts.join("·") : "禁止制单",
+            hasEdit: editParts.length > 0,
+            adminText: adminParts.length ? adminParts.join("·") : "无删/管理",
+            hasAdmin: adminParts.length > 0,
+            ifOwner: Boolean(flags.if_owner),
+        };
+    }
+
+    function groupAllowsConfidentialForTier(groupObj, tierKey) {
+        if (!groupObj) return false;
+        const field = tierKey === "manager" ? "allow_confidential_manager" : "allow_confidential_staff";
+        if (Object.prototype.hasOwnProperty.call(groupObj, field)) {
+            const hasSplit = Boolean(Number(groupObj.allow_confidential_staff || 0) || Number(groupObj.allow_confidential_manager || 0));
+            if (hasSplit || !Number(groupObj.allow_confidential || 0)) {
+                return Boolean(Number(groupObj[field] || 0));
+            }
+        }
+        return Boolean(Number(groupObj.allow_confidential || 0));
+    }
+
     function esc(value) {
         if (value === null || value === undefined) return "";
         if (window.AshanUI && typeof AshanUI.escapeHtml === "function") {
@@ -86,6 +344,12 @@
                 workingGroup: null,
                 isGroupDirty: false,
                 onlyEnabledPages: false,
+                onlyDiffPages: false,
+                matrixViewMode: "staff",
+                matrixSearch: "",
+                matrixDomainFilter: "",
+                expandedPages: new Set(),
+                expandedTierTab: {},
 
                 companies: [],
                 departments: [],
@@ -257,20 +521,41 @@
 
                             <div class="pc-ws-body ashan-hidden" id="pc-sub-matrix">
                                 <div class="pc-toggle-grid">
-                                    <label class="ashan-toggle-card" id="pc-card-conf-rag">
-                                        <input type="checkbox" id="pc-chk-conf-rag" />
+                                    <div class="pc-policy-card" id="pc-card-conf-rag">
                                         <div>
-                                            <div class="ashan-toggle-card-title">可看机密费用与受限单据</div>
-                                            <div class="ashan-toggle-card-desc">开启后同步受限单据白名单，并允许查看机密费用条目及导出。</div>
+                                            <div class="pc-policy-card-head">
+                                                <div class="ashan-toggle-card-title">高权限受限单据可见</div>
+                                                <span class="ashan-status-badge ashan-status-gray" id="pc-badge-conf-scope">全组禁止</span>
+                                            </div>
+                                            <div class="ashan-toggle-card-desc">勾选受限单据后含物料申请与下游采购, 入库, 发票, 整算单据仅已授权岗位可见, 无权者列表隐藏且直链拦截。</div>
                                         </div>
-                                    </label>
-                                    <label class="ashan-toggle-card" id="pc-card-mask-stock">
-                                        <input type="checkbox" id="pc-chk-mask-stock" />
+                                        <div class="pc-policy-card-footer">
+                                            <label class="pc-inline-check">
+                                                <input type="checkbox" id="pc-chk-conf-staff" />
+                                                <span>员工/操作岗可看</span>
+                                            </label>
+                                            <label class="pc-inline-check">
+                                                <input type="checkbox" id="pc-chk-conf-mgr" />
+                                                <span>管理岗可看</span>
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <div class="pc-policy-card" id="pc-card-mask-stock">
                                         <div>
-                                            <div class="ashan-toggle-card-title">库存台账屏蔽单价与金额</div>
-                                            <div class="ashan-toggle-card-desc">开启后库存收发流水台账不显示也不下发单价与金额数据。</div>
+                                            <div class="pc-policy-card-head">
+                                                <div class="ashan-toggle-card-title">库存台账屏蔽单价与金额</div>
+                                                <span class="ashan-status-badge ashan-status-amber" id="pc-badge-mask-stock">仅看数量</span>
+                                            </div>
+                                            <div class="ashan-toggle-card-desc">开启后库存收发流水台账不显示也不下发单价与金额数据, 仅保留数量列。</div>
                                         </div>
-                                    </label>
+                                        <div class="pc-policy-card-footer">
+                                            <label class="pc-inline-check">
+                                                <input type="checkbox" id="pc-chk-mask-stock" />
+                                                <span>屏蔽库存单价与金额</span>
+                                            </label>
+                                        </div>
+                                    </div>
                                 </div>
 
                                 <div class="pc-meta-form-grid">
@@ -286,24 +571,55 @@
 
                                 <div class="pc-matrix-head-bar">
                                     <h3 class="pc-section-title">工作台与单据权限对照表</h3>
-                                    <label class="pc-inline-check">
-                                        <input type="checkbox" id="pc-chk-only-enabled-pages" />
-                                        <span>仅显示已授权页面</span>
-                                    </label>
+                                    <div class="ashan-segmented-control" role="tablist" aria-label="岗位视角切换">
+                                        <button type="button" class="ashan-segment-btn active" data-matrix-view="staff" aria-pressed="true">配置: 员工/操作岗</button>
+                                        <button type="button" class="ashan-segment-btn" data-matrix-view="manager" aria-pressed="false">配置: 管理岗</button>
+                                        <button type="button" class="ashan-segment-btn" data-matrix-view="compare" aria-pressed="false">双岗对照总览</button>
+                                    </div>
+                                </div>
+
+                                <div class="pc-matrix-toolbar">
+                                    <div class="pc-matrix-filter-group">
+                                        <input type="text" class="pc-input pc-matrix-search" id="pc-m-search" placeholder="搜索页面名, page_name 或单据" aria-label="搜索工作台页面" />
+                                        <select class="pc-select" id="pc-m-domain" aria-label="按业务域筛选">
+                                            <option value="">全部业务域</option>
+                                        </select>
+                                        <label class="pc-inline-check">
+                                            <input type="checkbox" id="pc-chk-only-enabled-pages" />
+                                            <span>仅显示已授权页面</span>
+                                        </label>
+                                        <label class="pc-inline-check">
+                                            <input type="checkbox" id="pc-chk-only-diff-pages" />
+                                            <span>仅看双岗有差异</span>
+                                        </label>
+                                    </div>
+                                    <div class="pc-btn-row">
+                                        <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-sync-mgr-from-stf">管理岗同步员工岗并补全删/作废</button>
+                                        <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-collapse-all">收起全部明细</button>
+                                    </div>
                                 </div>
 
                                 <div class="pc-table-scroll">
                                     <table class="pc-table pc-table-matrix">
-                                        <thead>
+                                        <thead id="pc-gd-p-thead">
                                             <tr>
-                                                <th>工作台页面</th>
-                                                <th>员工/操作岗权限</th>
-                                                <th>管理岗权限</th>
-                                                <th>差异提示</th>
+                                                <th class="pc-col-page">工作台与联动单据</th>
+                                                <th class="pc-col-preset">快捷预设</th>
+                                                <th class="pc-col-caps">能力实时状态</th>
+                                                <th class="pc-col-diff">双岗差异提示</th>
+                                                <th class="pc-col-ops">明细</th>
                                             </tr>
                                         </thead>
                                         <tbody id="pc-gd-p-tbody"></tbody>
                                     </table>
+                                </div>
+
+                                <div class="pc-footer-union-strip">
+                                    <div class="pc-footer-union-head">
+                                        <span class="pc-cell-primary">Custom DocPerm 并集联动实时试算</span>
+                                        <span class="pc-scope-muted pc-tabular" id="pc-matrix-summary-counts">-</span>
+                                    </div>
+                                    <div class="pc-union-grid" id="pc-docperm-union-preview"></div>
                                 </div>
 
                                 <details class="pc-tech-details">
@@ -470,9 +786,17 @@
                                     <label class="pc-field-label">
                                         <span class="pc-field-caption">执行动作</span>
                                         <select class="pc-select pc-select-full" id="pc-sb-act">
-                                            <option value="read">查看</option>
-                                            <option value="write">制单与导出</option>
-                                            <option value="full">全权操作</option>
+                                            <option value="read">查看 read</option>
+                                            <option value="export">导出 Excel export</option>
+                                            <option value="print">打印凭据 print</option>
+                                            <option value="create">新建制单 create</option>
+                                            <option value="write">修改保存 write</option>
+                                            <option value="submit">提交过账 submit</option>
+                                            <option value="delete">删除单据 delete</option>
+                                            <option value="cancel">作废冲销 cancel</option>
+                                            <option value="amend">修订重开 amend</option>
+                                            <option value="lock">封账与配置 lock</option>
+                                            <option value="full">全权操作 full</option>
                                         </select>
                                     </label>
                                 </div>
@@ -573,10 +897,13 @@
                 self.removeWorkingMember(uid);
             });
 
-            // Matrix toggles, metadata, and 4-tier segmented buttons
-            $r.on("change.permission_center", "#pc-chk-conf-rag", function () {
-                if (!self.state.workingGroup) return;
-                self.state.workingGroup.allow_confidential = this.checked ? 1 : 0;
+            // Matrix toggles, metadata, 14-flag matrix & perspective controls
+            $r.on("change.permission_center", "#pc-chk-conf-staff, #pc-chk-conf-mgr", function () {
+                const g = self.state.workingGroup;
+                if (!g) return;
+                g.allow_confidential_staff = self.$root.find("#pc-chk-conf-staff").prop("checked") ? 1 : 0;
+                g.allow_confidential_manager = self.$root.find("#pc-chk-conf-mgr").prop("checked") ? 1 : 0;
+                g.allow_confidential = (g.allow_confidential_staff || g.allow_confidential_manager) ? 1 : 0;
                 self.markGroupDirty();
                 self.renderToggleCards();
                 self.renderTechMap();
@@ -601,21 +928,92 @@
                 self.$root.find("#pc-gd-desc").text(self.state.workingGroup.description || "");
                 self.markGroupDirty();
             });
+            $r.on("click.permission_center", "[data-matrix-view]", function () {
+                self.state.matrixViewMode = String($(this).attr("data-matrix-view") || "staff");
+                self.renderMatrixRows();
+            });
+            $r.on("input.permission_center", "#pc-m-search", function () {
+                self.state.matrixSearch = String($(this).val() || "");
+                self.renderMatrixRows();
+            });
+            $r.on("change.permission_center", "#pc-m-domain", function () {
+                self.state.matrixDomainFilter = String($(this).val() || "");
+                self.renderMatrixRows();
+            });
             $r.on("change.permission_center", "#pc-chk-only-enabled-pages", function () {
                 self.state.onlyEnabledPages = Boolean(this.checked);
                 self.renderMatrixRows();
             });
-            $r.on("click.permission_center", "[data-matrix-tier]", function () {
-                if (!self.state.workingGroup) return;
+            $r.on("change.permission_center", "#pc-chk-only-diff-pages", function () {
+                self.state.onlyDiffPages = Boolean(this.checked);
+                self.renderMatrixRows();
+            });
+            $r.on("click.permission_center", "#pc-btn-sync-mgr-from-stf", () => {
+                self.syncManagerFromStaff();
+            });
+            $r.on("click.permission_center", "#pc-btn-collapse-all", () => {
+                self.state.expandedPages.clear();
+                self.renderMatrixRows();
+            });
+            $r.on("click.permission_center", "[data-matrix-preset]", function () {
                 const pageId = String($(this).attr("data-page-id") || "");
                 const roleTier = String($(this).attr("data-role-tier") || "");
-                const level = Number($(this).attr("data-matrix-tier") || 0);
-                if (!pageId || (roleTier !== "staff" && roleTier !== "manager")) return;
-                if (!self.state.workingGroup.perms) self.state.workingGroup.perms = {};
-                if (!self.state.workingGroup.perms[pageId]) {
-                    self.state.workingGroup.perms[pageId] = { staff: 0, manager: 0 };
+                const presetKey = String($(this).attr("data-matrix-preset") || "none");
+                self.applyPresetForPageTier(pageId, roleTier, presetKey);
+            });
+            $r.on("click.permission_center", "[data-toggle-expand]", function () {
+                const pageId = String($(this).attr("data-toggle-expand") || "");
+                if (!pageId) return;
+                if (self.state.expandedPages.has(pageId)) self.state.expandedPages.delete(pageId);
+                else self.state.expandedPages.add(pageId);
+                self.renderMatrixRows();
+            });
+            $r.on("click.permission_center", "[data-expand-focus]", function () {
+                const parts = String($(this).attr("data-expand-focus") || "").split(":");
+                const pageId = parts[0];
+                const roleTier = parts[1];
+                if (!pageId) return;
+                self.state.expandedPages.add(pageId);
+                if (self.state.matrixViewMode === "compare" && (roleTier === "staff" || roleTier === "manager")) {
+                    self.state.expandedTierTab[pageId] = roleTier;
                 }
-                self.state.workingGroup.perms[pageId][roleTier] = level;
+                self.renderMatrixRows();
+            });
+            $r.on("click.permission_center", "[data-drawer-tier-page]", function () {
+                const pageId = String($(this).attr("data-drawer-tier-page") || "");
+                const tier = String($(this).attr("data-drawer-tier") || "staff");
+                if (pageId) {
+                    self.state.expandedTierTab[pageId] = tier;
+                    self.renderMatrixRows();
+                }
+            });
+            $r.on("click.permission_center", "[data-quick-toggle-export]", function () {
+                const parts = String($(this).attr("data-quick-toggle-export") || "").split(":");
+                const pageId = parts[0];
+                const roleTier = parts[1];
+                if (!pageId || !roleTier) return;
+                const pageMeta = self.state.pages.find((pg) => pg.page_name === pageId);
+                const perm = self.ensurePagePermEntry(pageId, pageMeta);
+                const fk = `${roleTier}_flags`;
+                const nextFlags = applyFlagWithDependencies(perm[fk], "export", !perm[fk].export, pageMeta);
+                perm[fk] = nextFlags;
+                perm[roleTier] = flagsToTierInt(nextFlags);
+                self.markGroupDirty();
+                self.renderGroupList();
+                self.renderMatrixRows();
+                self.renderTechMap();
+            });
+            $r.on("change.permission_center", "[data-flag-page]", function () {
+                const pageId = String($(this).attr("data-flag-page") || "");
+                const roleTier = String($(this).attr("data-flag-tier") || "");
+                const flagKey = String($(this).attr("data-flag-key") || "");
+                if (!pageId || !roleTier || !flagKey) return;
+                const pageMeta = self.state.pages.find((pg) => pg.page_name === pageId);
+                const perm = self.ensurePagePermEntry(pageId, pageMeta);
+                const fk = `${roleTier}_flags`;
+                const nextFlags = applyFlagWithDependencies(perm[fk], flagKey, Boolean(this.checked), pageMeta);
+                perm[fk] = nextFlags;
+                perm[roleTier] = flagsToTierInt(nextFlags);
                 self.markGroupDirty();
                 self.renderGroupList();
                 self.renderMatrixRows();
@@ -954,6 +1352,8 @@
                     is_active: 1,
                     description: "",
                     allow_confidential: 0,
+                    allow_confidential_staff: 0,
+                    allow_confidential_manager: 0,
                     mask_stock_amount: 1,
                     manager_role_profile: "",
                     staff_role_profile: "",
@@ -1175,95 +1575,456 @@
         renderToggleCards() {
             const g = this.state.workingGroup;
             if (!g) return;
-            const confOn = Boolean(Number(g.allow_confidential));
+            const stfOn = groupAllowsConfidentialForTier(g, "staff");
+            const mgrOn = groupAllowsConfidentialForTier(g, "manager");
             const maskOn = Boolean(Number(g.mask_stock_amount));
-            this.$root.find("#pc-chk-conf-rag").prop("checked", confOn);
-            this.$root.find("#pc-card-conf-rag").toggleClass("is-checked", confOn);
+
+            this.$root.find("#pc-chk-conf-staff").prop("checked", stfOn);
+            this.$root.find("#pc-chk-conf-mgr").prop("checked", mgrOn);
+            this.$root.find("#pc-card-conf-rag").toggleClass("is-checked", stfOn || mgrOn);
+
+            const $confBadge = this.$root.find("#pc-badge-conf-scope");
+            if (stfOn && mgrOn) {
+                $confBadge.text("员工与管理岗均可见").attr("class", "ashan-status-badge ashan-status-green");
+            } else if (mgrOn) {
+                $confBadge.text("仅管理岗可见 · 员工屏蔽").attr("class", "ashan-status-badge ashan-status-blue");
+            } else if (stfOn) {
+                $confBadge.text("仅员工岗可见").attr("class", "ashan-status-badge ashan-status-amber");
+            } else {
+                $confBadge.text("全组禁止看受限单据").attr("class", "ashan-status-badge ashan-status-gray");
+            }
+
             this.$root.find("#pc-chk-mask-stock").prop("checked", maskOn);
             this.$root.find("#pc-card-mask-stock").toggleClass("is-checked", maskOn);
+            this.$root.find("#pc-badge-mask-stock")
+                .text(maskOn ? "仅看数量" : "可看单价与金额")
+                .attr("class", `ashan-status-badge ${maskOn ? "ashan-status-amber" : "ashan-status-green"}`);
+        }
+
+        ensurePagePermEntry(pageName, pageMeta) {
+            const g = this.state.workingGroup;
+            if (!g.perms) g.perms = {};
+            const cur = g.perms[pageName] || {};
+            const stfFlags = resolvePairFlags(cur, "staff", pageMeta);
+            const mgrFlags = resolvePairFlags(cur, "manager", pageMeta);
+            const normalized = {
+                staff: flagsToTierInt(stfFlags),
+                manager: flagsToTierInt(mgrFlags),
+                staff_flags: stfFlags,
+                manager_flags: mgrFlags,
+            };
+            g.perms[pageName] = normalized;
+            return normalized;
         }
 
         getPermForPage(groupObj, pageName) {
             const perms = (groupObj && groupObj.perms) || {};
             const p = perms[pageName] || {};
+            const pageMeta = this.state.pages.find((pg) => pg.page_name === pageName);
+            const stfFlags = resolvePairFlags(p, "staff", pageMeta);
+            const mgrFlags = resolvePairFlags(p, "manager", pageMeta);
             return {
-                staff: Number(p.staff || 0),
-                manager: Number(p.manager || 0),
+                staff: flagsToTierInt(stfFlags),
+                manager: flagsToTierInt(mgrFlags),
+                staff_flags: stfFlags,
+                manager_flags: mgrFlags,
             };
+        }
+
+        applyPresetForPageTier(pageId, roleTier, presetKey) {
+            if (!this.state.workingGroup || !pageId || (roleTier !== "staff" && roleTier !== "manager")) return;
+            const pageMeta = this.state.pages.find((pg) => pg.page_name === pageId);
+            const entry = this.ensurePagePermEntry(pageId, pageMeta);
+            const flags = makePresetFlags(presetKey, pageMeta);
+            entry[`${roleTier}_flags`] = flags;
+            entry[roleTier] = flagsToTierInt(flags);
+            this.markGroupDirty();
+            this.renderGroupList();
+            this.renderMatrixRows();
+            this.renderTechMap();
+        }
+
+        syncManagerFromStaff() {
+            const g = this.state.workingGroup;
+            if (!g) return;
+            this.state.pages.forEach((pg) => {
+                const entry = this.ensurePagePermEntry(pg.page_name, pg);
+                const mgr = normalizeFlagsDict(entry.staff_flags);
+                if (mgr.read) {
+                    mgr.export = 1;
+                    mgr.print = 1;
+                    mgr.delete = 1;
+                    if (pg.submittable !== false) {
+                        mgr.submit = 1;
+                        mgr.cancel = 1;
+                        mgr.amend = 1;
+                    }
+                    if (pg.lockable !== false) {
+                        mgr.lock = 1;
+                    }
+                    mgr.if_owner = 0;
+                }
+                entry.manager_flags = mgr;
+                entry.manager = flagsToTierInt(mgr);
+            });
+            this.markGroupDirty();
+            this.renderGroupList();
+            this.renderMatrixRows();
+            this.renderTechMap();
         }
 
         computeDiffInfo(groupObj, pageObj) {
-            const p = this.getPermForPage(groupObj, pageObj.page_name);
-            if (p.staff === 0 && p.manager === 0) {
-                return { text: "均禁止进入", tone: "is-muted" };
+            const perm = this.getPermForPage(groupObj, pageObj.page_name);
+            const s = perm.staff_flags;
+            const m = perm.manager_flags;
+            const mgrMore = [];
+            const stfMore = [];
+            ALL_FLAG_KEYS.forEach((k) => {
+                if ((k === "submit" || k === "cancel" || k === "amend") && pageObj.submittable === false) return;
+                if (k === "lock" && pageObj.lockable === false) return;
+                const sv = Number(s[k] || 0);
+                const mv = Number(m[k] || 0);
+                if (k === "if_owner") {
+                    if (sv === 1 && mv === 0) mgrMore.push("全司范围");
+                    if (sv === 0 && mv === 1) stfMore.push("全司范围");
+                    return;
+                }
+                if (mv > sv) mgrMore.push(FLAG_LABEL_SHORT[k] || k);
+                if (sv > mv) stfMore.push(FLAG_LABEL_SHORT[k] || k);
+            });
+
+            if (!mgrMore.length && !stfMore.length) {
+                const preset = matchesPreset(s, pageObj);
+                if (pageObj.page_name === "stock-ledger-workbench" && Number(groupObj.mask_stock_amount) && s.read) {
+                    return { text: "同级: 仅看数量, 单价金额已脱敏", tone: "is-warn" };
+                }
+                const sameMap = {
+                    none: "均禁止进入",
+                    read: "均为仅查看",
+                    draft: "均为仅存草稿",
+                    submit: "均为制单过账",
+                    full: "均为全权",
+                    custom: "两岗明细一致",
+                };
+                return { text: sameMap[preset] || "两岗一致", tone: "is-muted" };
             }
-            if (p.staff === p.manager) {
-                if (pageObj.page_name === "stock-ledger-workbench" && Number(groupObj.mask_stock_amount)) {
-                    return { text: "同级：均仅看数量，单价与金额已脱敏", tone: "is-warn" };
-                }
-                return { text: `两级一致：均为${TIER_LEVELS[p.manager].label}`, tone: "is-muted" };
-            }
-            if (p.manager > p.staff) {
-                if (p.manager === 3 && p.staff === 2 && pageObj.full_note) {
-                    return { text: `管理岗多出：${pageObj.full_note}`, tone: "is-primary" };
-                }
-                if (p.staff === 0) {
-                    return { text: "仅管理岗可进入，员工岗禁止", tone: "is-primary" };
-                }
+            if (stfMore.length && !mgrMore.length) {
                 return {
-                    text: `管理岗${TIER_LEVELS[p.manager].label}高于员工岗${TIER_LEVELS[p.staff].label}`,
-                    tone: "is-primary",
+                    text: `员工岗多出: ${stfMore.slice(0, 4).join("、")}${stfMore.length > 4 ? " 等" : ""}`,
+                    tone: "is-warn",
                 };
             }
+            if (stfMore.length && mgrMore.length) {
+                return { text: `交叉差异: 管理+${mgrMore.length} / 员工+${stfMore.length}`, tone: "is-warn" };
+            }
             return {
-                text: `员工岗${TIER_LEVELS[p.staff].label}高于管理岗${TIER_LEVELS[p.manager].label}`,
-                tone: "is-warn",
+                text: `管理岗多出: ${mgrMore.slice(0, 4).join("、")}${mgrMore.length > 4 ? ` 等${mgrMore.length}项` : ""}`,
+                tone: "is-primary",
             };
         }
 
-        renderTierGroupHtml(pageName, roleTier, currentVal) {
-            const btns = TIER_LEVELS.map((t) => {
-                const active = Number(currentVal) === t.val;
-                return `<button type="button" class="ashan-tier-seg-btn ${active ? `is-active ${t.cls}` : ""}" data-page-id="${esc(pageName)}" data-role-tier="${esc(roleTier)}" data-matrix-tier="${t.val}" aria-pressed="${active ? "true" : "false"}">${esc(t.label)}</button>`;
+        renderPresetGroupHtml(pageObj, roleTier, flags) {
+            const current = matchesPreset(flags, pageObj);
+            const btns = PRESET_DEFS.map((d) => {
+                const active = current === d.key;
+                return `<button type="button" class="pc-preset-btn ${active ? d.cls : ""}" data-page-id="${esc(pageObj.page_name)}" data-role-tier="${esc(roleTier)}" data-matrix-preset="${esc(d.key)}" aria-pressed="${active ? "true" : "false"}">${esc(d.label)}</button>`;
             }).join("");
-            return `<div class="ashan-tier-seg-group" role="group" aria-label="${esc(pageName)} ${roleTier === "manager" ? "管理岗" : "员工岗"}">${btns}</div>`;
+            const customTag = current === "custom" ? `<span class="pc-preset-badge">已微调</span>` : "";
+            return `<div class="pc-preset-wrap"><div class="pc-preset-group" role="group" aria-label="${esc(pageObj.page_name)} ${roleTier === "manager" ? "管理岗" : "员工岗"}">${btns}</div>${customTag}</div>`;
+        }
+
+        renderCapabilityChipsHtml(pageObj, roleTier, flags) {
+            const s = summarizeTierCapabilities(flags, pageObj);
+            return `
+                <div class="pc-cap-chip-row">
+                    <button type="button" class="pc-cap-chip ${s.hasExport ? "is-export-on" : (s.hasAny ? "is-on" : "")}" data-expand-focus="${esc(pageObj.page_name)}:${esc(roleTier)}:view">
+                        <span class="pc-cap-dot"></span>
+                        <span>${esc(s.viewText)} · <strong>${esc(s.exportText)}</strong></span>
+                    </button>
+                    <button type="button" class="pc-cap-chip ${s.hasEdit ? "is-on" : ""}" data-expand-focus="${esc(pageObj.page_name)}:${esc(roleTier)}:edit">
+                        <span class="pc-cap-dot"></span>
+                        <span>${esc(s.editText)}</span>
+                    </button>
+                    <button type="button" class="pc-cap-chip ${s.hasAdmin ? "is-danger-on" : ""}" data-expand-focus="${esc(pageObj.page_name)}:${esc(roleTier)}:admin">
+                        <span class="pc-cap-dot"></span>
+                        <span>${esc(s.adminText)}</span>
+                    </button>
+                    ${s.ifOwner ? `
+                        <button type="button" class="pc-cap-chip is-owner-on" data-expand-focus="${esc(pageObj.page_name)}:${esc(roleTier)}:scope">
+                            <span class="pc-cap-dot"></span>
+                            <span>仅本人</span>
+                        </button>
+                    ` : ""}
+                </div>
+            `;
+        }
+
+        computeDocTypeUnionForGroupTier(groupObj, roleTier, doctypesList) {
+            return (doctypesList || []).map((dt) => {
+                const union = emptyFlags();
+                const sourcePages = [];
+                this.state.pages.forEach((other) => {
+                    if (!Array.isArray(other.doctypes) || !other.doctypes.includes(dt)) return;
+                    const p = this.getPermForPage(groupObj, other.page_name);
+                    const f = roleTier === "manager" ? p.manager_flags : p.staff_flags;
+                    if (f.read) sourcePages.push(other.title || other.page_name);
+                    ALL_FLAG_KEYS.forEach((k) => {
+                        if (k !== "if_owner" && f[k]) union[k] = 1;
+                    });
+                });
+                const granted = ["read", "create", "write", "submit", "export", "print", "delete", "cancel", "amend"]
+                    .filter((k) => union[k])
+                    .map((k) => FLAG_LABEL_SHORT[k] || k);
+                return {
+                    dt: dt,
+                    sources: sourcePages,
+                    summary: granted.length ? granted.join(" · ") : "无访问权, 不生成 Custom DocPerm",
+                };
+            });
+        }
+
+        renderExpandedDrawerHtml(groupObj, pageObj, perm) {
+            const viewMode = this.state.matrixViewMode || "staff";
+            const editTier = viewMode === "compare"
+                ? (this.state.expandedTierTab[pageObj.page_name] || "staff")
+                : viewMode;
+            const flags = editTier === "manager" ? perm.manager_flags : perm.staff_flags;
+            const tierTitle = editTier === "manager" ? "管理岗" : "员工/操作岗";
+            const dts = Array.isArray(pageObj.doctypes) ? pageObj.doctypes : [];
+            const unionRows = this.computeDocTypeUnionForGroupTier(groupObj, editTier, dts);
+
+            const groupCards = FLAG_GROUPS.map((fg) => {
+                const cards = fg.flags.map((fl) => {
+                    const applicable = isFlagApplicable(fl, pageObj);
+                    const checked = applicable && Boolean(flags[fl.key]);
+                    return `
+                        <label class="pc-switch-card ${applicable ? "" : "is-disabled"}">
+                            <input type="checkbox" ${checked ? "checked" : ""} ${applicable ? "" : "disabled"} data-flag-page="${esc(pageObj.page_name)}" data-flag-tier="${esc(editTier)}" data-flag-key="${esc(fl.key)}" />
+                            <div>
+                                <div class="pc-switch-label-row">
+                                    <span class="pc-switch-title">${esc(fl.label)}</span>
+                                    <span class="pc-switch-code pc-mono">${esc(fl.code)}</span>
+                                </div>
+                                <div class="pc-switch-hint">${esc(applicable ? fl.hint : "该工作台主单据不支持此动作")}</div>
+                            </div>
+                        </label>
+                    `;
+                }).join("");
+
+                return `
+                    <div class="pc-flag-group-card">
+                        <div class="pc-flag-group-head">
+                            <span class="pc-switch-title">${esc(fg.title)}</span>
+                            <span class="pc-scope-muted">${esc(fg.desc)}</span>
+                        </div>
+                        <div class="pc-flag-group-grid">${cards}</div>
+                    </div>
+                `;
+            }).join("");
+
+            const compareTierSwitcher = viewMode === "compare"
+                ? `
+                    <div class="ashan-segmented-control" role="group" aria-label="切换编辑岗位">
+                        <button type="button" class="ashan-segment-btn ${editTier === "staff" ? "active" : ""}" data-drawer-tier-page="${esc(pageObj.page_name)}" data-drawer-tier="staff">员工岗</button>
+                        <button type="button" class="ashan-segment-btn ${editTier === "manager" ? "active" : ""}" data-drawer-tier-page="${esc(pageObj.page_name)}" data-drawer-tier="manager">管理岗</button>
+                    </div>
+                `
+                : "";
+
+            const unionGrid = unionRows.length
+                ? `<div class="pc-union-grid">${unionRows.map((u) => `
+                    <div class="pc-union-card">
+                        <div class="pc-cell-primary pc-mono">${esc(u.dt)}</div>
+                        <div class="pc-union-caps">${esc(u.summary)}</div>
+                        <div class="pc-scope-muted">授权来源页: ${esc(u.sources.length ? u.sources.join("、") : "无")}</div>
+                    </div>
+                `).join("")}</div>`
+                : `<div class="pc-scope-muted">该页面为工作台聚合页面, 不直接写入独立单据 Custom DocPerm</div>`;
+
+            return `
+                <div class="pc-detail-panel">
+                    <div class="pc-detail-head">
+                        <div class="pc-detail-title-wrap">
+                            <span class="pc-cell-primary">${esc(pageObj.title || pageObj.page_name)} · 14 项原生细粒度配置</span>
+                            <span class="ashan-status-badge ashan-status-blue">正在编辑: ${esc(tierTitle)}</span>
+                            ${compareTierSwitcher}
+                        </div>
+                        <div class="pc-btn-row">
+                            <button type="button" class="pc-link-btn" data-quick-toggle-export="${esc(pageObj.page_name)}:${esc(editTier)}">${flags.export ? "一键关闭导出" : "一键仅开导出"}</button>
+                            <button type="button" class="pc-link-btn" data-toggle-expand="${esc(pageObj.page_name)}">收起明细</button>
+                        </div>
+                    </div>
+                    <div class="pc-detail-grid">${groupCards}</div>
+                    <div class="pc-union-box">
+                        <div class="pc-cell-primary">工作台与底层 Custom DocPerm 联动预览 · ${esc(tierTitle)}</div>
+                        <div class="pc-scope-muted">工作台按钮与后端接口按上方 14 项独立拦截, 关联原生 DocType 取同岗位各页面并集同步写入 Custom DocPerm。</div>
+                        ${unionGrid}
+                    </div>
+                </div>
+            `;
         }
 
         renderMatrixRows() {
             const g = this.state.workingGroup;
+            const $thead = this.$root.find("#pc-gd-p-thead");
             const $tbody = this.$root.find("#pc-gd-p-tbody");
+            const $domSel = this.$root.find("#pc-m-domain");
             if (!g) {
                 $tbody.empty();
                 return;
             }
 
+            if ($domSel.find("option").length <= 1 && this.state.pages.length) {
+                const domains = Array.from(new Set(this.state.pages.map((p) => p.domain).filter(Boolean)));
+                $domSel.html(`<option value="">全部业务域</option>` + domains.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join(""));
+                if (this.state.matrixDomainFilter) $domSel.val(this.state.matrixDomainFilter);
+            }
+
+            const viewMode = this.state.matrixViewMode || "staff";
+            this.$root.find("[data-matrix-view]").each((_, el) => {
+                const mv = String($(el).attr("data-matrix-view") || "");
+                const isAct = mv === viewMode;
+                $(el).toggleClass("active", isAct).attr("aria-pressed", isAct ? "true" : "false");
+            });
+
+            if (viewMode === "compare") {
+                $thead.html(`
+                    <tr>
+                        <th class="pc-col-page">工作台与联动单据</th>
+                        <th class="pc-col-cmp-caps">员工/操作岗能力摘要</th>
+                        <th class="pc-col-cmp-caps">管理岗能力摘要</th>
+                        <th class="pc-col-diff">双岗差异提示</th>
+                        <th class="pc-col-ops">明细</th>
+                    </tr>
+                `);
+            } else {
+                const tierLabel = viewMode === "manager" ? "管理岗" : "员工/操作岗";
+                $thead.html(`
+                    <tr>
+                        <th class="pc-col-page">工作台与联动单据</th>
+                        <th class="pc-col-preset">${esc(tierLabel)}快捷预设 · 均不捆绑导出</th>
+                        <th class="pc-col-caps">4 大能力实时状态 · 点击芯片展开精调</th>
+                        <th class="pc-col-diff">双岗差异提示</th>
+                        <th class="pc-col-ops">明细</th>
+                    </tr>
+                `);
+            }
+
+            const q = String(this.state.matrixSearch || "").trim().toLowerCase();
+            const domFilter = String(this.state.matrixDomainFilter || "");
+
             const rows = this.state.pages.filter((pg) => {
-                if (!this.state.onlyEnabledPages) return true;
+                if (domFilter && pg.domain !== domFilter) return false;
+                if (q) {
+                    const dts = Array.isArray(pg.doctypes) ? pg.doctypes.join(" ") : "";
+                    const hay = `${pg.title || ""} ${pg.page_name || ""} ${pg.domain || ""} ${dts}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
                 const p = this.getPermForPage(g, pg.page_name);
-                return p.staff > 0 || p.manager > 0;
+                if (this.state.onlyEnabledPages && p.staff === 0 && p.manager === 0) return false;
+                if (this.state.onlyDiffPages) {
+                    const diff = this.computeDiffInfo(g, pg);
+                    if (diff.tone === "is-muted") return false;
+                }
+                return true;
             });
 
             if (!rows.length) {
-                $tbody.html(`<tr><td colspan="4" class="pc-empty-cell">当前筛选条件下暂无已授权工作台页面</td></tr>`);
+                $tbody.html(`<tr><td colspan="5" class="pc-empty-cell">当前筛选条件下暂无匹配工作台页面</td></tr>`);
+                this.renderMatrixUnionFooter(g);
                 return;
             }
 
-            const html = rows.map((pg) => {
+            const htmlParts = [];
+            rows.forEach((pg) => {
                 const perm = this.getPermForPage(g, pg.page_name);
                 const diff = this.computeDiffInfo(g, pg);
-                return `
-                    <tr>
-                        <td>
-                            <div class="pc-cell-primary">${esc(pg.title || pg.page_name)}</div>
-                            <div class="pc-cell-secondary">${esc(pg.domain || "其他业务")} · <span class="pc-mono">${esc(pg.page_name)}</span></div>
-                        </td>
-                        <td>${this.renderTierGroupHtml(pg.page_name, "staff", perm.staff)}</td>
-                        <td>${this.renderTierGroupHtml(pg.page_name, "manager", perm.manager)}</td>
-                        <td><div class="pc-diff-note ${diff.tone}">${esc(diff.text)}</div></td>
-                    </tr>
+                const isExp = this.state.expandedPages.has(pg.page_name);
+                const dtsText = Array.isArray(pg.doctypes) && pg.doctypes.length ? pg.doctypes.join(", ") : "无直接主单据";
+                const pageCell = `
+                    <div class="pc-cell-primary">${esc(pg.title || pg.page_name)}</div>
+                    <div class="pc-cell-secondary">${esc(pg.domain || "其他业务")} · <span class="pc-mono">${esc(pg.page_name)}</span></div>
+                    <div class="pc-cell-secondary">联动: <span class="pc-mono">${esc(dtsText)}</span></div>
                 `;
-            }).join("");
-            $tbody.html(html);
+
+                if (viewMode === "compare") {
+                    const stfPreset = matchesPreset(perm.staff_flags, pg);
+                    const mgrPreset = matchesPreset(perm.manager_flags, pg);
+                    htmlParts.push(`
+                        <tr class="${isExp ? "pc-row-expanded" : ""}">
+                            <td>${pageCell}</td>
+                            <td>
+                                <div class="pc-cmp-preset-line">预设: ${esc(PRESET_LABEL_MAP[stfPreset] || "自定义")}</div>
+                                ${this.renderCapabilityChipsHtml(pg, "staff", perm.staff_flags)}
+                            </td>
+                            <td>
+                                <div class="pc-cmp-preset-line">预设: ${esc(PRESET_LABEL_MAP[mgrPreset] || "自定义")}</div>
+                                ${this.renderCapabilityChipsHtml(pg, "manager", perm.manager_flags)}
+                            </td>
+                            <td><div class="pc-diff-note ${diff.tone}">${esc(diff.text)}</div></td>
+                            <td class="pc-col-right">
+                                <button type="button" class="pc-link-btn" data-toggle-expand="${esc(pg.page_name)}">${isExp ? "收起" : "精调14项"}</button>
+                            </td>
+                        </tr>
+                    `);
+                } else {
+                    const flags = viewMode === "manager" ? perm.manager_flags : perm.staff_flags;
+                    htmlParts.push(`
+                        <tr class="${isExp ? "pc-row-expanded" : ""}">
+                            <td>${pageCell}</td>
+                            <td>${this.renderPresetGroupHtml(pg, viewMode, flags)}</td>
+                            <td>${this.renderCapabilityChipsHtml(pg, viewMode, flags)}</td>
+                            <td><div class="pc-diff-note ${diff.tone}">${esc(diff.text)}</div></td>
+                            <td class="pc-col-right">
+                                <button type="button" class="pc-link-btn" data-toggle-expand="${esc(pg.page_name)}">${isExp ? "收起" : "精调14项"}</button>
+                            </td>
+                        </tr>
+                    `);
+                }
+
+                if (isExp) {
+                    htmlParts.push(`
+                        <tr class="pc-detail-row">
+                            <td colspan="5">${this.renderExpandedDrawerHtml(g, pg, perm)}</td>
+                        </tr>
+                    `);
+                }
+            });
+
+            $tbody.html(htmlParts.join(""));
+            this.renderMatrixUnionFooter(g);
+        }
+
+        renderMatrixUnionFooter(g) {
+            const $cnt = this.$root.find("#pc-matrix-summary-counts");
+            const $grid = this.$root.find("#pc-docperm-union-preview");
+            if (!$cnt.length || !$grid.length) return;
+
+            let stfOn = 0;
+            let mgrOn = 0;
+            let stfExp = 0;
+            this.state.pages.forEach((pg) => {
+                const perm = this.getPermForPage(g, pg.page_name);
+                if (perm.staff_flags.read) stfOn += 1;
+                if (perm.manager_flags.read) mgrOn += 1;
+                if (perm.staff_flags.export) stfExp += 1;
+            });
+            $cnt.text(`员工岗 ${stfOn}/${this.state.pages.length} 页 · 可导出 ${stfExp} 页 ｜ 管理岗 ${mgrOn}/${this.state.pages.length} 页`);
+
+            const targetTier = this.state.matrixViewMode === "manager" ? "manager" : "staff";
+            const tierLabel = targetTier === "manager" ? "管理岗" : "员工岗";
+            const keyDoctypes = ["Material Request", "Purchase Order", "Purchase Invoice"];
+            const cards = this.computeDocTypeUnionForGroupTier(g, targetTier, keyDoctypes);
+            $grid.html(cards.map((c) => `
+                <div class="pc-union-card">
+                    <div class="pc-policy-card-head">
+                        <span class="pc-cell-primary pc-mono">${esc(c.dt)}</span>
+                        <span class="pc-scope-muted">${esc(tierLabel)}</span>
+                    </div>
+                    <div class="pc-union-caps">${esc(c.summary)}</div>
+                    <div class="pc-scope-muted">来源页: ${esc(c.sources.length ? c.sources.join("、") : "无")}</div>
+                </div>
+            `).join(""));
         }
 
         renderTechMap() {
@@ -1286,10 +2047,12 @@
                 return ws.title || ws.name || "";
             }).filter(Boolean);
 
+            const stfConf = groupAllowsConfidentialForTier(g, "staff") ? "是" : "否";
+            const mgrConf = groupAllowsConfidentialForTier(g, "manager") ? "是" : "否";
             const lines = [
                 `管理岗 Role Profile: ${mgrProfile}`,
                 `员工岗 Role Profile: ${stfProfile}`,
-                `受限白名单放行: ${Number(g.allow_confidential) ? "已启用" : "未启用"}`,
+                `高权限受限单据可见: 员工岗 ${stfConf} / 管理岗 ${mgrConf}`,
                 `库存台账脱敏策略: ${Number(g.mask_stock_amount) ? "仅看数量" : "显示单价与金额"}`,
                 `已授权页面总数: ${enabledPages.length} 页`,
                 enabledPages.length ? `授权页面列表: ${enabledPages.join(", ")}` : "授权页面列表: 无",
@@ -1309,12 +2072,16 @@
                 return;
             }
 
+            const stfConf = Boolean(Number(g.allow_confidential_staff !== undefined ? g.allow_confidential_staff : g.allow_confidential));
+            const mgrConf = Boolean(Number(g.allow_confidential_manager !== undefined ? g.allow_confidential_manager : g.allow_confidential));
             const payload = {
                 name: g.name || "",
                 group_name: groupName,
                 is_active: g.is_active === undefined ? 1 : Number(Boolean(Number(g.is_active))),
                 description: String(g.description || "").trim(),
-                allow_confidential: Number(Boolean(Number(g.allow_confidential))),
+                allow_confidential: (stfConf || mgrConf) ? 1 : 0,
+                allow_confidential_staff: stfConf ? 1 : 0,
+                allow_confidential_manager: mgrConf ? 1 : 0,
                 mask_stock_amount: Number(Boolean(Number(g.mask_stock_amount))),
                 perms: g.perms || {},
                 members: (g.members || []).map((m) => ({
@@ -1852,7 +2619,7 @@
             this.state.drawerAssignments.forEach((tier, gId) => {
                 const g = this.state.groups.find((x) => x.name === gId);
                 if (!g) return;
-                if (Number(g.allow_confidential)) allowConf = true;
+                if (groupAllowsConfidentialForTier(g, tier)) allowConf = true;
                 this.state.pages.forEach((pg) => {
                     const perm = this.getPermForPage(g, pg.page_name);
                     const lvl = tier === "manager" ? perm.manager : perm.staff;

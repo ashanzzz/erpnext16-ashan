@@ -303,8 +303,14 @@ def boot_session(bootinfo):
 
     bootinfo.ashan_is_system_manager = is_system_manager
     bootinfo.ashan_home_route = home_route
-    from ashan_cn_procurement.services.authorization_service import can_manage_bill_folding
+    from ashan_cn_procurement.services.authorization_service import (
+        can_manage_bill_folding,
+        can_view_confidential_expenses,
+        get_user_all_page_capabilities,
+    )
     bootinfo.ashan_can_manage_bill_folding = can_manage_bill_folding(user)
+    bootinfo.ashan_can_view_confidential = can_view_confidential_expenses(user)
+    bootinfo.ashan_page_capabilities = get_user_all_page_capabilities(user)
 
     if user and user != "Guest":
         from ashan_cn_procurement.services.work_context_service import get_work_context
