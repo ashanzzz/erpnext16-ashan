@@ -2,6 +2,17 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.8] - 2026-12-29
+
+### Added
+- **ERPNext 16 原生 14 项细粒度权限矩阵与「制单 / 导出」彻底解耦**：
+  - 将权限中心与 `authorization_service.py` 从 4 档整数模式升级为 14 项原生细粒度权限位：`read / select / report / export / print / email`（查看与外发）、`create / write / submit`（制单与过账）、`delete / cancel / amend / lock`（高危回退与封账配置）、`if_owner`（仅限本人创建），彻底解耦“只读可导出”与“制单过账禁导出”，并按多页面并集精确同步至 ERPNext 原生 `Custom DocPerm`。
+  - 重构 `permission-center`「工作台与单据权限对照表」UI/UX：顶部支持在「配置: 员工/操作岗」「配置: 管理岗」「双岗对照总览」间切换；每行提供不捆绑导出的 5 档快捷预设（`禁止 / 只读 / 仅草稿 / 制单过账 / 全权`）、4 大能力摘要芯片、行内就地展开全部 14 项原生开关（含依赖保护）及底部 `Custom DocPerm` 并集联动实时试算；新增批量筛选、仅看差异、一键同步及全动作沙盒模拟。
+  - 在 `qifu-billing-workbench`、`jizhong-billing-workbench`、`stock-ledger-workbench`、`purchase-invoice-center` 前端与服务端补齐细粒度导出、打印、新建、封账动作门禁。
+- **高权限受限单据分岗策略与 `Material Request` 全链路行级隔离**：
+  - 将「高权限受限单据可见」升级为独立控制卡并拆分为 `allow_confidential_staff` 与 `allow_confidential_manager`，支持同一业务组内管理岗与员工岗独立授权（通过补丁 `v2_7.upgrade_native_14_permissions_and_restricted_docs` 平滑迁移存量组与权限 JSON）。
+  - 为 `Material Request`（物料申请）、`Purchase Order`、`Purchase Receipt` 补齐 `custom_is_restricted_doc`（高权限受限单据）字段，并在 `hooks.py` 注册 Frappe 原生 `permission_query_conditions`、`has_permission` 与 `validate` 下游自动继承钩子（`MR -> PO -> PR -> PI -> Reimbursement Request` 全链路隔离，列表、搜索、直链、侧边栏计数与工作台 KPI 同步隐藏，非高权限人员隐藏勾选框且无法篡改）。
+
 ## [2.0.7] - 2026-12-28
 
 ### Fixed

@@ -225,7 +225,7 @@ def main() -> int:
             page.screenshot(path=str(OUT_DIR / "permission_center_groups_members_1366.png"))
 
             # Sub-tab: Permission Matrix
-            print("3. Verifying 4-tier matrix sub-tab & switches...")
+            print("3. Verifying 14-flag matrix sub-tab, perspective switch, and restricted policy...")
             page.click("#pc-sub-btn-matrix")
             page.wait_for_selector("#pc-gd-p-tbody tr", timeout=10000)
             matrix_info = page.evaluate(
@@ -233,13 +233,24 @@ def main() -> int:
                     const rows = document.querySelectorAll("#pc-gd-p-tbody tr").length;
                     const confLabel = document.querySelector("#pc-card-conf-rag .ashan-toggle-card-title")?.textContent?.trim();
                     const maskLabel = document.querySelector("#pc-card-mask-stock .ashan-toggle-card-title")?.textContent?.trim();
-                    return { rows, confLabel, maskLabel };
+                    const hasSplitConf = Boolean(document.querySelector("#pc-chk-conf-staff") && document.querySelector("#pc-chk-conf-mgr"));
+                    return { rows, confLabel, maskLabel, hasSplitConf };
                 }"""
             )
             print("Matrix info:", json.dumps(matrix_info, ensure_ascii=False))
             assert matrix_info["rows"] >= 15, f"Expected >= 15 pages in matrix, got {matrix_info['rows']}"
-            assert matrix_info["confLabel"] == "可看机密费用与受限单据"
+            assert matrix_info["confLabel"] == "高权限受限单据可见"
+            assert matrix_info["hasSplitConf"] is True
             assert matrix_info["maskLabel"] == "库存台账屏蔽单价与金额"
+
+            # Expand first row and inspect 14-flag switches + perspective switching
+            page.locator("[data-toggle-expand]").first.click()
+            page.wait_for_selector(".pc-detail-panel .pc-switch-card", timeout=5000)
+            switch_count = page.locator(".pc-detail-panel .pc-switch-card").count()
+            assert switch_count == 14, f"Expected 14 native permission switches in expanded panel, got {switch_count}"
+            page.click("[data-matrix-view='compare']")
+            page.wait_for_timeout(150)
+            page.click("[data-matrix-view='staff']")
             page.screenshot(path=str(OUT_DIR / "permission_center_matrix_1366.png"))
 
             # Sub-tab: Members + Roster Picker Modal
@@ -487,8 +498,43 @@ def main() -> int:
                 finally:
                     s_ctx.close()
 
-                print("9. Testing live Purchase User block on restricted finance pages & APIs...")
+                print("9. Testing live Purchase User block on restricted finance pages & restricted Material Request isolation...")
                 ensure_temp_user(purchase_uid, "Purchase User")
+                # Pick an item belonging to Jizhong or any existing item to test restricted MR isolation
+                any_item = api_call(
+                    page,
+                    "frappe.client.get_list",
+                    {"doctype": "Item", "filters": {"is_stock_item": 1, "disabled": 0}, "fields": ["name", "stock_uom"], "limit_page_length": 1},
+                    "GET",
+                )
+                item_rows = any_item.get("data", {}).get("message") or []
+                created_restricted_mr = ""
+                if item_rows:
+                    mr_res = api_call(
+                        page,
+                        "frappe.client.insert",
+                        {
+                            "doc": {
+                                "doctype": "Material Request",
+                                "material_request_type": "Purchase",
+                                "company": "天津吉众科技有限公司",
+                                "schedule_date": "2026-12-30",
+                                "custom_is_restricted_doc": 1,
+                                "items": [
+                                    {
+                                        "item_code": item_rows[0]["name"],
+                                        "qty": 1,
+                                        "uom": item_rows[0].get("stock_uom") or "Nos",
+                                        "schedule_date": "2026-12-30",
+                                    }
+                                ],
+                            }
+                        },
+                        "POST",
+                    )
+                    if mr_res.get("ok"):
+                        created_restricted_mr = (mr_res["data"].get("message") or {}).get("name") or ""
+
                 p_ctx = browser.new_context(viewport={"width": 1366, "height": 768})
                 try:
                     p_page = p_ctx.new_page()
@@ -504,8 +550,27 @@ def main() -> int:
                     for ep, ep_args, http_m in blocked_endpoints:
                         r = api_call(p_page, ep, ep_args, http_m)
                         assert r["status"] == 403, f"Expected 403 for Purchase User calling {ep}, got {r}"
+
+                    if created_restricted_mr:
+                        mr_list = api_call(
+                            p_page,
+                            "frappe.client.get_list",
+                            {"doctype": "Material Request", "filters": {"name": created_restricted_mr}, "fields": ["name"]},
+                            "GET",
+                        )
+                        visible_mrs = mr_list.get("data", {}).get("message") or []
+                        assert not visible_mrs, f"Restricted MR {created_restricted_mr} leaked to Purchase User get_list: {visible_mrs}"
+                        mr_get = api_call(
+                            p_page,
+                            "frappe.client.get",
+                            {"doctype": "Material Request", "name": created_restricted_mr},
+                            "GET",
+                        )
+                        assert mr_get["status"] == 403, f"Expected 403 for Purchase User reading restricted MR {created_restricted_mr}, got {mr_get}"
                 finally:
                     p_ctx.close()
+                    if created_restricted_mr:
+                        api_call(page, "frappe.client.delete", {"doctype": "Material Request", "name": created_restricted_mr}, "POST")
 
                 print("10. Verifying multi-role live sidebar DOM & visible-link navigation...")
                 ensure_temp_user(accounts_uid, "Accounts User")
