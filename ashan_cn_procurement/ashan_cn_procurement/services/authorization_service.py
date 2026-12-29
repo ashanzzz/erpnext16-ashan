@@ -168,6 +168,12 @@ PERMISSION_PAGE_CATALOG: dict[str, dict[str, Any]] = {
         "module": None,
         "full_note": "含发票反审核与删除",
     },
+    "payment-entry-workbench": {
+        "domain": "财务账单",
+        "doctypes": ("Purchase Invoice", "Payment Entry"),
+        "module": None,
+        "full_note": "含付款核销与冲销",
+    },
     "tax-invoice-center": {
         "domain": "税务",
         "doctypes": ("Tax Invoice", "Tax Invoice Settings"),
@@ -179,6 +185,12 @@ PERMISSION_PAGE_CATALOG: dict[str, dict[str, Any]] = {
         "doctypes": ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"),
         "module": None,
         "full_note": "含合同修改与删单",
+    },
+    "purchase-order-workbench": {
+        "domain": "采购",
+        "doctypes": ("Material Request", "Purchase Order"),
+        "module": None,
+        "full_note": "含采购下单、修改与删单",
     },
     "procurement-flow-overview": {
         "domain": "采购",
@@ -294,6 +306,7 @@ RESTRICTED_FINANCE_PAGES = {
 FINANCE_WORKSPACE_PAGES = RESTRICTED_FINANCE_PAGES | {
     "monthly-settlement-picker",
     "purchase-invoice-center",
+    "payment-entry-workbench",
 }
 TIER_LABELS = {0: "禁止", 1: "只读", 2: "制单+导出", 3: "全权"}
 
@@ -528,6 +541,46 @@ def _resolve_pair_flags(pair: dict[str, Any] | None, tier_key: str) -> dict[str,
     if isinstance(pair.get(flags_key), dict):
         return _normalize_flags_dict(pair[flags_key])
     return _tier_int_to_flags(cint(pair.get(tier_key, 0)))
+
+
+def _resolve_group_page_pair(group_perms: dict[str, Any] | None, page_name: str) -> dict[str, Any]:
+    """Read a group's page permission pair with safe dual-read inheritance for split P2P pages.
+
+    If a newly split P2P stage page (purchase-order-workbench / payment-entry-workbench)
+    is not explicitly present in ``group_perms`` yet, safely inherit from
+    ``procurement-execution-workbench`` strictly within the matching business domain
+    without modifying or removing legacy keys (preserving instant rollback).
+    """
+    perms = group_perms if isinstance(group_perms, dict) else {}
+    if page_name in perms:
+        return perms.get(page_name) or {}
+
+    legacy_pair = perms.get("procurement-execution-workbench")
+    if not isinstance(legacy_pair, dict) or not legacy_pair:
+        return {}
+
+    if page_name == "purchase-order-workbench":
+        is_buyer_group = (
+            _resolve_pair_flags(perms.get("material-request-workbench"), "staff")["read"] == 1
+            or _resolve_pair_flags(perms.get("material-request-workbench"), "manager")["read"] == 1
+            or not any(
+                _resolve_pair_flags(perms.get(fp), tier)["read"] == 1
+                for fp in RESTRICTED_FINANCE_PAGES
+                for tier in ("staff", "manager")
+            )
+        )
+        return legacy_pair if is_buyer_group else {}
+
+    if page_name == "payment-entry-workbench":
+        is_finance_group = any(
+            _resolve_pair_flags(perms.get(fp), tier)["read"] == 1
+            for fp in FINANCE_WORKSPACE_PAGES
+            if fp != "payment-entry-workbench"
+            for tier in ("staff", "manager")
+        )
+        return legacy_pair if is_finance_group else {}
+
+    return {}
 
 
 def _group_allows_confidential_for_tier(group: dict[str, Any], tier_key: str) -> bool:
@@ -869,11 +922,18 @@ def _get_baseline_page_tier(page_name: str, user: str) -> int:
             return 2
         return 0
 
-    # 2. The 4 restricted financial workbenches strictly exclude Purchase/Stock roles.
-    if page_name in RESTRICTED_FINANCE_PAGES:
+    # 2. The 4 restricted financial workbenches + split payment page strictly exclude Purchase/Stock roles.
+    if page_name in RESTRICTED_FINANCE_PAGES or page_name == "payment-entry-workbench":
         if "Accounts Manager" in roles:
             return 3
         if "Accounts User" in roles:
+            return 2
+        return 0
+
+    if page_name == "purchase-order-workbench":
+        if "Purchase Manager" in roles:
+            return 3
+        if "Purchase User" in roles:
             return 2
         return 0
 
@@ -926,7 +986,7 @@ def get_user_page_flags(page_name: str, user: str | None = None) -> dict[str, in
     all_group_grants_if_owner = True
 
     for membership in _get_user_active_group_memberships(user):
-        pair = membership["group"]["perms"].get(page_name) or {}
+        pair = _resolve_group_page_pair(membership["group"]["perms"], page_name)
         gflags = _resolve_pair_flags(pair, membership["tier"])
         if not gflags["read"]:
             continue
@@ -1639,7 +1699,7 @@ def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
         pname = page_meta["page_name"]
         tier_roles_for_page: set[str] = set()
         for g in active_groups:
-            pair = g["perms"].get(pname) or {}
+            pair = _resolve_group_page_pair(g["perms"], pname)
             for tier_key in ("staff", "manager"):
                 flags = _resolve_pair_flags(pair, tier_key)
                 if not flags["read"]:

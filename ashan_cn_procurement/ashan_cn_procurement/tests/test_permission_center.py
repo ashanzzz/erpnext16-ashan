@@ -793,6 +793,47 @@ class TestPermissionCenterRuntime(FrappeTestCase):
         pic_py = (PAGE_DIR / "purchase_invoice_center" / "purchase_invoice_center.py").read_text(encoding="utf-8")
         self.assertIn('assert_page_access("purchase-invoice-center", "export")', pic_py)
 
+    def test_p2p_split_page_dual_read_inheritance_and_baseline_isolation(self):
+        buyer_perms = {
+            "material-request-workbench": {"staff": 2, "manager": 3},
+            "procurement-execution-workbench": {"staff": 2, "manager": 3},
+        }
+        self.assertEqual(
+            authorization_service._resolve_group_page_pair(buyer_perms, "purchase-order-workbench"),
+            {"staff": 2, "manager": 3},
+        )
+        self.assertEqual(
+            authorization_service._resolve_group_page_pair(buyer_perms, "payment-entry-workbench"),
+            {},
+        )
+
+        finance_perms = {
+            "purchase-invoice-center": {"staff": 2, "manager": 3},
+            "qifu-billing-workbench": {"staff": 1, "manager": 3},
+            "procurement-execution-workbench": {"staff": 2, "manager": 3},
+        }
+        self.assertEqual(
+            authorization_service._resolve_group_page_pair(finance_perms, "payment-entry-workbench"),
+            {"staff": 2, "manager": 3},
+        )
+        self.assertEqual(
+            authorization_service._resolve_group_page_pair(finance_perms, "purchase-order-workbench"),
+            {},
+        )
+
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase User", "Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+        ):
+            self.assertEqual(authorization_service.get_user_page_tier("purchase-order-workbench", "buyer@example.invalid"), 2)
+            self.assertEqual(authorization_service.get_user_page_tier("payment-entry-workbench", "buyer@example.invalid"), 0)
+
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Accounts Manager", "Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+        ):
+            self.assertEqual(authorization_service.get_user_page_tier("payment-entry-workbench", "acc@example.invalid"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
