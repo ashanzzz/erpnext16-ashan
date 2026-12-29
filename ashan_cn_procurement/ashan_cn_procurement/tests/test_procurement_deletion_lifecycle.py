@@ -72,15 +72,17 @@ class TestProcurementDeletionLifecycle(unittest.TestCase):
         )
         inserted_payloads = []
 
-        def fake_get_doc(payload):
-            inserted_payloads.append(payload)
-            mock_log = MagicMock()
-            return mock_log
+        def fake_get_doc(*args, **kwargs):
+            if len(args) == 1 and isinstance(args[0], dict):
+                inserted_payloads.append(args[0])
+                return MagicMock()
+            return SimpleNamespace(time_zone="Asia/Shanghai")
 
         with (
             patch.object(document_lifecycle.frappe, "session", SimpleNamespace(user="buyer@example.com")),
             patch.object(document_lifecycle.frappe, "has_permission", return_value=True),
             patch.object(document_lifecycle, "find_active_downstream_links", return_value=[]),
+            patch.object(document_lifecycle, "now_datetime", return_value="2026-12-29 21:30:00"),
             patch.object(document_lifecycle.frappe.db, "exists", return_value=True),
             patch.object(document_lifecycle.frappe, "get_doc", side_effect=fake_get_doc),
         ):
