@@ -243,12 +243,22 @@ ashan.tax.simplify_invoice_form = function(frm) {
     });
 
     // 2. 显式释放并展示受限单据、受限组、修改单据日期等核心字段
+    const canToggleRestricted = Boolean(frappe.boot && frappe.boot.ashan_can_view_confidential);
     const FIELDS_TO_SHOW = [
         "posting_date", "posting_time", "set_posting_time",
         "custom_biz_mode", "custom_invoice_type",
-        "custom_is_restricted_doc", "custom_restriction_group",
         "supplier", "bill_no", "bill_date", "items"
     ];
+    if (canToggleRestricted) {
+        FIELDS_TO_SHOW.push("custom_is_restricted_doc", "custom_restriction_group");
+    } else {
+        ["custom_is_restricted_doc", "custom_restriction_group"].forEach(f => {
+            if (frm.fields_dict[f]) {
+                frm.toggle_display(f, false);
+                frm.set_df_property(f, "hidden", 1);
+            }
+        });
+    }
     if (frm.is_new()) {
         FIELDS_TO_SHOW.push("naming_series");
     }
@@ -580,9 +590,24 @@ ashan.tax.lock_mr_origin_line_remarks = function(frm) {
     });
 };
 
+frappe.ui.form.on("Material Request", {
+    refresh: function(frm) {
+        const canRestrict = Boolean(frappe.boot && frappe.boot.ashan_can_view_confidential);
+        if (frm.fields_dict && frm.fields_dict.custom_is_restricted_doc) {
+            frm.toggle_display("custom_is_restricted_doc", canRestrict);
+            frm.set_df_property("custom_is_restricted_doc", "hidden", canRestrict ? 0 : 1);
+        }
+    }
+});
+
 frappe.ui.form.on("Purchase Order", {
     refresh: function(frm) {
         ashan.tax.lock_mr_origin_line_remarks(frm);
+        const canRestrict = Boolean(frappe.boot && frappe.boot.ashan_can_view_confidential);
+        if (frm.fields_dict["custom_is_restricted_doc"]) {
+            frm.toggle_display("custom_is_restricted_doc", canRestrict);
+            frm.set_df_property("custom_is_restricted_doc", "hidden", canRestrict ? 0 : 1);
+        }
     }
 });
 
@@ -702,6 +727,11 @@ frappe.ui.form.on("Purchase Invoice Item", {
 frappe.ui.form.on("Purchase Receipt", {
     refresh: function(frm) {
         ashan.tax.lock_mr_origin_line_remarks(frm);
+        const canRestrict = Boolean(frappe.boot && frappe.boot.ashan_can_view_confidential);
+        if (frm.fields_dict["custom_is_restricted_doc"]) {
+            frm.toggle_display("custom_is_restricted_doc", canRestrict);
+            frm.set_df_property("custom_is_restricted_doc", "hidden", canRestrict ? 0 : 1);
+        }
         if (!frm || frm.is_new() || frm.doc.docstatus !== 1) return;
         const hasUnbilled = (frm.doc.items || []).some((it) => (flt(it.amount) - flt(it.billed_amt)) > 0.01);
         if (!hasUnbilled || cint(frm.doc.custom_no_invoice_supplier) === 1) return;

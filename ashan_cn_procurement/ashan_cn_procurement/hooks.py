@@ -59,6 +59,7 @@ extend_bootinfo = "ashan_cn_procurement.boot.boot_session"
 role_home_page = ROLE_HOME_PAGE
 
 doctype_js = {
+    "Material Request": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Order": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Receipt": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Invoice": "public/js/purchase_invoice_tax_calculator.js",
@@ -83,7 +84,8 @@ doc_events = {
         "validate": [
             "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
             "ashan_cn_procurement.overrides.document_details.update_doc_details",
-            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks"
+            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+            "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
         ],
         "on_cancel": "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
         "on_trash": [
@@ -95,7 +97,8 @@ doc_events = {
         "validate": [
             "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
             "ashan_cn_procurement.overrides.document_details.update_doc_details",
-            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks"
+            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+            "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
         ],
         "on_cancel": "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
         "on_trash": [
@@ -108,7 +111,8 @@ doc_events = {
             "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
             "ashan_cn_procurement.services.line_tax_normalize.normalize_receipt_taxes",
             "ashan_cn_procurement.overrides.document_details.update_doc_details",
-            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks"
+            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+            "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
         ],
         "on_submit": "ashan_cn_procurement.services.procurement_picker_service.on_purchase_receipt_no_invoice_trigger",
         "on_update_after_submit": "ashan_cn_procurement.services.procurement_picker_service.on_purchase_receipt_no_invoice_trigger",
@@ -126,7 +130,8 @@ doc_events = {
         ],
         "validate": [
             "ashan_cn_procurement.overrides.purchase_invoice_tax.validate_purchase_invoice_taxes",
-            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks"
+            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+            "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
         ],
         "after_insert": "ashan_cn_procurement.services.tax_invoice_matcher.on_purchase_invoice_change",
         "on_update": "ashan_cn_procurement.services.tax_invoice_matcher.on_purchase_invoice_change",
@@ -153,7 +158,8 @@ doc_events = {
         "validate": [
             "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
             "ashan_cn_procurement.overrides.document_details.update_doc_details",
-            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks"
+            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+            "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
         ],
         "on_cancel": "ashan_cn_procurement.overrides.procurement_closing.validate_procurement_period_not_locked",
         "on_trash": [
@@ -167,8 +173,14 @@ doc_events = {
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
     },
     "Stock Entry": {
-        "validate": "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+        "validate": [
+            "ashan_cn_procurement.services.line_remark_guard.ensure_line_remarks",
+            "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
+        ],
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
+    },
+    "Delivery Note": {
+        "validate": "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag"
     },
     "Journal Entry": {
         "on_submit": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_journal_entry",
@@ -178,6 +190,28 @@ doc_events = {
     "Vehicle": {
         "on_update": "ashan_cn_procurement.overrides.vehicle_sync.on_vehicle_update"
     }
+}
+
+permission_query_conditions = {
+    "Material Request": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Purchase Order": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Purchase Receipt": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Purchase Invoice": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Reimbursement Request": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Stock Entry": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Delivery Note": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Item": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+}
+
+has_permission = {
+    "Material Request": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Purchase Order": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Purchase Receipt": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Purchase Invoice": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Reimbursement Request": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Stock Entry": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Delivery Note": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Item": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
 }
 
 scheduler_events = {

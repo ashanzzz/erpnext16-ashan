@@ -198,6 +198,12 @@ class PurchaseInvoiceCenter {
             </div>
         `);
         this.page.main.append(this.$wrapper);
+        const picCaps = (frappe.boot && frappe.boot.ashan_page_capabilities && frappe.boot.ashan_page_capabilities["purchase-invoice-center"]) || null;
+        if (picCaps) {
+            if (!picCaps.export) this.$wrapper.find("#pic-btn-export-excel").hide();
+            if (!picCaps.print) this.$wrapper.find("#pic-btn-print-list").hide();
+            if (!picCaps.create && !picCaps.write) this.$wrapper.find("#pic-btn-batch-settle").hide();
+        }
 
         if (window.AshanUI && typeof AshanUI.bindHoverTooltip === "function") {
             AshanUI.bindHoverTooltip(this.$wrapper, {

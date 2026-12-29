@@ -767,6 +767,28 @@ class TestPermissionCenterRuntime(FrappeTestCase):
             authorization_service.inherit_restricted_doc_flag(po_doc)
             self.assertEqual(po_doc.custom_is_restricted_doc, 1)
 
+    def test_hooks_register_restricted_doc_guards_and_pic_export_gate(self):
+        hooks_src = (PKG / "hooks.py").read_text(encoding="utf-8")
+        self.assertIn("permission_query_conditions", hooks_src)
+        self.assertIn("has_permission", hooks_src)
+        self.assertIn("restricted_doc_permission_query_conditions", hooks_src)
+        self.assertIn("has_restricted_doc_permission", hooks_src)
+        self.assertIn("inherit_restricted_doc_flag", hooks_src)
+        for dt in (
+            "Material Request",
+            "Purchase Order",
+            "Purchase Receipt",
+            "Purchase Invoice",
+            "Reimbursement Request",
+            "Stock Entry",
+            "Delivery Note",
+            "Item",
+        ):
+            self.assertIn(f'"{dt}"', hooks_src)
+
+        pic_py = (PAGE_DIR / "purchase_invoice_center" / "purchase_invoice_center.py").read_text(encoding="utf-8")
+        self.assertIn('assert_page_access("purchase-invoice-center", "export")', pic_py)
+
 
 if __name__ == "__main__":
     unittest.main()
