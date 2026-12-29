@@ -2,6 +2,17 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.0.9] - 2026-12-29
+
+### Changed
+- **Phase 0 采购流程基线固化、权限驱动删单留痕与合同入口暂缓关闭（#158–#161）**：
+  - **暂缓隐藏「采购合同」菜单入口**：从 `home.json` 侧边栏与 `install_unified_business_sidebar` 同步移除 `采购合同 (contract-workbench)` 入口（74 → 73 项），保留底层 `Procurement Contract` 表结构与修复后的 `contract_service.py`（消除非标 `docstatus=0` 改写与 `term_amt` `NameError`）待后续启用。
+  - **对齐权限驱动的物理删单与修改修订规则**：
+    - 草稿单据（`docstatus=0`）保持自由修改与物理删除；
+    - 改造 `overrides/document_lifecycle.py` 与 `services/procurement_picker_service.py`：已提交/已作废单据**存在下级关联单据时严禁直接删除**（前端 `procurement_workbench.js` 同步移除危险级联连带删单按钮并默认 `cascade=0`）；**无下级关联单据且在权限中心拥有该单据 `delete` 权限时**，允许撤回并物理删除，同时自动向 `Ashan Doc Map Log`（`action="Remove"`）写入完整删除审计留痕方便追踪；
+    - 为 `update_quick_material_request` 补齐已提交且无下级关联单据的就地修改与重新提交支持（并与 `PO/PR/PI` 对齐下游 `docstatus < 2` 锁定口径）。
+  - **安全收口**：`procurement_flow_overview_service.py` 入口强制拦截未登录 `Guest` 调用；`Procurement Management` Workspace 收口为 `public=0` + 业务角色限制并统一文案 `⑤整算申请`。
+
 ## [2.0.8] - 2026-12-29
 
 ### Added
