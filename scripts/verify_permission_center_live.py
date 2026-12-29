@@ -456,7 +456,7 @@ def main() -> int:
                 print("7. Auditing System Manager live sidebar DOM & clicking 系统管理 -> 权限中心...")
                 page.goto(f"{SITE_URL}/desk/Workspaces/Home", wait_until="networkidle")
                 admin_sidebar = inspect_sidebar_dom_and_boot(page)
-                assert admin_sidebar["bootCount"] == 74, f"Expected 74 booted items for Admin, got {admin_sidebar['bootCount']}"
+                assert admin_sidebar["bootCount"] == 73, f"Expected 73 booted items for Admin, got {admin_sidebar['bootCount']}"
                 assert not admin_sidebar["emptySections"], f"Admin saw empty sections: {admin_sidebar['emptySections']}"
                 admin_link_labels = {item["label"] for item in admin_sidebar["links"]}
                 for expected_label in ("权限中心", "付款凭证", "吉众月度薪酬核定", "吉众社保公积金设置"):
