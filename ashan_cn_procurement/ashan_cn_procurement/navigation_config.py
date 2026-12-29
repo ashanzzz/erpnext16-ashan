@@ -39,3 +39,51 @@ def resolve_login_home_route(roles, user: str | None = None) -> str:
     if role_set.intersection({"Oil Card Operator", "Oil Card Manager", "油卡操作员", "油卡管理员"}):
         return "/desk/oil-card-ledger"
     return "/desk/Workspaces/Home"
+
+
+DEFAULT_PROCUREMENT_P2P_FLAGS: dict[str, bool] = {
+    "overview_readonly_v2": False,
+    "stage_po_workbench": False,
+    "stage_gr_return": False,
+    "stage_pi_center_split": False,
+    "stage_rr_pay_split": False,
+}
+
+
+def get_procurement_p2p_flags(raw_flags=None) -> dict[str, bool]:
+    """Return merged P2P feature flags with safe False defaults for instant rollback."""
+    flags = dict(DEFAULT_PROCUREMENT_P2P_FLAGS)
+    if isinstance(raw_flags, dict):
+        for key in flags:
+            if key in raw_flags:
+                val = raw_flags[key]
+                if isinstance(val, str):
+                    flags[key] = val.strip().lower() in {"1", "true", "yes", "on"}
+                else:
+                    flags[key] = bool(val)
+    return flags
+
+
+def resolve_procurement_stage_route(stage_key: str, raw_flags=None) -> list[str]:
+    """Resolve Desk route parts for one procurement stage based on active P2P feature flags."""
+    flags = get_procurement_p2p_flags(raw_flags)
+    key = str(stage_key or "").strip().lower()
+    mapping = {
+        "mr": ["material-request-workbench"],
+        "item_to_mr": ["material-request-workbench"],
+        "po": ["purchase-order-workbench"] if flags["stage_po_workbench"] else ["procurement-execution-workbench", "mr_to_po"],
+        "mr_to_po": ["purchase-order-workbench"] if flags["stage_po_workbench"] else ["procurement-execution-workbench", "mr_to_po"],
+        "pr": ["material-receipt-workbench"],
+        "po_to_pr": ["material-receipt-workbench"],
+        "pi": ["purchase-invoice-center"] if flags["stage_pi_center_split"] else ["procurement-execution-workbench", "pr_to_pi"],
+        "pr_to_pi": ["purchase-invoice-center"] if flags["stage_pi_center_split"] else ["procurement-execution-workbench", "pr_to_pi"],
+        "rr": ["reimbursement-picker"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_rr"],
+        "pi_to_rr": ["reimbursement-picker"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_rr"],
+        "pe": ["payment-entry-workbench"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_pay"],
+        "pi_to_pay": ["payment-entry-workbench"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_pay"],
+        "monthly": ["monthly-settlement-picker"],
+        "reim": ["reimbursement-picker"],
+        "wire": ["wire-transfer-picker"],
+        "stock_issue": ["stock-issue-workbench"],
+    }
+    return list(mapping.get(key, []))

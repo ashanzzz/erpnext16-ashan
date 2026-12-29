@@ -8,7 +8,12 @@ import frappe
 
 from ashan_cn_procurement import boot, hooks
 from ashan_cn_procurement.boot import _prune_empty_sections
-from ashan_cn_procurement.navigation_config import resolve_login_home_route
+from ashan_cn_procurement.navigation_config import (
+    DEFAULT_PROCUREMENT_P2P_FLAGS,
+    get_procurement_p2p_flags,
+    resolve_login_home_route,
+    resolve_procurement_stage_route,
+)
 from ashan_cn_procurement.patches.v2_4 import install_unified_business_sidebar
 from ashan_cn_procurement.services import authorization_service
 
@@ -55,6 +60,21 @@ class TestBusinessNavigationV2(TestCase):
             resolve_login_home_route(["HR User"]),
             "/desk/Workspaces/Home",
         )
+
+    def test_p2p_feature_flags_default_off_and_route_resolution(self):
+        defaults = get_procurement_p2p_flags()
+        self.assertEqual(defaults, DEFAULT_PROCUREMENT_P2P_FLAGS)
+        self.assertFalse(any(defaults.values()))
+        self.assertEqual(resolve_procurement_stage_route("po"), ["procurement-execution-workbench", "mr_to_po"])
+        self.assertEqual(resolve_procurement_stage_route("pi"), ["procurement-execution-workbench", "pr_to_pi"])
+        self.assertEqual(resolve_procurement_stage_route("rr"), ["procurement-execution-workbench", "pi_to_rr"])
+        self.assertEqual(resolve_procurement_stage_route("pe"), ["procurement-execution-workbench", "pi_to_pay"])
+
+        enabled = {"stage_po_workbench": "1", "stage_pi_center_split": True, "stage_rr_pay_split": 1}
+        self.assertEqual(resolve_procurement_stage_route("po", enabled), ["purchase-order-workbench"])
+        self.assertEqual(resolve_procurement_stage_route("pi", enabled), ["purchase-invoice-center"])
+        self.assertEqual(resolve_procurement_stage_route("rr", enabled), ["reimbursement-picker"])
+        self.assertEqual(resolve_procurement_stage_route("pe", enabled), ["payment-entry-workbench"])
 
     def test_procurement_and_reimbursement_form_scripts_are_not_global(self):
         global_js = set(hooks.app_include_js)
@@ -196,6 +216,7 @@ class TestBusinessNavigationV2(TestCase):
         self.assertIn("吉众社保公积金设置", admin_labels)
         self.assertNotIn("采购合同", admin_labels)
         self.assertEqual(len(admin_sb["items"]), 73)
+        self.assertEqual(admin_boot.ashan_procurement_p2p_flags, DEFAULT_PROCUREMENT_P2P_FLAGS)
 
         # 2. Oil Card Operator: Home hidden, 系统管理 & 权限中心 pruned, zero empty sections, no Holiday Calendar
         oil_boot = frappe._dict(

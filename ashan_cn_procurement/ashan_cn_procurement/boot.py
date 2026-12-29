@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import frappe
 
-from ashan_cn_procurement.navigation_config import resolve_login_home_route
+from ashan_cn_procurement.navigation_config import (
+    get_procurement_p2p_flags,
+    resolve_login_home_route,
+)
 
 
 BUSINESS_SIDEBAR_NAMES = {
@@ -37,6 +40,7 @@ PAGE_READ_DOCTYPES = {
         "Purchase Invoice",
     ),
     "material-request-workbench": ("Material Request",),
+    "purchase-order-workbench": ("Material Request", "Purchase Order"),
     "procurement-execution-workbench": (
         "Material Request",
         "Purchase Order",
@@ -53,6 +57,7 @@ PAGE_READ_DOCTYPES = {
     "wire-transfer-picker": ("Purchase Invoice", "Payment Entry"),
     "reimbursement-picker": ("Reimbursement Request",),
     "purchase-invoice-center": ("Purchase Invoice",),
+    "payment-entry-workbench": ("Purchase Invoice", "Payment Entry"),
     "stock-issue-workbench": ("Stock Entry",),
     "stock-ledger-workbench": ("Stock Entry",),
     "qifu-billing-workbench": ("Purchase Invoice", "Reimbursement Request", "Payment Entry"),
@@ -115,6 +120,11 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
     if link_type == "Page":
         if link_to == "permission-center":
             return is_system_manager
+        p2p_flags = get_procurement_p2p_flags(getattr(frappe, "conf", None) and frappe.conf.get("ashan_procurement_p2p_flags"))
+        if link_to == "purchase-order-workbench" and not p2p_flags["stage_po_workbench"]:
+            return False
+        if link_to == "payment-entry-workbench" and not p2p_flags["stage_rr_pay_split"]:
+            return False
         from ashan_cn_procurement.services.authorization_service import (
             can_access_page,
             can_module_access,
@@ -303,6 +313,9 @@ def boot_session(bootinfo):
 
     bootinfo.ashan_is_system_manager = is_system_manager
     bootinfo.ashan_home_route = home_route
+    bootinfo.ashan_procurement_p2p_flags = get_procurement_p2p_flags(
+        getattr(frappe, "conf", None) and frappe.conf.get("ashan_procurement_p2p_flags")
+    )
     from ashan_cn_procurement.services.authorization_service import (
         can_manage_bill_folding,
         can_view_confidential_expenses,
