@@ -366,7 +366,6 @@
 
                 drawerPersonKey: "",
                 drawerAssignments: new Map(),
-                drawerScopeMode: "single",
                 drawerScopeCompanies: [],
 
                 loading: false,
@@ -433,7 +432,7 @@
                                 <h1 class="pc-page-title">权限中心</h1>
                                 <span class="pc-stat-summary" id="pc-hdr-stats">0 个权限组 · 0 名启用账号</span>
                             </div>
-                            <p class="pc-header-subtitle">统一管理业务权限组成员、管理岗与员工岗四档矩阵、多组叠加及单/多公司数据范围。</p>
+                            <p class="pc-header-subtitle">统一管理业务权限组成员、管理岗与员工岗 14 项原生细粒度权限、高权限受限单据、多组叠加及公司数据范围。</p>
                         </div>
                         <div class="pc-header-actions">
                             <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-open-sandbox">权限沙盒验证</button>
@@ -736,9 +735,9 @@
                                 <div class="pc-drawer-section">
                                     <div class="pc-drawer-section-head">
                                         <span class="pc-section-title">公司数据范围</span>
-                                        <div class="ashan-tier-seg-group" role="group" aria-label="公司数据范围模式">
-                                            <button type="button" class="ashan-tier-seg-btn is-active" id="pc-dr-comp-single" data-scope-mode="single" aria-pressed="true">单公司</button>
-                                            <button type="button" class="ashan-tier-seg-btn" id="pc-dr-comp-multi" data-scope-mode="multi" aria-pressed="false">多公司</button>
+                                        <div class="pc-btn-row">
+                                            <span class="ashan-status-badge ashan-status-gray" id="pc-dr-comp-badge">待设公司</span>
+                                            <button type="button" class="pc-link-btn" id="pc-dr-comp-toggle-all">全选</button>
                                         </div>
                                     </div>
                                     <div class="pc-drawer-box" id="pc-dr-comp-list"></div>
@@ -1101,21 +1100,21 @@
                     self.renderPersonDrawerSummary();
                 }
             });
-            $r.on("click.permission_center", "[data-scope-mode]", function () {
-                const mode = String($(this).attr("data-scope-mode") || "single");
-                self.setDrawerScopeMode(mode);
+            $r.on("click.permission_center", "#pc-dr-comp-toggle-all", () => {
+                const allNames = this.state.companies.map((c) => c.name).filter(Boolean);
+                const allSelected = allNames.length > 0 && allNames.every((n) => this.state.drawerScopeCompanies.includes(n));
+                this.state.drawerScopeCompanies = allSelected ? [] : allNames;
+                this.renderPersonDrawerCompanies();
+                this.renderPersonDrawerSummary();
             });
             $r.on("change.permission_center", ".pc-dr-comp-input", function () {
                 const comp = String($(this).val() || "");
                 if (!comp) return;
-                if (self.state.drawerScopeMode === "single") {
-                    self.state.drawerScopeCompanies = [comp];
-                } else {
-                    const next = new Set(self.state.drawerScopeCompanies);
-                    if (this.checked) next.add(comp);
-                    else next.delete(comp);
-                    self.state.drawerScopeCompanies = Array.from(next);
-                }
+                const next = new Set(self.state.drawerScopeCompanies);
+                if (this.checked) next.add(comp);
+                else next.delete(comp);
+                self.state.drawerScopeCompanies = Array.from(next);
+                self.renderPersonDrawerCompanies();
                 self.renderPersonDrawerSummary();
             });
             $r.on("click.permission_center", "#pc-btn-dr-test", () => {
@@ -1301,7 +1300,7 @@
             this.$root.find("#pc-tabbar-hint").text(
                 isGroups
                     ? "选择左侧权限组以维护组内成员及岗位权限矩阵"
-                    : "查看员工叠加权限组并按人配置单/多公司数据范围"
+                    : "查看员工叠加权限组并直接勾选所属公司数据范围"
             );
             if (isGroups) {
                 this.renderGroupList();
@@ -2517,7 +2516,6 @@
 
             const scopes = Array.isArray(p.scope_companies) ? [...p.scope_companies] : [];
             this.state.drawerScopeCompanies = scopes;
-            this.state.drawerScopeMode = scopes.length > 1 ? "multi" : "single";
 
             this.renderPersonDrawerGroups();
             this.renderPersonDrawerCompanies();
@@ -2527,20 +2525,6 @@
 
         closePersonDrawer() {
             this.$root.find("#pc-person-drawer").removeClass("is-open").attr("aria-hidden", "true");
-        }
-
-        setDrawerScopeMode(mode) {
-            const nextMode = mode === "multi" ? "multi" : "single";
-            this.state.drawerScopeMode = nextMode;
-            if (nextMode === "single" && this.state.drawerScopeCompanies.length > 1) {
-                const p = this.findPerson(this.state.drawerPersonKey);
-                const preferred = p && p.hr_company && this.state.drawerScopeCompanies.includes(p.hr_company)
-                    ? p.hr_company
-                    : this.state.drawerScopeCompanies[0];
-                this.state.drawerScopeCompanies = preferred ? [preferred] : [];
-            }
-            this.renderPersonDrawerCompanies();
-            this.renderPersonDrawerSummary();
         }
 
         renderPersonDrawerGroups() {
@@ -2571,13 +2555,19 @@
         }
 
         renderPersonDrawerCompanies() {
-            const isSingle = this.state.drawerScopeMode === "single";
-            this.$root.find("#pc-dr-comp-single")
-                .toggleClass("is-active", isSingle)
-                .attr("aria-pressed", isSingle ? "true" : "false");
-            this.$root.find("#pc-dr-comp-multi")
-                .toggleClass("is-active", !isSingle)
-                .attr("aria-pressed", !isSingle ? "true" : "false");
+            const count = this.state.drawerScopeCompanies.length;
+            const $badge = this.$root.find("#pc-dr-comp-badge");
+            if (count === 0) {
+                $badge.text("待设公司").attr("class", "ashan-status-badge ashan-status-amber");
+            } else if (count === 1) {
+                $badge.text("单公司").attr("class", "ashan-status-badge ashan-status-blue");
+            } else {
+                $badge.text(`多公司 · ${count} 家`).attr("class", "ashan-status-badge ashan-status-green");
+            }
+
+            const allNames = this.state.companies.map((c) => c.name).filter(Boolean);
+            const allSelected = allNames.length > 0 && allNames.every((n) => this.state.drawerScopeCompanies.includes(n));
+            this.$root.find("#pc-dr-comp-toggle-all").text(allSelected ? "清空" : "全选");
 
             const $list = this.$root.find("#pc-dr-comp-list");
             if (!this.state.companies.length) {
@@ -2587,12 +2577,10 @@
 
             const html = this.state.companies.map((c) => {
                 const checked = this.state.drawerScopeCompanies.includes(c.name);
-                const inputType = isSingle ? "radio" : "checkbox";
-                const nameAttr = isSingle ? `name="pc-dr-comp-radio"` : "";
                 return `
                     <label class="pc-comp-option">
                         <span class="pc-comp-option-main">
-                            <input type="${inputType}" ${nameAttr} class="pc-dr-comp-input" value="${esc(c.name)}" ${checked ? "checked" : ""} />
+                            <input type="checkbox" class="pc-dr-comp-input" value="${esc(c.name)}" ${checked ? "checked" : ""} />
                             <span>${esc(c.name)}</span>
                         </span>
                         <span class="pc-scope-muted">${esc(c.abbr || "")}</span>

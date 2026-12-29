@@ -274,6 +274,17 @@ def main() -> int:
             first_edit_btn = page.locator(".pc-btn-edit-person:not(:disabled)").first
             first_edit_btn.click()
             page.wait_for_selector("#pc-person-drawer.is-open", timeout=10000)
+            scope_drawer_check = page.evaluate(
+                """() => ({
+                    hasOldToggle: Boolean(document.querySelector('[data-scope-mode], #pc-dr-comp-single, #pc-dr-comp-multi')),
+                    checkboxCount: document.querySelectorAll('#pc-dr-comp-list input[type="checkbox"].pc-dr-comp-input').length,
+                    radioCount: document.querySelectorAll('#pc-dr-comp-list input[type="radio"]').length,
+                    badgeText: (document.querySelector('#pc-dr-comp-badge')?.textContent || '').trim(),
+                })"""
+            )
+            assert not scope_drawer_check["hasOldToggle"], f"Redundant single/multi toggle still exists: {scope_drawer_check}"
+            assert scope_drawer_check["checkboxCount"] >= 2 and scope_drawer_check["radioCount"] == 0, scope_drawer_check
+            assert scope_drawer_check["badgeText"] in ("待设公司", "单公司") or scope_drawer_check["badgeText"].startswith("多公司"), scope_drawer_check
             page.screenshot(path=str(OUT_DIR / "permission_center_person_drawer_1366.png"))
             page.click("#pc-btn-dr-cancel")
 

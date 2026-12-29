@@ -61,6 +61,10 @@ class TestPermissionCenterStaticContracts(unittest.TestCase):
         # R1: only two main view tabs
         tabs = re.findall(r'class="pc-main-tab[^"]*"[^>]*data-tab="([^"]+)"', js_text)
         self.assertEqual(tabs, ["groups", "people"])
+        # Direct multi-select checkboxes for Company Scope without redundant single/multi mode toggle
+        self.assertNotIn("drawerScopeMode", js_text)
+        self.assertNotIn("data-scope-mode", js_text)
+        self.assertNotIn("四档矩阵", js_text)
 
     def test_r4_page_json_roles_exclude_purchase_and_stock_where_required(self):
         restricted_finance = {
