@@ -85,12 +85,9 @@ def format_pending_doc_details(pending_items):
                 item_strs.append(f"{name} ({qty_str}{uom})")
             else:
                 item_strs.append(f"{name} ({qty_str})")
-        else:
-            amount = flt(item.get("amount"))
-            if amount > 0:
-                item_strs.append(f"{name} (¥{amount:,.2f})")
-            elif name:
-                item_strs.append(name)
+        elif name:
+            # 物料申请待采明细严禁回退输出金额 (¥...)，仅保留纯净物料名称与数量
+            item_strs.append(name)
 
     if not item_strs:
         return ""
@@ -252,13 +249,15 @@ def update_doc_details(doc, method=None):
                 qty = flt(item.get("qty"))
                 uom = strip_html_tags(item.get("uom") or item.get("stock_uom") or "")
 
-                # 格式化数量与单位
+                # 格式化数量与单位（Material Request 摘要严禁输出金额）
                 if qty > 0:
                     qty_str = f"{int(qty)}" if qty == int(qty) else f"{qty:.2f}".rstrip("0").rstrip(".")
                     if uom:
                         item_strs.append(f"{name} ({qty_str}{uom})")
                     else:
                         item_strs.append(f"{name} ({qty_str})")
+                elif dt == "Material Request":
+                    item_strs.append(name if name else "物料")
                 else:
                     amount = flt(item.get("amount") or item.get("custom_tax_inclusive_amount") or item.get("base_amount"))
                     if amount > 0:

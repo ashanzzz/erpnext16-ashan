@@ -135,6 +135,32 @@ class TestPermissionCenterStaticContracts(unittest.TestCase):
         self.assertEqual(pc_item.get("label"), "权限中心")
         self.assertEqual(pc_item.get("child"), 1)
 
+    def test_permission_center_has_p2p_if_owner_and_flag_controls(self):
+        js_text = (PC_DIR / "permission_center.js").read_text(encoding="utf-8")
+        css_text = (PC_DIR / "permission_center.css").read_text(encoding="utf-8")
+        auth_src = (PKG / "services" / "authorization_service.py").read_text(encoding="utf-8")
+
+        for selector in (
+            "#pc-dr-p2p-owner-list",
+            "pc-dr-p2p-owner-input",
+            "#pc-role-if-owner-drawer",
+            "#pc-btn-open-role-if-owner",
+            "#pc-p2p-flags-drawer",
+            "#pc-btn-p2p-rollback",
+            "save_p2p_if_owner_policy",
+            "set_procurement_p2p_flags",
+            "p2p_flags:",
+        ):
+            self.assertIn(selector, js_text)
+
+        self.assertIn(".pc-role-policy-card", css_text)
+        self.assertIn('"Payment Entry"', auth_src)
+        self.assertIn("def can_view_procurement_commercial_info", auth_src)
+        self.assertIn("def ensure_p2p_baseline_permissions", auth_src)
+        self.assertIn("def is_p2p_owner_only", auth_src)
+        self.assertIn("def save_p2p_if_owner_policy", auth_src)
+        self.assertIn("def set_procurement_p2p_flags", auth_src)
+
 
 @unittest.skipUnless(HAS_FRAPPE, "Frappe runtime is required for server-side authorization tests")
 class TestPermissionCenterRuntime(FrappeTestCase):
@@ -713,6 +739,7 @@ class TestPermissionCenterRuntime(FrappeTestCase):
 
         with (
             patch.object(authorization_service, "can_view_confidential_expenses", return_value=False),
+            patch.object(authorization_service, "can_view_all_mr", return_value=True),
             patch.object(authorization_service, "_has_column_safe", return_value=True),
         ):
             sql_cond = authorization_service.restricted_doc_permission_query_conditions(
@@ -734,7 +761,10 @@ class TestPermissionCenterRuntime(FrappeTestCase):
                 )
             )
 
-        with patch.object(authorization_service, "can_view_confidential_expenses", return_value=True):
+        with (
+            patch.object(authorization_service, "can_view_confidential_expenses", return_value=True),
+            patch.object(authorization_service, "can_view_all_mr", return_value=True),
+        ):
             self.assertEqual(
                 authorization_service.restricted_doc_permission_query_conditions(
                     user="boss@example.invalid", doctype="Material Request"
@@ -835,6 +865,454 @@ class TestPermissionCenterRuntime(FrappeTestCase):
             patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
         ):
             self.assertEqual(authorization_service.get_user_page_tier("payment-entry-workbench", "acc@example.invalid"), 3)
+
+    def test_can_view_procurement_commercial_info_roles_and_groups(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        for commercial_role in (
+            "System Manager",
+            "Purchase User",
+            "Purchase Manager",
+            "Accounts User",
+            "Accounts Manager",
+        ):
+            with (
+                patch.object(authorization_service.frappe, "get_roles", return_value=[commercial_role, "Desk User"]),
+                patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+            ):
+                self.assertTrue(
+                    authorization_service.can_view_procurement_commercial_info("probe@example.invalid"),
+                    f"{commercial_role} should view procurement commercial info",
+                )
+
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Stock User", "Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+        ):
+            self.assertFalse(authorization_service.can_view_procurement_commercial_info("stock@example.invalid"))
+
+        buyer_group = [
+            {
+                "group": {
+                    "group_name": "采购协同组",
+                    "perms": {"purchase-order-workbench": {"staff": 2, "manager": 3}},
+                },
+                "tier": "staff",
+            }
+        ]
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=buyer_group),
+        ):
+            self.assertTrue(authorization_service.can_view_procurement_commercial_info("group.buyer@example.invalid"))
+
+        mr_only_group = [
+            {
+                "group": {
+                    "group_name": "仅申请组",
+                    "perms": {"material-request-workbench": {"staff": 2, "manager": 3}},
+                },
+                "tier": "staff",
+            }
+        ]
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=mr_only_group),
+        ):
+            self.assertFalse(authorization_service.can_view_procurement_commercial_info("mr.only@example.invalid"))
+
+    def test_mr_and_rr_if_owner_isolation_and_authorized_all_view(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        # Ordinary employee (Desk User only) -> owner-only on both MR and RR
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+            patch.object(authorization_service, "can_view_confidential_expenses", return_value=False),
+            patch.object(authorization_service, "_has_column_safe", return_value=True),
+        ):
+            self.assertFalse(authorization_service.can_view_all_mr("emp@example.invalid"))
+            self.assertFalse(authorization_service.can_view_all_rr("emp@example.invalid"))
+            mr_cond = authorization_service.restricted_doc_permission_query_conditions(
+                user="emp@example.invalid", doctype="Material Request"
+            )
+            rr_cond = authorization_service.restricted_doc_permission_query_conditions(
+                user="emp@example.invalid", doctype="Reimbursement Request"
+            )
+            self.assertIn("COALESCE(`tabMaterial Request`.custom_is_restricted_doc, 0) = 0", mr_cond)
+            self.assertIn("`tabMaterial Request`.owner = 'emp@example.invalid'", mr_cond)
+            self.assertIn("`tabReimbursement Request`.owner = 'emp@example.invalid'", rr_cond)
+
+            # Own MR/RR allowed, other user's MR/RR denied, new create allowed
+            self.assertTrue(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Material Request", custom_is_restricted_doc=0, owner="emp@example.invalid"),
+                    ptype="read",
+                    user="emp@example.invalid",
+                )
+            )
+            self.assertFalse(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Material Request", custom_is_restricted_doc=0, owner="other@example.invalid"),
+                    ptype="read",
+                    user="emp@example.invalid",
+                )
+            )
+            self.assertFalse(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Reimbursement Request", custom_is_restricted_doc=0, owner="other@example.invalid"),
+                    ptype="read",
+                    user="emp@example.invalid",
+                )
+            )
+            self.assertTrue(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Reimbursement Request", custom_is_restricted_doc=0, is_new=lambda: True),
+                    ptype="create",
+                    user="emp@example.invalid",
+                )
+            )
+
+        # Purchase User sees all MR, still owner-only on RR
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase User", "Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+        ):
+            self.assertTrue(authorization_service.can_view_all_mr("buyer@example.invalid"))
+            self.assertFalse(authorization_service.can_view_all_rr("buyer@example.invalid"))
+
+        # Accounts User sees all RR
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Accounts User", "Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+        ):
+            self.assertTrue(authorization_service.can_view_all_rr("acc@example.invalid"))
+
+        # Permission Center group with if_owner=0 on material-request-workbench grants all MR
+        group_all_mr = [
+            {
+                "group": {
+                    "group_name": "全览组",
+                    "perms": {
+                        "material-request-workbench": {
+                            "staff": 2,
+                            "manager": 3,
+                            "staff_flags": {"read": 1, "if_owner": 0},
+                        }
+                    },
+                },
+                "tier": "staff",
+            }
+        ]
+        with (
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+            patch.object(authorization_service, "_get_user_active_group_memberships", return_value=group_all_mr),
+        ):
+            self.assertTrue(authorization_service.can_view_all_mr("grp.mr@example.invalid"))
+
+    def test_p2p_role_and_user_if_owner_strict_and_precedence(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        role_map = {"Purchase User": ["Purchase Order", "Purchase Receipt"]}
+        user_map = {"vip.mgr@example.invalid": ["Purchase Invoice"]}
+
+        def fake_load_map(key):
+            if key == authorization_service.P2P_ROLE_IF_OWNER_DEFAULT_KEY:
+                return role_map
+            if key == authorization_service.P2P_USER_IF_OWNER_DEFAULT_KEY:
+                return user_map
+            return {}
+
+        with patch.object(authorization_service, "_load_p2p_if_owner_map", side_effect=fake_load_map):
+            # System Manager / Administrator never restricted
+            with (
+                patch.object(authorization_service.frappe, "get_roles", return_value=["System Manager"]),
+                patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+            ):
+                self.assertFalse(authorization_service.is_p2p_owner_only("Purchase Order", "Administrator"))
+                self.assertFalse(authorization_service.is_p2p_owner_only("Purchase Invoice", "vip.mgr@example.invalid"))
+
+            # Non-manager role restricted on PO & PR, collaborative on PI
+            with (
+                patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase User", "Desk User"]),
+                patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+            ):
+                self.assertTrue(authorization_service.is_p2p_owner_only("Purchase Order", "buyer@example.invalid"))
+                self.assertTrue(authorization_service.is_p2p_owner_only("Purchase Receipt", "buyer@example.invalid"))
+                self.assertFalse(authorization_service.is_p2p_owner_only("Purchase Invoice", "buyer@example.invalid"))
+
+            # Manager role NOT checked in role_map stays collaborative, EXCEPT user_map override hits
+            with (
+                patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase Manager", "Purchase User"]),
+                patch.object(authorization_service, "_get_user_active_group_memberships", return_value=[]),
+            ):
+                self.assertFalse(authorization_service.is_p2p_owner_only("Purchase Order", "vip.mgr@example.invalid"))
+                self.assertTrue(authorization_service.is_p2p_owner_only("Purchase Invoice", "vip.mgr@example.invalid"))
+
+            # Strict AND across Permission Center groups: one group with if_owner=1 cannot be nullified by another with if_owner=0
+            mixed_groups = [
+                {
+                    "group": {
+                        "group_name": "限制组",
+                        "perms": {
+                            "purchase-order-workbench": {
+                                "staff": 2,
+                                "manager": 3,
+                                "staff_flags": {"read": 1, "write": 1, "if_owner": 1},
+                            }
+                        },
+                    },
+                    "tier": "staff",
+                },
+                {
+                    "group": {
+                        "group_name": "协同组",
+                        "perms": {
+                            "purchase-order-workbench": {
+                                "staff": 2,
+                                "manager": 3,
+                                "staff_flags": {"read": 1, "write": 1, "if_owner": 0},
+                            }
+                        },
+                    },
+                    "tier": "staff",
+                },
+            ]
+            with (
+                patch.object(authorization_service.frappe, "get_roles", return_value=["Desk User"]),
+                patch.object(authorization_service, "_get_user_active_group_memberships", return_value=mixed_groups),
+            ):
+                self.assertTrue(authorization_service.is_p2p_owner_only("Purchase Order", "mixed@example.invalid"))
+
+        # Query & has_permission hooks honor is_p2p_owner_only
+        with (
+            patch.object(authorization_service, "can_view_confidential_expenses", return_value=False),
+            patch.object(authorization_service, "_has_column_safe", return_value=True),
+            patch.object(authorization_service, "is_p2p_owner_only", return_value=True),
+        ):
+            po_cond = authorization_service.restricted_doc_permission_query_conditions(
+                user="buyer@example.invalid", doctype="Purchase Order"
+            )
+            self.assertIn("`tabPurchase Order`.owner = 'buyer@example.invalid'", po_cond)
+            self.assertFalse(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Purchase Order", custom_is_restricted_doc=0, owner="other@example.invalid"),
+                    ptype="read",
+                    user="buyer@example.invalid",
+                )
+            )
+            self.assertTrue(
+                authorization_service.has_restricted_doc_permission(
+                    frappe._dict(doctype="Purchase Order", custom_is_restricted_doc=0, owner="buyer@example.invalid"),
+                    ptype="read",
+                    user="buyer@example.invalid",
+                )
+            )
+
+    def test_payment_entry_restricted_doc_isolation_and_inheritance(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        self.assertIn("Payment Entry", authorization_service.RESTRICTED_DOC_DOCTYPES)
+
+        pe_via_pi = frappe._dict(
+            doctype="Payment Entry",
+            name="PE-TEST-001",
+            custom_is_restricted_doc=0,
+            references=[frappe._dict(reference_doctype="Purchase Invoice", reference_name="PI-SECRET-001")],
+            is_new=lambda: True,
+        )
+        pe_via_rr = frappe._dict(
+            doctype="Payment Entry",
+            name="PE-TEST-002",
+            custom_is_restricted_doc=0,
+            reference_no="RR-SECRET-001",
+            references=[],
+            is_new=lambda: True,
+        )
+        fake_meta = MagicMock()
+        fake_meta.has_field.return_value = True
+
+        def fake_get_value(dt, nm, fld=None):
+            if dt == "Purchase Invoice" and nm == "PI-SECRET-001":
+                return 1
+            if dt == "Reimbursement Request" and nm == "RR-SECRET-001":
+                return 1
+            return 0
+
+        with (
+            patch.object(authorization_service.frappe, "get_meta", return_value=fake_meta),
+            patch.object(authorization_service, "_has_column_safe", return_value=True),
+            patch.object(authorization_service, "_table_exists_safe", return_value=True),
+            patch.object(authorization_service.frappe.db, "get_value", side_effect=fake_get_value),
+        ):
+            with patch.object(authorization_service, "can_view_confidential_expenses", return_value=False):
+                self.assertFalse(
+                    authorization_service.has_restricted_doc_permission(pe_via_pi, ptype="read", user="staff@example.invalid")
+                )
+                self.assertFalse(
+                    authorization_service.has_restricted_doc_permission(pe_via_rr, ptype="read", user="staff@example.invalid")
+                )
+                pe_sql = authorization_service.restricted_doc_permission_query_conditions(
+                    user="staff@example.invalid", doctype="Payment Entry"
+                )
+                self.assertIn("COALESCE(`tabPayment Entry`.custom_is_restricted_doc, 0) = 0", pe_sql)
+                self.assertIn("tabPayment Entry Reference", pe_sql)
+                self.assertIn("tabReimbursement Request", pe_sql)
+
+            with patch.object(authorization_service, "can_view_confidential_expenses", return_value=True):
+                self.assertTrue(
+                    authorization_service.has_restricted_doc_permission(pe_via_pi, ptype="read", user="boss@example.invalid")
+                )
+
+            authorization_service.inherit_restricted_doc_flag(pe_via_pi)
+            authorization_service.inherit_restricted_doc_flag(pe_via_rr)
+            self.assertEqual(pe_via_pi.custom_is_restricted_doc, 1)
+            self.assertEqual(pe_via_rr.custom_is_restricted_doc, 1)
+
+    def test_save_p2p_if_owner_policy_and_flags_api_contracts(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        # Non-System Manager must be blocked
+        with (
+            patch.object(authorization_service, "_current_user", return_value="buyer@example.invalid"),
+            patch.object(authorization_service.frappe, "get_roles", return_value=["Purchase User"]),
+        ):
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.save_p2p_if_owner_policy("role", "Purchase User", ["Purchase Order"])
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.set_procurement_p2p_flags({"native_mr": True})
+
+        stored_defaults: dict[str, str] = {}
+
+        def fake_get_default(key):
+            return stored_defaults.get(key)
+
+        def fake_set_default(key, val):
+            stored_defaults[key] = val
+
+        with (
+            patch.object(authorization_service, "_current_user", return_value="Administrator"),
+            patch.object(authorization_service.frappe.db, "get_default", side_effect=fake_get_default),
+            patch.object(authorization_service.frappe.db, "set_default", side_effect=fake_set_default),
+            patch.object(authorization_service.frappe.db, "exists", return_value=True),
+            patch.object(authorization_service, "_sync_role_custom_docperm_if_owner", return_value=["Purchase Order"]) as sync_mock,
+            patch.object(authorization_service, "_record_permission_audit"),
+            patch.object(authorization_service, "_load_permission_groups_runtime", return_value=[]),
+            patch.object(authorization_service, "_build_people_directory", return_value=[]),
+            patch.object(authorization_service.frappe, "clear_cache"),
+        ):
+            with self.assertRaises(frappe.ValidationError):
+                authorization_service.save_p2p_if_owner_policy("role", "System Manager", ["Purchase Order"])
+            with self.assertRaises(frappe.ValidationError):
+                authorization_service.save_p2p_if_owner_policy("role", "Purchase User", ["Material Request"])
+
+            res_role = authorization_service.save_p2p_if_owner_policy(
+                "role", "Purchase User", ["Purchase Order", "Purchase Receipt"]
+            )
+            self.assertEqual(
+                res_role["p2p_if_owner_policy"]["role_map"]["Purchase User"],
+                ["Purchase Order", "Purchase Receipt"],
+            )
+            sync_mock.assert_called_once_with("Purchase User", ["Purchase Order", "Purchase Receipt"])
+
+            res_user = authorization_service.save_p2p_if_owner_policy(
+                "user", "buyer@example.invalid", ["Purchase Invoice"]
+            )
+            self.assertEqual(
+                res_user["p2p_if_owner_policy"]["user_map"]["buyer@example.invalid"],
+                ["Purchase Invoice"],
+            )
+
+            with self.assertRaises(frappe.ValidationError):
+                authorization_service.set_procurement_p2p_flags({"unknown_flag": True})
+
+            flags_on = authorization_service.set_procurement_p2p_flags({"native_mr": True, "native_po": True})
+            self.assertTrue(flags_on["flags"]["native_mr"])
+            self.assertTrue(flags_on["flags"]["native_po"])
+            self.assertFalse(flags_on["flags"]["native_pr"])
+
+            # Simulate Frappe HTTP RPC frappe.get_newargs() stripping "flags"
+            http_rpc_kwargs = {
+                "p2p_flags": {"native_pr": True, "native_pi": True},
+                "flags": {"native_rr": True},
+            }
+            http_rpc_kwargs.pop("flags", None)
+            flags_http = authorization_service.set_procurement_p2p_flags(**http_rpc_kwargs)
+            self.assertTrue(flags_http["flags"]["native_pr"])
+            self.assertTrue(flags_http["flags"]["native_pi"])
+            self.assertFalse(flags_http["flags"]["native_rr"])
+
+            # Backwards compatibility when Python callers pass flags=... as keyword
+            flags_kw = authorization_service.set_procurement_p2p_flags(flags={"native_rr": True})
+            self.assertTrue(flags_kw["flags"]["native_rr"])
+
+            flags_rolled_back = authorization_service.set_procurement_p2p_flags(rollback_all=True)
+            self.assertTrue(flags_rolled_back["rollback_all"])
+            for nk in authorization_service.P2P_NATIVE_STAGE_FLAG_KEYS:
+                self.assertFalse(flags_rolled_back["flags"][nk])
+
+    def test_ensure_p2p_baseline_permissions_idempotent(self):
+        from ashan_cn_procurement.services import authorization_service
+
+        inserted_rows: list[dict] = []
+
+        def fake_new_doc(dt):
+            doc = MagicMock()
+            doc.doctype = dt
+            doc.update.side_effect = lambda vals: [setattr(doc, k, v) for k, v in vals.items()]
+            doc.insert.side_effect = lambda: inserted_rows.append(
+                {
+                    "parent": doc.parent,
+                    "role": doc.role,
+                    "read": doc.read,
+                    "select": doc.select,
+                    "create": doc.create,
+                    "write": doc.write,
+                    "submit": doc.submit,
+                    "if_owner": doc.if_owner,
+                    "delete": doc.delete,
+                    "cancel": doc.cancel,
+                }
+            )
+            return doc
+
+        with (
+            patch.object(authorization_service, "_table_exists_safe", return_value=True),
+            patch.object(authorization_service.frappe.db, "exists", side_effect=lambda dt, flt=None: dt == "DocType" or (dt == "Custom DocPerm" and isinstance(flt, dict) and set(flt.keys()) == {"parent"})),
+            patch.object(authorization_service.frappe.db, "get_value", return_value=None),
+            patch.object(authorization_service.frappe, "new_doc", side_effect=fake_new_doc),
+            patch.object(authorization_service.frappe, "clear_cache"),
+        ):
+            authorization_service.ensure_p2p_baseline_permissions()
+
+        self.assertEqual(len(inserted_rows), 4)
+        rows_by_parent = {row["parent"]: row for row in inserted_rows}
+        self.assertEqual(
+            set(rows_by_parent.keys()),
+            {"Material Request", "Reimbursement Request", "Item", "Warehouse"},
+        )
+        for dt in ("Material Request", "Reimbursement Request"):
+            row = rows_by_parent[dt]
+            self.assertEqual(row["role"], "Desk User")
+            self.assertEqual(row["if_owner"], 1)
+            self.assertEqual(row["read"], 1)
+            self.assertEqual(row["select"], 1)
+            self.assertEqual(row["create"], 1)
+            self.assertEqual(row["write"], 1)
+            self.assertEqual(row["submit"], 1)
+            self.assertEqual(row["delete"], 0)
+            self.assertEqual(row["cancel"], 0)
+        for dt in ("Item", "Warehouse"):
+            row = rows_by_parent[dt]
+            self.assertEqual(row["role"], "Desk User")
+            self.assertEqual(row["if_owner"], 0)
+            self.assertEqual(row["read"], 1)
+            self.assertEqual(row["select"], 1)
+            self.assertEqual(row["create"], 0)
+            self.assertEqual(row["write"], 0)
+            self.assertEqual(row["submit"], 0)
+            self.assertEqual(row["delete"], 0)
+            self.assertEqual(row["cancel"], 0)
 
 
 if __name__ == "__main__":

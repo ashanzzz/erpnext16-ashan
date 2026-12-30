@@ -11,7 +11,29 @@
         saveUserScope: "ashan_cn_procurement.services.authorization_service.save_user_permission_scope",
         batchAssign: "ashan_cn_procurement.services.authorization_service.batch_assign_permission_group",
         simulateSandbox: "ashan_cn_procurement.services.authorization_service.simulate_permission_sandbox",
+        saveP2PIfOwnerPolicy: "ashan_cn_procurement.services.authorization_service.save_p2p_if_owner_policy",
+        setP2PFlags: "ashan_cn_procurement.services.authorization_service.set_procurement_p2p_flags",
     };
+
+    const P2P_IF_OWNER_DOCTYPES = [
+        { doctype: "Purchase Order", label: "采购订单", shortLabel: "PO" },
+        { doctype: "Purchase Receipt", label: "采购入库单", shortLabel: "PR" },
+        { doctype: "Purchase Invoice", label: "采购发票", shortLabel: "PI" },
+    ];
+
+    const P2P_FLAG_DEFS = [
+        { key: "native_mr", label: "物料申请原生化", desc: "左侧导航与流程概览跳转到原生 Material Request", group: "native" },
+        { key: "native_po", label: "采购订单原生化", desc: "左侧导航与流程概览跳转到原生 Purchase Order", group: "native" },
+        { key: "native_pr", label: "收货入库原生化", desc: "左侧导航与流程概览跳转到原生 Purchase Receipt", group: "native" },
+        { key: "native_pi", label: "采购发票原生化", desc: "左侧导航与流程概览跳转到原生 Purchase Invoice", group: "native" },
+        { key: "native_rr", label: "整算申请原生化", desc: "左侧导航与流程概览跳转到原生 Reimbursement Request", group: "native" },
+        { key: "native_pe", label: "付款凭证原生化", desc: "左侧导航与流程概览跳转到原生 Payment Entry", group: "native" },
+        { key: "overview_readonly_v2", label: "采购全览只读模式", desc: "启用 v2 只读进度总览", group: "legacy" },
+        { key: "stage_po_workbench", label: "独立采购订单工作台", desc: "拆出 purchase-order-workbench", group: "legacy" },
+        { key: "stage_gr_return", label: "入库退货能力", desc: "启用入库单退货操作", group: "legacy" },
+        { key: "stage_pi_center_split", label: "采购发票中心拆分", desc: "拆出 purchase-invoice-center", group: "legacy" },
+        { key: "stage_rr_pay_split", label: "整算与付款拆分", desc: "拆出 payment-entry-workbench", group: "legacy" },
+    ];
 
     const TIER_LEVELS = [
         { val: 0, label: "禁止", cls: "is-deny" },
@@ -359,6 +381,8 @@
                 groups: [],
                 audits: [],
                 baselineStatus: null,
+                p2pIfOwnerPolicy: { doctypes: ["Purchase Order", "Purchase Receipt", "Purchase Invoice"], role_map: {}, user_map: {}, roles: [] },
+                p2pFlags: {},
 
                 selectedUserIds: new Set(),
                 pickerTier: "staff",
@@ -367,6 +391,9 @@
                 drawerPersonKey: "",
                 drawerAssignments: new Map(),
                 drawerScopeCompanies: [],
+                drawerP2PIfOwnerDoctypes: [],
+                roleDraftMap: new Map(),
+                p2pFlagDraft: {},
 
                 loading: false,
                 loadError: "",
@@ -435,6 +462,8 @@
                             <p class="pc-header-subtitle">统一管理业务权限组成员、管理岗与员工岗 14 项原生细粒度权限、高权限受限单据、多组叠加及公司数据范围。</p>
                         </div>
                         <div class="pc-header-actions">
+                            <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-open-role-if-owner">按角色仅看本人</button>
+                            <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-open-p2p-flags">P2P 原生开关</button>
                             <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-open-sandbox">权限沙盒验证</button>
                             <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-open-audit">
                                 <span>变更记录</span>
@@ -744,6 +773,15 @@
                                 </div>
 
                                 <div class="pc-drawer-section">
+                                    <div class="pc-drawer-section-head">
+                                        <span class="pc-section-title">采购单据仅看本人 (if_owner)</span>
+                                        <span class="ashan-status-badge ashan-status-gray" id="pc-dr-p2p-badge">默认协同</span>
+                                    </div>
+                                    <div class="pc-drawer-box" id="pc-dr-p2p-owner-list"></div>
+                                    <div class="pc-scope-muted">勾选后该账号在对应单据仅可查看本人创建记录, 优先级高于权限组协同授权.</div>
+                                </div>
+
+                                <div class="pc-drawer-section">
                                     <div class="pc-section-title">合并最终权限摘要</div>
                                     <div class="pc-drawer-box" id="pc-dr-summary"></div>
                                 </div>
@@ -827,6 +865,50 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- Per-Role P2P if_owner Policy Slide Drawer -->
+                    <div class="ashan-slide-drawer-backdrop" id="pc-role-if-owner-drawer" role="dialog" aria-modal="true" aria-labelledby="pc-ri-title" aria-hidden="true">
+                        <div class="ashan-slide-drawer">
+                            <div class="ashan-slide-drawer-header">
+                                <div>
+                                    <h3 class="ashan-slide-drawer-title" id="pc-ri-title">按角色限制仅看本人</h3>
+                                    <p class="ashan-slide-drawer-subtitle">为业务角色勾选 Purchase Order / Purchase Receipt / Purchase Invoice 仅看本人 (if_owner) 限制并同步 Custom DocPerm.</p>
+                                </div>
+                                <button type="button" class="ashan-slide-drawer-close" id="pc-btn-ri-x">✕ 关闭</button>
+                            </div>
+                            <div class="ashan-slide-drawer-body">
+                                <div class="pc-role-policy-note">
+                                    Material Request 与 Reimbursement Request 默认对普通员工强制仅看本人; PO / PR / PI 默认协同, 在此勾选后立即按角色强制生效.
+                                </div>
+                                <input type="text" class="pc-input pc-input-full" id="pc-ri-search" placeholder="筛选系统业务角色" aria-label="筛选系统业务角色" />
+                                <div class="pc-drawer-list pc-role-policy-list" id="pc-ri-list"></div>
+                            </div>
+                            <div class="ashan-slide-drawer-footer">
+                                <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-ri-close">✕ 关闭</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- P2P Native Flags Slide Drawer -->
+                    <div class="ashan-slide-drawer-backdrop" id="pc-p2p-flags-drawer" role="dialog" aria-modal="true" aria-labelledby="pc-pf-title" aria-hidden="true">
+                        <div class="ashan-slide-drawer">
+                            <div class="ashan-slide-drawer-header">
+                                <div>
+                                    <h3 class="ashan-slide-drawer-title" id="pc-pf-title">P2P 原生单据切换开关</h3>
+                                    <p class="ashan-slide-drawer-subtitle">按环节渐进切换为 ERPNext 原生单据入口, 支持一键全部回退至原工作台.</p>
+                                </div>
+                                <button type="button" class="ashan-slide-drawer-close" id="pc-btn-pf-x">✕ 关闭</button>
+                            </div>
+                            <div class="ashan-slide-drawer-body" id="pc-pf-list"></div>
+                            <div class="ashan-slide-drawer-footer pc-drawer-footer-between">
+                                <button type="button" class="ashan-btn-danger pc-btn-compact" id="pc-btn-p2p-rollback">一键全部回退</button>
+                                <div class="pc-btn-row">
+                                    <button type="button" class="ashan-btn-outline pc-btn-compact" id="pc-btn-pf-close">✕ 取消</button>
+                                    <button type="button" class="ashan-btn-primary pc-btn-compact" id="pc-btn-p2p-save">保存开关</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             `);
             this.page.main.append(this.$root);
@@ -850,6 +932,8 @@
             $r.on("click.permission_center", "#pc-btn-retry", () => this.loadBootstrap());
             $r.on("click.permission_center", "#pc-btn-open-sandbox", () => this.openSandboxDrawer());
             $r.on("click.permission_center", "#pc-btn-open-audit", () => this.openAuditDrawer());
+            $r.on("click.permission_center", "#pc-btn-open-role-if-owner", () => this.openRoleIfOwnerDrawer());
+            $r.on("click.permission_center", "#pc-btn-open-p2p-flags", () => this.openP2PFlagsDrawer());
 
             // Main 2 tabs
             $r.on("click.permission_center", ".pc-main-tab", function () {
@@ -1117,6 +1201,18 @@
                 self.renderPersonDrawerCompanies();
                 self.renderPersonDrawerSummary();
             });
+            $r.on("change.permission_center", ".pc-dr-p2p-owner-input", function () {
+                const dt = String($(this).val() || "");
+                if (!dt) return;
+                const next = new Set(self.state.drawerP2PIfOwnerDoctypes);
+                if (this.checked) next.add(dt);
+                else next.delete(dt);
+                self.state.drawerP2PIfOwnerDoctypes = P2P_IF_OWNER_DOCTYPES
+                    .map((d) => d.doctype)
+                    .filter((d) => next.has(d));
+                self.renderPersonDrawerP2POwner();
+                self.renderPersonDrawerSummary();
+            });
             $r.on("click.permission_center", "#pc-btn-dr-test", () => {
                 const p = this.findPerson(this.state.drawerPersonKey);
                 this.closePersonDrawer();
@@ -1141,6 +1237,48 @@
                 if (e.target === this) self.closeAuditDrawer();
             });
 
+            // Role if_owner Drawer
+            $r.on("click.permission_center", "#pc-btn-ri-x, #pc-btn-ri-close", () => this.closeRoleIfOwnerDrawer());
+            $r.on("click.permission_center", "#pc-role-if-owner-drawer", function (e) {
+                if (e.target === this) self.closeRoleIfOwnerDrawer();
+            });
+            $r.on("input.permission_center", "#pc-ri-search", () => this.renderRoleIfOwnerList());
+            $r.on("change.permission_center", ".pc-ri-role-chk", function () {
+                const roleName = String($(this).attr("data-role-name") || "");
+                const dt = String($(this).attr("data-p2p-doctype") || "");
+                if (!roleName || !dt) return;
+                const cur = new Set(self.state.roleDraftMap.get(roleName) || []);
+                if (this.checked) cur.add(dt);
+                else cur.delete(dt);
+                const ordered = P2P_IF_OWNER_DOCTYPES.map((d) => d.doctype).filter((d) => cur.has(d));
+                self.state.roleDraftMap.set(roleName, ordered);
+                self.renderRoleIfOwnerList();
+            });
+            $r.on("click.permission_center", ".pc-btn-save-role-if-owner", function () {
+                const roleName = String($(this).attr("data-role-name") || "");
+                self.saveRoleIfOwnerPolicy(roleName, $(this));
+            });
+
+            // P2P Flags Drawer
+            $r.on("click.permission_center", "#pc-btn-pf-x, #pc-btn-pf-close", () => this.closeP2PFlagsDrawer());
+            $r.on("click.permission_center", "#pc-p2p-flags-drawer", function (e) {
+                if (e.target === this) self.closeP2PFlagsDrawer();
+            });
+            $r.on("change.permission_center", ".pc-pf-flag-chk", function () {
+                const key = String($(this).attr("data-flag-key") || "");
+                if (!key) return;
+                self.state.p2pFlagDraft[key] = Boolean(this.checked);
+            });
+            $r.on("click.permission_center", "#pc-btn-p2p-save", function () {
+                self.saveP2PFlags($(this), false);
+            });
+            $r.on("click.permission_center", "#pc-btn-p2p-rollback", function () {
+                const $btn = $(this);
+                frappe.confirm("确定将 6 个 P2P 原生单据开关全部回退至原工作台入口吗?", () => {
+                    self.saveP2PFlags($btn, true);
+                });
+            });
+
             // Escape closes topmost modal/drawer
             const onKeyDown = (e) => {
                 if (e.key !== "Escape") return;
@@ -1148,6 +1286,10 @@
                     this.closePickerModal();
                 } else if ($r.find("#pc-person-drawer").hasClass("is-open")) {
                     this.closePersonDrawer();
+                } else if ($r.find("#pc-role-if-owner-drawer").hasClass("is-open")) {
+                    this.closeRoleIfOwnerDrawer();
+                } else if ($r.find("#pc-p2p-flags-drawer").hasClass("is-open")) {
+                    this.closeP2PFlagsDrawer();
                 } else if ($r.find("#pc-sandbox-drawer").hasClass("is-open")) {
                     this.closeSandboxDrawer();
                 } else if ($r.find("#pc-audit-drawer").hasClass("is-open")) {
@@ -1198,6 +1340,13 @@
             this.state.groups = Array.isArray(res.groups) ? res.groups : [];
             this.state.audits = Array.isArray(res.audits) ? res.audits : [];
             this.state.baselineStatus = res.baseline_status || null;
+            this.state.p2pIfOwnerPolicy = res.p2p_if_owner_policy || {
+                doctypes: ["Purchase Order", "Purchase Receipt", "Purchase Invoice"],
+                role_map: {},
+                user_map: {},
+                roles: [],
+            };
+            this.state.p2pFlags = res.p2p_flags || {};
 
             const deptSet = new Set();
             this.state.people.forEach((p) => {
@@ -2429,6 +2578,14 @@
 
                 const effPages = this.getUserEffectivePages(p);
                 const effText = sysMgr ? `全部 ${effPages} 页` : `${effPages} 页`;
+                const ownerDts = Array.isArray(p.p2p_if_owner_doctypes) ? p.p2p_if_owner_doctypes : [];
+                const ownerShort = ownerDts.map((dt) => {
+                    const hit = P2P_IF_OWNER_DOCTYPES.find((d) => d.doctype === dt);
+                    return hit ? hit.shortLabel : dt;
+                });
+                const ownerHintHtml = ownerShort.length
+                    ? `<div class="pc-cell-secondary">仅看本人: ${esc(ownerShort.join("/"))}</div>`
+                    : "";
 
                 return `
                     <tr class="pc-person-row ${hasAccount ? "pc-row-clickable" : "pc-row-disabled"}" data-person-key="${esc(pKey)}">
@@ -2442,7 +2599,10 @@
                         <td class="pc-mono">${esc(uid || "无登录账号")}</td>
                         <td>${groupsHtml}</td>
                         <td>${scopeHtml}</td>
-                        <td class="pc-tabular">${esc(effText)}</td>
+                        <td class="pc-tabular">
+                            <div>${esc(effText)}</div>
+                            ${ownerHintHtml}
+                        </td>
                         <td class="pc-col-right">
                             <button type="button" class="pc-link-btn pc-btn-edit-person" data-person-key="${esc(pKey)}" ${hasAccount ? "" : "disabled"}>配置</button>
                         </td>
@@ -2516,9 +2676,17 @@
 
             const scopes = Array.isArray(p.scope_companies) ? [...p.scope_companies] : [];
             this.state.drawerScopeCompanies = scopes;
+            const userMap = (this.state.p2pIfOwnerPolicy && this.state.p2pIfOwnerPolicy.user_map) || {};
+            const rawOwnerDts = Array.isArray(p.p2p_if_owner_doctypes)
+                ? p.p2p_if_owner_doctypes
+                : (Array.isArray(userMap[p.user_id]) ? userMap[p.user_id] : []);
+            this.state.drawerP2PIfOwnerDoctypes = P2P_IF_OWNER_DOCTYPES
+                .map((d) => d.doctype)
+                .filter((d) => rawOwnerDts.includes(d));
 
             this.renderPersonDrawerGroups();
             this.renderPersonDrawerCompanies();
+            this.renderPersonDrawerP2POwner();
             this.renderPersonDrawerSummary();
             this.$root.find("#pc-person-drawer").addClass("is-open").attr("aria-hidden", "false");
         }
@@ -2590,6 +2758,35 @@
             $list.html(html);
         }
 
+        renderPersonDrawerP2POwner() {
+            const p = this.findPerson(this.state.drawerPersonKey);
+            const sysMgr = isPersonSystemManager(p);
+            const selected = new Set(this.state.drawerP2PIfOwnerDoctypes || []);
+            const $badge = this.$root.find("#pc-dr-p2p-badge");
+            if (sysMgr) {
+                $badge.text("系统管理员豁免").attr("class", "ashan-status-badge ashan-status-gray");
+            } else if (selected.size) {
+                $badge.text(`仅看本人 ${selected.size} 项`).attr("class", "ashan-status-badge ashan-status-amber");
+            } else {
+                $badge.text("默认协同").attr("class", "ashan-status-badge ashan-status-blue");
+            }
+
+            const $box = this.$root.find("#pc-dr-p2p-owner-list");
+            const html = P2P_IF_OWNER_DOCTYPES.map((item) => {
+                const checked = !sysMgr && selected.has(item.doctype);
+                return `
+                    <label class="pc-comp-option">
+                        <span class="pc-comp-option-main">
+                            <input type="checkbox" class="pc-dr-p2p-owner-input" value="${esc(item.doctype)}" ${checked ? "checked" : ""} ${sysMgr ? "disabled" : ""} />
+                            <span>${esc(item.label)} ${esc(item.doctype)}</span>
+                        </span>
+                        <span class="pc-scope-muted">${checked ? "仅本人" : "按角色/组"}</span>
+                    </label>
+                `;
+            }).join("");
+            $box.html(html);
+        }
+
         renderPersonDrawerSummary() {
             const p = this.findPerson(this.state.drawerPersonKey);
             const $sum = this.$root.find("#pc-dr-summary");
@@ -2634,9 +2831,14 @@
                 ? "可看机密费用与受限单据"
                 : "屏蔽机密费用与受限单据";
 
+            const p2pOwnerNote = (!sysMgr && (this.state.drawerP2PIfOwnerDoctypes || []).length)
+                ? this.state.drawerP2PIfOwnerDoctypes.join(" / ")
+                : "跟随角色与权限组";
+
             $sum.html(`
                 <div class="pc-tabular">有效页面：<strong>${sysMgr ? this.state.pages.length : enabledSet.size}</strong> 页</div>
                 <div>公司数据范围：<strong>${esc(scopeStr)}</strong></div>
+                <div>PO/PR/PI 仅看本人：<strong>${esc(p2pOwnerNote)}</strong></div>
                 <div>安全策略：${esc(confPolicy)} · ${esc(stockPolicy)}</div>
             `);
         }
@@ -2650,18 +2852,37 @@
                 groupAssignments.push({ group_name: gName, tier: tier });
             });
             const scopeCompanies = [...this.state.drawerScopeCompanies];
+            const prevOwnerDts = Array.isArray(p.p2p_if_owner_doctypes) ? p.p2p_if_owner_doctypes : [];
+            const nextOwnerDts = [...(this.state.drawerP2PIfOwnerDoctypes || [])];
+            const ownerPolicyChanged = !isPersonSystemManager(p) && (
+                prevOwnerDts.length !== nextOwnerDts.length
+                || prevOwnerDts.some((d, idx) => d !== nextOwnerDts[idx])
+            );
 
             const res = await AshanUI.runActionWithLock(
                 $btn,
-                () => this.callApi(
-                    API.saveUserScope,
-                    {
-                        user_id: p.user_id,
-                        group_assignments: groupAssignments,
-                        scope_companies: scopeCompanies,
-                    },
-                    "POST"
-                ),
+                async () => {
+                    const scopeRes = await this.callApi(
+                        API.saveUserScope,
+                        {
+                            user_id: p.user_id,
+                            group_assignments: groupAssignments,
+                            scope_companies: scopeCompanies,
+                        },
+                        "POST"
+                    );
+                    if (!ownerPolicyChanged) return scopeRes;
+                    const policyRes = await this.callApi(
+                        API.saveP2PIfOwnerPolicy,
+                        {
+                            target_type: "user",
+                            target_name: p.user_id,
+                            doctypes: nextOwnerDts,
+                        },
+                        "POST"
+                    );
+                    return { ...scopeRes, ...policyRes };
+                },
                 { errorMessage: "保存个人权限与公司范围失败" }
             );
             if (!res) return;
@@ -2671,6 +2892,7 @@
                 this.state.people = res.people.map((item) => ({ ...item, person_key: personKeyOf(item) }));
             }
             if (Array.isArray(res.audits)) this.state.audits = res.audits;
+            if (res.p2p_if_owner_policy) this.state.p2pIfOwnerPolicy = res.p2p_if_owner_policy;
 
             const cur = this.state.groups.find((g) => this.groupKey(g) === this.state.selectedGroupKey);
             if (cur && !this.state.isGroupDirty) this.setWorkingGroup(cur);
@@ -2678,7 +2900,7 @@
             this.closePersonDrawer();
             this.renderHeaderStats();
             this.renderAllViews();
-            frappe.show_alert({ message: esc(`已更新「${p.name}」的权限组叠加与公司范围。`), indicator: "green" });
+            frappe.show_alert({ message: esc(`已更新「${p.name}」的权限组叠加、公司范围与单据隔离配置。`), indicator: "green" });
         }
 
         // --- Sandbox Drawer ---
@@ -2811,11 +3033,174 @@
                             <span class="pc-audit-time pc-mono">${esc(ts)}</span>
                         </div>
                         <div class="pc-cell-secondary">${esc(actor)}${a.target ? ` · ${esc(a.target)}` : ""}</div>
-                        <div class="pc-audit-detail">${esc(a.summary || "")}</div>
+                    <div class="pc-audit-detail">${esc(a.summary || "")}</div>
                     </div>
                 `;
             }).join("");
             $list.html(html);
+        }
+
+        // --- Per-Role PO/PR/PI if_owner Drawer ---
+        openRoleIfOwnerDrawer() {
+            const policy = this.state.p2pIfOwnerPolicy || {};
+            const roles = Array.isArray(policy.roles) ? policy.roles : [];
+            const roleMap = policy.role_map || {};
+            this.state.roleDraftMap = new Map();
+            roles.forEach((item) => {
+                const rname = String(item.role || "");
+                const dts = Array.isArray(item.doctypes) ? item.doctypes : (roleMap[rname] || []);
+                if (rname) this.state.roleDraftMap.set(rname, [...dts]);
+            });
+            this.$root.find("#pc-ri-search").val("");
+            this.renderRoleIfOwnerList();
+            this.$root.find("#pc-role-if-owner-drawer").addClass("is-open").attr("aria-hidden", "false");
+        }
+
+        closeRoleIfOwnerDrawer() {
+            this.$root.find("#pc-role-if-owner-drawer").removeClass("is-open").attr("aria-hidden", "true");
+        }
+
+        renderRoleIfOwnerList() {
+            const $list = this.$root.find("#pc-ri-list");
+            const policy = this.state.p2pIfOwnerPolicy || {};
+            const roles = Array.isArray(policy.roles) ? policy.roles : [];
+            const savedMap = policy.role_map || {};
+            const q = String(this.$root.find("#pc-ri-search").val() || "").trim().toLowerCase();
+
+            const filtered = roles.filter((item) => {
+                const rname = String(item.role || "");
+                return !q || rname.toLowerCase().includes(q);
+            });
+
+            if (!filtered.length) {
+                $list.html(`<div class="pc-empty-cell">未找到匹配的业务角色</div>`);
+                return;
+            }
+
+            const html = filtered.map((item) => {
+                const rname = String(item.role || "");
+                const draftDts = this.state.roleDraftMap.get(rname) || [];
+                const savedDts = savedMap[rname] || [];
+                const isDirty = draftDts.length !== savedDts.length || draftDts.some((d, i) => d !== savedDts[i]);
+                const badgeCls = draftDts.length ? "ashan-status-amber" : "ashan-status-gray";
+                const badgeText = draftDts.length ? `仅看本人 ${draftDts.length} 项` : "协同查看";
+                const checksHtml = P2P_IF_OWNER_DOCTYPES.map((d) => {
+                    const checked = draftDts.includes(d.doctype);
+                    return `
+                        <label class="pc-inline-check">
+                            <input type="checkbox" class="pc-ri-role-chk" data-role-name="${esc(rname)}" data-p2p-doctype="${esc(d.doctype)}" ${checked ? "checked" : ""} />
+                            <span>${esc(d.label)}</span>
+                        </label>
+                    `;
+                }).join("");
+                return `
+                    <div class="pc-role-policy-card ${draftDts.length ? "is-restricted" : ""}">
+                        <div class="pc-role-policy-head">
+                            <div class="pc-cell-primary">${esc(rname)}</div>
+                            <div class="pc-btn-row">
+                                <span class="ashan-status-badge ${badgeCls}">${esc(badgeText)}</span>
+                                <button type="button" class="ashan-btn-primary pc-btn-compact pc-btn-save-role-if-owner" data-role-name="${esc(rname)}">${isDirty ? "保存变更" : "保存"}</button>
+                            </div>
+                        </div>
+                        <div class="pc-role-policy-checks">${checksHtml}</div>
+                    </div>
+                `;
+            }).join("");
+            $list.html(html);
+        }
+
+        async saveRoleIfOwnerPolicy(roleName, $btn) {
+            if (!roleName) return;
+            const doctypes = this.state.roleDraftMap.get(roleName) || [];
+            const res = await AshanUI.runActionWithLock(
+                $btn,
+                () => this.callApi(
+                    API.saveP2PIfOwnerPolicy,
+                    {
+                        target_type: "role",
+                        target_name: roleName,
+                        doctypes: doctypes,
+                    },
+                    "POST"
+                ),
+                { errorMessage: "保存角色仅看本人策略失败" }
+            );
+            if (!res) return;
+            if (res.p2p_if_owner_policy) {
+                this.state.p2pIfOwnerPolicy = res.p2p_if_owner_policy;
+                const roleMap = this.state.p2pIfOwnerPolicy.role_map || {};
+                this.state.roleDraftMap.set(roleName, [...(roleMap[roleName] || [])]);
+            }
+            if (Array.isArray(res.audits)) this.state.audits = res.audits;
+            this.renderHeaderStats();
+            this.renderRoleIfOwnerList();
+            frappe.show_alert({
+                message: esc(`已保存角色「${roleName}」的 PO/PR/PI 仅看本人策略.`),
+                indicator: "green",
+            });
+        }
+
+        // --- P2P Flags Drawer ---
+        openP2PFlagsDrawer() {
+            this.state.p2pFlagDraft = { ...(this.state.p2pFlags || {}) };
+            this.renderP2PFlagsList();
+            this.$root.find("#pc-p2p-flags-drawer").addClass("is-open").attr("aria-hidden", "false");
+        }
+
+        closeP2PFlagsDrawer() {
+            this.$root.find("#pc-p2p-flags-drawer").removeClass("is-open").attr("aria-hidden", "true");
+        }
+
+        renderP2PFlagsList() {
+            const $list = this.$root.find("#pc-pf-list");
+            const draft = this.state.p2pFlagDraft || {};
+            const renderGroup = (groupKey, title) => {
+                const items = P2P_FLAG_DEFS.filter((f) => f.group === groupKey);
+                const rows = items.map((f) => {
+                    const checked = Boolean(draft[f.key]);
+                    return `
+                        <label class="pc-role-policy-card ${checked ? "is-restricted" : ""}">
+                            <div class="pc-role-policy-head">
+                                <span class="pc-cell-primary">${esc(f.label)} <span class="pc-scope-muted pc-mono">${esc(f.key)}</span></span>
+                                <input type="checkbox" class="pc-pf-flag-chk" data-flag-key="${esc(f.key)}" ${checked ? "checked" : ""} />
+                            </div>
+                            <div class="pc-cell-secondary">${esc(f.desc)}</div>
+                        </label>
+                    `;
+                }).join("");
+                return `
+                    <div class="pc-drawer-section">
+                        <div class="pc-section-title">${esc(title)}</div>
+                        <div class="pc-drawer-list pc-role-policy-list">${rows}</div>
+                    </div>
+                `;
+            };
+            $list.html(
+                renderGroup("native", "原生单据阶段开关") + renderGroup("legacy", "工作台拆分辅助开关")
+            );
+        }
+
+        async saveP2PFlags($btn, rollbackAll) {
+            const payload = rollbackAll
+                ? { rollback_all: 1 }
+                : { p2p_flags: this.state.p2pFlagDraft || {}, rollback_all: 0 };
+            const res = await AshanUI.runActionWithLock(
+                $btn,
+                () => this.callApi(API.setP2PFlags, payload, "POST"),
+                { errorMessage: "保存 P2P 原生切换开关失败" }
+            );
+            if (!res) return;
+            if (res.flags) {
+                this.state.p2pFlags = res.flags;
+                this.state.p2pFlagDraft = { ...res.flags };
+            }
+            if (Array.isArray(res.audits)) this.state.audits = res.audits;
+            this.renderHeaderStats();
+            this.renderP2PFlagsList();
+            frappe.show_alert({
+                message: rollbackAll ? "已一键回退全部原生单据开关至原工作台." : "已保存 P2P 原生切换开关配置, 刷新页面后侧边栏立即生效.",
+                indicator: "green",
+            });
         }
     }
 

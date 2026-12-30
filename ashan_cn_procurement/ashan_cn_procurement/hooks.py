@@ -64,6 +64,7 @@ doctype_js = {
     "Purchase Receipt": "public/js/purchase_invoice_tax_calculator.js",
     "Purchase Invoice": "public/js/purchase_invoice_tax_calculator.js",
     "Reimbursement Request": "public/js/reimbursement_request.js",
+    "Payment Entry": "public/js/payment_entry.js",
     "Vehicle": "public/js/vehicle_custom.js",
 }
 
@@ -76,7 +77,8 @@ doctype_list_js = {
     "Purchase Order": "public/js/purchase_order_list.js",
     "Purchase Receipt": "public/js/purchase_receipt_list.js",
     "Purchase Invoice": "public/js/purchase_invoice_list.js",
-    "Reimbursement Request": "public/js/reimbursement_request_list.js"
+    "Reimbursement Request": "public/js/reimbursement_request_list.js",
+    "Payment Entry": "public/js/payment_entry_list.js",
 }
 
 doc_events = {
@@ -168,6 +170,7 @@ doc_events = {
         ]
     },
     "Payment Entry": {
+        "validate": "ashan_cn_procurement.services.authorization_service.inherit_restricted_doc_flag",
         "on_submit": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_payment_entry",
         "on_cancel": "ashan_cn_procurement.reimbursement.service.sync_reimbursements_for_payment_entry",
         "on_trash": "ashan_cn_procurement.overrides.document_lifecycle.prevent_submitted_or_cancelled_doc_deletion"
@@ -198,6 +201,7 @@ permission_query_conditions = {
     "Purchase Receipt": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
     "Purchase Invoice": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
     "Reimbursement Request": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
+    "Payment Entry": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
     "Stock Entry": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
     "Delivery Note": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
     "Item": "ashan_cn_procurement.services.authorization_service.restricted_doc_permission_query_conditions",
@@ -209,6 +213,7 @@ has_permission = {
     "Purchase Receipt": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
     "Purchase Invoice": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
     "Reimbursement Request": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
+    "Payment Entry": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
     "Stock Entry": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
     "Delivery Note": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",
     "Item": "ashan_cn_procurement.services.authorization_service.has_restricted_doc_permission",

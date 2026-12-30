@@ -19,6 +19,7 @@ frappe.listview_settings['Material Request'] = Object.assign({}, prevMrList, {
         if (typeof prevMrOnload === 'function') {
             prevMrOnload.call(this, listview);
         }
+        window.AshanUI?.syncListViewWithWorkContext?.(listview, "Material Request");
         const flags = window.AshanUI?.getProcurementP2PFlags?.() || {};
         const btnLabel = flags.stage_po_workbench ? __("采购订单") : __("采购执行");
         listview.page.add_inner_button(btnLabel, function() {
