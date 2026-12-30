@@ -10256,44 +10256,1134 @@
     AshanUI.positionFloatingDropdown = position_floating_dropdown;
     AshanUI.rosterPrintColumnCss = roster_print_column_css;
     AshanUI.rosterPrintStatsHtml = roster_print_stats_html;
-    function get_procurement_p2p_flags() {
-        const raw = (window.frappe && frappe.boot && frappe.boot.ashan_procurement_p2p_flags) || {};
+    function parse_p2p_flag(val) {
+        if (typeof val === "string") {
+            return ["1", "true", "yes", "on"].includes(val.trim().toLowerCase());
+        }
+        return Boolean(val);
+    }
+
+    function get_procurement_p2p_flags(rawOverride) {
+        const raw = (rawOverride && typeof rawOverride === "object")
+            ? rawOverride
+            : ((window.frappe && frappe.boot && frappe.boot.ashan_procurement_p2p_flags) || {});
         return {
-            overview_readonly_v2: Boolean(raw.overview_readonly_v2),
-            stage_po_workbench: Boolean(raw.stage_po_workbench),
-            stage_gr_return: Boolean(raw.stage_gr_return),
-            stage_pi_center_split: Boolean(raw.stage_pi_center_split),
-            stage_rr_pay_split: Boolean(raw.stage_rr_pay_split),
+            overview_readonly_v2: parse_p2p_flag(raw.overview_readonly_v2),
+            stage_po_workbench: parse_p2p_flag(raw.stage_po_workbench),
+            stage_gr_return: parse_p2p_flag(raw.stage_gr_return),
+            stage_pi_center_split: parse_p2p_flag(raw.stage_pi_center_split),
+            stage_rr_pay_split: parse_p2p_flag(raw.stage_rr_pay_split),
+            native_mr: parse_p2p_flag(raw.native_mr),
+            native_po: parse_p2p_flag(raw.native_po),
+            native_pr: parse_p2p_flag(raw.native_pr),
+            native_pi: parse_p2p_flag(raw.native_pi),
+            native_rr: parse_p2p_flag(raw.native_rr),
+            native_pe: parse_p2p_flag(raw.native_pe),
         };
     }
 
-    function resolve_procurement_route(stageKey) {
-        const flags = get_procurement_p2p_flags();
+    function clone_route_parts(parts) {
+        return (Array.isArray(parts) ? parts : []).map((part) => (
+            part && typeof part === "object" && !Array.isArray(part)
+                ? Object.assign({}, part)
+                : part
+        ));
+    }
+
+    function resolve_procurement_route(stageKey, fallbackRoute) {
+        const flagsOverride = (
+            fallbackRoute && !Array.isArray(fallbackRoute) && typeof fallbackRoute === "object"
+        ) ? fallbackRoute : null;
+        const flags = get_procurement_p2p_flags(flagsOverride);
         const key = String(stageKey || "").trim().toLowerCase();
         const map = {
-            mr: ["material-request-workbench"],
-            item_to_mr: ["material-request-workbench"],
-            po: flags.stage_po_workbench ? ["purchase-order-workbench"] : ["procurement-execution-workbench", "mr_to_po"],
-            mr_to_po: flags.stage_po_workbench ? ["purchase-order-workbench"] : ["procurement-execution-workbench", "mr_to_po"],
-            pr: ["material-receipt-workbench"],
-            po_to_pr: ["material-receipt-workbench"],
-            pi: flags.stage_pi_center_split ? ["purchase-invoice-center"] : ["procurement-execution-workbench", "pr_to_pi"],
-            pr_to_pi: flags.stage_pi_center_split ? ["purchase-invoice-center"] : ["procurement-execution-workbench", "pr_to_pi"],
-            rr: flags.stage_rr_pay_split ? ["reimbursement-picker"] : ["procurement-execution-workbench", "pi_to_rr"],
-            pi_to_rr: flags.stage_rr_pay_split ? ["reimbursement-picker"] : ["procurement-execution-workbench", "pi_to_rr"],
-            pe: flags.stage_rr_pay_split ? ["payment-entry-workbench"] : ["procurement-execution-workbench", "pi_to_pay"],
-            pi_to_pay: flags.stage_rr_pay_split ? ["payment-entry-workbench"] : ["procurement-execution-workbench", "pi_to_pay"],
+            mr: flags.native_mr ? ["List", "Material Request"] : ["material-request-workbench"],
+            item_to_mr: flags.native_mr ? ["List", "Material Request"] : ["material-request-workbench"],
+            po: flags.native_po
+                ? ["List", "Purchase Order"]
+                : (flags.stage_po_workbench ? ["purchase-order-workbench"] : ["procurement-execution-workbench", "mr_to_po"]),
+            mr_to_po: flags.native_po
+                ? ["List", "Purchase Order"]
+                : (flags.stage_po_workbench ? ["purchase-order-workbench"] : ["procurement-execution-workbench", "mr_to_po"]),
+            pr: flags.native_pr ? ["List", "Purchase Receipt"] : ["material-receipt-workbench"],
+            po_to_pr: flags.native_pr ? ["List", "Purchase Receipt"] : ["material-receipt-workbench"],
+            pi: flags.native_pi
+                ? ["List", "Purchase Invoice"]
+                : (flags.stage_pi_center_split ? ["purchase-invoice-center"] : ["procurement-execution-workbench", "pr_to_pi"]),
+            pr_to_pi: flags.native_pi
+                ? ["List", "Purchase Invoice"]
+                : (flags.stage_pi_center_split ? ["purchase-invoice-center"] : ["procurement-execution-workbench", "pr_to_pi"]),
+            rr: flags.native_rr
+                ? ["List", "Reimbursement Request"]
+                : (flags.stage_rr_pay_split ? ["reimbursement-picker"] : ["procurement-execution-workbench", "pi_to_rr"]),
+            pi_to_rr: flags.native_rr
+                ? ["List", "Reimbursement Request"]
+                : (flags.stage_rr_pay_split ? ["reimbursement-picker"] : ["procurement-execution-workbench", "pi_to_rr"]),
+            pe: flags.native_pe
+                ? ["List", "Payment Entry", { payment_type: "Pay" }]
+                : (flags.stage_rr_pay_split ? ["payment-entry-workbench"] : ["procurement-execution-workbench", "pi_to_pay"]),
+            pi_to_pay: flags.native_pe
+                ? ["List", "Payment Entry", { payment_type: "Pay" }]
+                : (flags.stage_rr_pay_split ? ["payment-entry-workbench"] : ["procurement-execution-workbench", "pi_to_pay"]),
             monthly: ["monthly-settlement-picker"],
             reim: ["reimbursement-picker"],
             wire: ["wire-transfer-picker"],
             stock_issue: ["stock-issue-workbench"],
         };
-        return (map[key] || []).slice();
+        if (Object.prototype.hasOwnProperty.call(map, key)) {
+            return clone_route_parts(map[key]);
+        }
+        if (Array.isArray(fallbackRoute)) {
+            return clone_route_parts(fallbackRoute);
+        }
+        if (typeof fallbackRoute === "string" && fallbackRoute.trim()) {
+            return [fallbackRoute.trim()];
+        }
+        return [];
+    }
+
+    const P2P_DEFAULT_STAGES = [
+        { stage_key: "mr", label: "物料申请", doctype: "Material Request" },
+        { stage_key: "po", label: "采购订单", doctype: "Purchase Order" },
+        { stage_key: "pr", label: "采购入库", doctype: "Purchase Receipt" },
+        { stage_key: "pi", label: "采购发票", doctype: "Purchase Invoice" },
+        { stage_key: "rr", label: "整算", doctype: "Reimbursement Request" },
+        { stage_key: "pe", label: "付款", doctype: "Payment Entry" },
+    ];
+
+    function normalize_timeline_state(rawState, statusLabel) {
+        const s = String(rawState || "").trim().toLowerCase();
+        if (["done", "completed", "settled", "paid", "submitted", "ordered", "approved"].includes(s)) return "is-done";
+        if (["active", "in_progress", "partial", "partly", "open", "pending_action"].includes(s)) return "is-active";
+        if (["cancelled", "rejected", "stopped", "void"].includes(s)) return "is-cancelled";
+        if (["draft"].includes(s)) return "is-draft";
+        const lbl = String(statusLabel || "").trim();
+        if (["已完成", "已结清", "已付款", "已生效", "已入库", "已开票", "已订购", "已核准"].includes(lbl)) return "is-done";
+        if (["已作废", "已驳回", "已停止"].includes(lbl)) return "is-cancelled";
+        if (["草稿", "待提交草稿"].includes(lbl)) return "is-draft";
+        if (lbl && lbl !== "-" && lbl !== "未开始" && lbl !== "暂无") return "is-active";
+        return "is-pending";
+    }
+
+    function is_node_hidden_in_browser(el, stopAtNode) {
+        if (!el || el.nodeType !== 1) return false;
+        let cur = el;
+        while (cur && cur.nodeType === 1 && cur !== stopAtNode) {
+            if (cur.hidden) return true;
+            if (cur.hasAttribute && cur.hasAttribute("hidden")) return true;
+            if (cur.classList && (cur.classList.contains("hide") || cur.classList.contains("hidden"))) return true;
+            if (typeof getComputedStyle === "function") {
+                try {
+                    const cs = getComputedStyle(cur);
+                    if (cs && (cs.display === "none" || cs.visibility === "hidden")) return true;
+                } catch (e) {}
+            }
+            cur = cur.parentNode;
+        }
+        return false;
+    }
+
+    function cleanup_inactive_p2p_mounts($activeScope) {
+        if (typeof document === "undefined" || typeof $ === "undefined") return;
+        const activeNode = $activeScope && $activeScope[0];
+        $(".ashan-p2p-timeline-host").each(function (_, el) {
+            if (activeNode && activeNode.contains && activeNode.contains(el)) return;
+            if (is_node_hidden_in_browser(el, null)) {
+                $(el).remove();
+            }
+        });
+        $(".ashan-p2p-list-stats-strip").each(function (_, el) {
+            if (activeNode && activeNode.contains && activeNode.contains(el)) return;
+            if (is_node_hidden_in_browser(el, null)) {
+                $(el).remove();
+            }
+        });
+    }
+
+    function ensure_p2p_router_cleanup_hook() {
+        if (AshanUI._ashanP2PRouterHooked) return;
+        if (!window.frappe || !frappe.router || typeof frappe.router.on !== "function") return;
+        AshanUI._ashanP2PRouterHooked = true;
+        frappe.router.on("change", function () {
+            setTimeout(function () {
+                cleanup_inactive_p2p_mounts(null);
+                const frm = window.cur_frm;
+                if (frm && frm._ashanP2PTimelineEnabled) {
+                    const $lw = (frm.layout && frm.layout.wrapper && $(frm.layout.wrapper))
+                        || (frm.$wrapper && frm.$wrapper.find(".form-layout").first())
+                        || (frm.page && frm.page.main);
+                    if ($lw && $lw.length && !is_node_hidden_in_browser($lw[0], null) && !$lw.find(".ashan-p2p-timeline-host").length) {
+                        mount_p2p_document_timeline(frm);
+                    }
+                }
+            }, 0);
+        });
+    }
+
+    function is_timeline_host_hidden_or_misplaced($host, $layoutWrapper) {
+        if (!$host || !$host.length) return false;
+        const layoutNode = $layoutWrapper && $layoutWrapper[0];
+        if ($host.closest(".tab-pane:not(.active)").length) return true;
+        const $tabPane = $host.closest(".tab-pane, .form-tab");
+        if ($tabPane.length && !$tabPane.hasClass("active") && !$tabPane.hasClass("show")) {
+            return true;
+        }
+        if ($host.closest(".form-dashboard").length) {
+            return true;
+        }
+        if ($tabPane.length && $layoutWrapper.find(".form-tabs-list").length) {
+            return true;
+        }
+        if ($host.closest(".form-tabs-list").length) {
+            return true;
+        }
+        if (layoutNode && is_node_hidden_in_browser($host[0], layoutNode)) {
+            return true;
+        }
+        return false;
+    }
+
+    function find_top_form_section($layoutWrapper) {
+        let $visibleSection = $();
+        try {
+            $visibleSection = $layoutWrapper.find(".form-section:visible").first();
+        } catch (e) {
+            $visibleSection = $();
+        }
+        if ($visibleSection && $visibleSection.length) {
+            const $tab = $visibleSection.closest(".tab-pane, .form-tab");
+            if (!$tab.length || $tab.hasClass("active") || $tab.hasClass("show")) {
+                return $visibleSection;
+            }
+        }
+        const $allSections = $layoutWrapper.find(".form-section");
+        let chosenNode = null;
+        $allSections.each(function (_, el) {
+            if (chosenNode) return;
+            const $sec = $(el);
+            const $tab = $sec.closest(".tab-pane, .form-tab");
+            if ($tab.length && !$tab.hasClass("active") && !$tab.hasClass("show")) {
+                return;
+            }
+            if ($sec.closest(".form-dashboard").length) {
+                return;
+            }
+            chosenNode = el;
+        });
+        return chosenNode ? $(chosenNode) : $allSections.first();
+    }
+
+    function place_p2p_timeline_host($host, $layoutWrapper) {
+        const layoutNode = $layoutWrapper && $layoutWrapper[0];
+        $host.removeClass("hide hidden");
+        if ($host[0] && typeof $host[0].removeAttribute === "function") {
+            $host[0].removeAttribute("hidden");
+        }
+
+        let placed = false;
+        $layoutWrapper.find(".form-tabs-list").each(function (_, el) {
+            if (placed) return;
+            const parentEl = el && el.parentNode;
+            if (!parentEl || !is_node_hidden_in_browser(parentEl, layoutNode)) {
+                $host.insertBefore($(el));
+                placed = true;
+            }
+        });
+        if (placed) return;
+
+        $layoutWrapper.find(".form-page").each(function (_, el) {
+            if (placed) return;
+            if (!is_node_hidden_in_browser(el, layoutNode)) {
+                $(el).prepend($host);
+                placed = true;
+            }
+        });
+        if (placed) return;
+
+        const $firstSection = find_top_form_section($layoutWrapper);
+        if ($firstSection.length) {
+            $host.insertBefore($firstSection);
+            return;
+        }
+        $layoutWrapper.prepend($host);
+    }
+
+    function ensure_p2p_timeline_host(frm) {
+        if (!frm) return $();
+        const $layoutWrapper = (frm.layout && frm.layout.wrapper && $(frm.layout.wrapper))
+            || (frm.$wrapper && frm.$wrapper.find(".form-layout").first())
+            || (frm.page && frm.page.main);
+        if (!$layoutWrapper || !$layoutWrapper.length) return $();
+
+        if (!is_node_hidden_in_browser($layoutWrapper[0], null)) {
+            cleanup_inactive_p2p_mounts($layoutWrapper);
+        }
+
+        let $host = $layoutWrapper.find(".ashan-p2p-timeline-host").first();
+        if (!$host.length) {
+            $host = $('<div class="ashan-p2p-timeline-host"></div>');
+            place_p2p_timeline_host($host, $layoutWrapper);
+        } else if (is_timeline_host_hidden_or_misplaced($host, $layoutWrapper)) {
+            place_p2p_timeline_host($host, $layoutWrapper);
+        }
+        return $host;
+    }
+
+    function render_p2p_timeline_content($host, frm, data) {
+        const esc = AshanUI.escapeHtml;
+        const isRedacted = Boolean(data && (data.redacted === true || data.can_view_commercial === false));
+        const lifecycle = Array.isArray(data && data.doc_lifecycle) ? data.doc_lifecycle : [];
+        const rawStages = Array.isArray(data && data.p2p_stages) && data.p2p_stages.length
+            ? data.p2p_stages
+            : P2P_DEFAULT_STAGES.map((st) => ({
+                stage_key: st.stage_key,
+                label: st.label,
+                doctype: st.doctype,
+                status_label: "未开始",
+                state: "pending",
+                qty_summary: "",
+                timestamp: "",
+                docs: [],
+            }));
+
+        const docStatusBadge = typeof AshanUI.formatDocStatus === "function"
+            ? AshanUI.formatDocStatus(frm.doctype, frm.doc && frm.doc.status, frm.doc && frm.doc.docstatus, frm.doc)
+            : "";
+
+        const redactedBadge = isRedacted
+            ? '<span class="ashan-p2p-redacted-badge">仅展示流转进度与数量，单价、金额与供应商已脱敏</span>'
+            : "";
+
+        const lifecycleHtml = lifecycle.length
+            ? lifecycle.map((ev) => {
+                const label = ev.label || ev.action_label || ev.action || "流转节点";
+                const actorRaw = ev.user_fullname || ev.actor || ev.owner_fullname || ev.user || ev.owner || "";
+                const actor = actorRaw ? AshanUI.formatUser(actorRaw) : "-";
+                const ts = ev.timestamp || ev.time || ev.date || "";
+                const stateCls = normalize_timeline_state(ev.state || ev.node_type || ev.status, label);
+                return `
+                    <div class="ashan-p2p-lifecycle-node ${stateCls}">
+                        <span class="ashan-p2p-lifecycle-dot"></span>
+                        <span class="ashan-p2p-lifecycle-label">${esc(label)}</span>
+                        <span class="ashan-p2p-lifecycle-actor">${esc(actor)}</span>
+                        ${ts ? `<span class="ashan-p2p-lifecycle-time">${esc(ts)}</span>` : ""}
+                    </div>
+                `;
+            }).join("")
+            : '<div class="ashan-p2p-timeline-empty">暂无审批流转节点</div>';
+
+        const stagesHtml = rawStages.map((stage) => {
+            const key = String(stage.stage_key || "").trim().toLowerCase();
+            const def = P2P_DEFAULT_STAGES.find((d) => d.stage_key === key) || {};
+            const label = stage.label || def.label || key || "阶段";
+            const statusLabel = stage.status_label || "未开始";
+            const stateCls = normalize_timeline_state(stage.state, statusLabel);
+            const isCurrent = Boolean(stage.is_current || (def.doctype && def.doctype === frm.doctype));
+            const qtySummary = String(stage.qty_summary || "").trim();
+            const ts = String(stage.timestamp || "").trim();
+            const docs = Array.isArray(stage.docs) ? stage.docs : [];
+
+            const docsHtml = docs.length
+                ? `<div class="ashan-p2p-stage-docs">${docs.map((doc) => {
+                    const docDt = doc.doctype || def.doctype || "";
+                    const docName = doc.name || "";
+                    const docNameHtml = doc.clickable === true && docDt && docName
+                        ? `<button type="button" class="ashan-p2p-doc-link" data-doctype="${esc(docDt)}" data-name="${esc(docName)}">${esc(docName)}</button>`
+                        : `<span class="ashan-p2p-doc-name">${esc(docName || "-")}</span>`;
+                    const docQtyHtml = doc.qty_summary
+                        ? `<span class="ashan-p2p-stage-qty">${esc(doc.qty_summary)}</span>`
+                        : "";
+                    const docStatusHtml = doc.status_label
+                        ? `<span class="ashan-p2p-stage-status">${esc(doc.status_label)}</span>`
+                        : "";
+
+                    let commercialHtml = "";
+                    if (!isRedacted) {
+                        const supplierText = String(doc.supplier_name || doc.supplier || "").trim();
+                        const rawAmt = doc.amount != null ? doc.amount : doc.grand_total;
+                        const supplierPart = supplierText
+                            ? `<span class="ashan-p2p-doc-supplier" title="${esc(supplierText)}">${esc(supplierText)}</span>`
+                            : "";
+                        const amountPart = rawAmt != null && rawAmt !== ""
+                            ? `<span class="ashan-p2p-doc-amount ashan-money-cell">${esc(AshanUI.formatMoney(rawAmt))}</span>`
+                            : "";
+                        commercialHtml = `${supplierPart}${amountPart}`;
+                    }
+
+                    return `
+                        <div class="ashan-p2p-doc-chip">
+                            ${docNameHtml}
+                            ${docStatusHtml}
+                            ${docQtyHtml}
+                            ${commercialHtml}
+                        </div>
+                    `;
+                }).join("")}</div>`
+                : "";
+
+            return `
+                <div class="ashan-p2p-stage-node ${stateCls}${isCurrent ? " is-current" : ""}" data-stage-key="${esc(key)}">
+                    <div class="ashan-p2p-stage-head">
+                        <span class="ashan-p2p-stage-label">${esc(label)}</span>
+                        <span class="ashan-p2p-stage-status">${esc(statusLabel)}</span>
+                    </div>
+                    <div class="ashan-p2p-stage-meta">
+                        ${qtySummary ? `<span class="ashan-p2p-stage-qty">${esc(qtySummary)}</span>` : ""}
+                        ${ts ? `<span class="ashan-p2p-stage-time">${esc(ts)}</span>` : ""}
+                    </div>
+                    ${docsHtml}
+                </div>
+            `;
+        }).join("");
+
+        $host.html(`
+            <div class="ashan-p2p-timeline-card">
+                <div class="ashan-p2p-timeline-header">
+                    <div class="ashan-p2p-timeline-header-left">
+                        <span class="ashan-p2p-timeline-title">专属流转时间线</span>
+                        ${docStatusBadge}
+                        ${redactedBadge}
+                    </div>
+                    <div class="ashan-p2p-timeline-header-right">
+                        <button type="button" class="ashan-p2p-timeline-refresh-btn">刷新</button>
+                    </div>
+                </div>
+                <div class="ashan-p2p-lifecycle-strip">${lifecycleHtml}</div>
+                <div class="ashan-p2p-stages-strip">${stagesHtml}</div>
+            </div>
+        `);
+
+        $host.off("click.ashanP2PTimeline").on("click.ashanP2PTimeline", ".ashan-p2p-doc-link", function () {
+            const dt = $(this).attr("data-doctype");
+            const name = $(this).attr("data-name");
+            if (dt && name && window.frappe && typeof frappe.set_route === "function") {
+                frappe.set_route("Form", dt, name);
+            }
+        });
+        $host.on("click.ashanP2PTimeline", ".ashan-p2p-timeline-refresh-btn", function () {
+            mount_p2p_document_timeline(frm);
+        });
+    }
+
+    function mount_p2p_document_timeline(frm) {
+        if (!frm) return;
+        frm._ashanP2PTimelineEnabled = true;
+        ensure_p2p_router_cleanup_hook();
+
+        const $pageWrap = (frm.wrapper && $(frm.wrapper))
+            || (frm.page && frm.page.wrapper && $(frm.page.wrapper))
+            || (frm.$wrapper && frm.$wrapper.closest(".page-container"));
+        if ($pageWrap && $pageWrap.length && typeof $pageWrap.off === "function") {
+            $pageWrap.off("show.ashanP2PTimeline").on("show.ashanP2PTimeline", function () {
+                mount_p2p_document_timeline(frm);
+            });
+        }
+
+        const $host = ensure_p2p_timeline_host(frm);
+        if (!$host.length) return;
+
+        const nextSeq = (Number($host.data("ashanTimelineSeq")) || 0) + 1;
+        $host.data("ashanTimelineSeq", nextSeq);
+
+        const isNew = typeof frm.is_new === "function" ? frm.is_new() : Boolean(!frm.docname || frm.doc?.__islocal);
+        if (isNew || !frm.docname) {
+            $host.attr("data-doc-key", `${frm.doctype || ""}::new`);
+            $host.html(`
+                <div class="ashan-p2p-timeline-card ashan-p2p-timeline-placeholder">
+                    <span class="ashan-p2p-timeline-placeholder-title">专属流转时间线</span>
+                    <span class="ashan-p2p-timeline-placeholder-desc">保存单据后生成专属流转时间线</span>
+                </div>
+            `);
+            return;
+        }
+
+        const targetDoctype = frm.doctype;
+        const targetName = frm.docname;
+        const docKey = `${targetDoctype}::${targetName}`;
+        if ($host.attr("data-doc-key") !== docKey) {
+            $host.attr("data-doc-key", docKey);
+            $host.html(`
+                <div class="ashan-p2p-timeline-card ashan-p2p-timeline-placeholder">
+                    <span class="ashan-p2p-timeline-placeholder-title">专属流转时间线</span>
+                    <span class="ashan-p2p-timeline-loading">正在加载单据流转进度...</span>
+                </div>
+            `);
+        }
+
+        if (!window.frappe || typeof frappe.call !== "function") return;
+        frappe.call({
+            method: "ashan_cn_procurement.services.procurement_picker_service.get_document_p2p_timeline",
+            args: { doctype: targetDoctype, name: targetName },
+            freeze: false,
+            callback(res) {
+                if ($host.data("ashanTimelineSeq") !== nextSeq) return;
+                if (!frm || frm.doctype !== targetDoctype || frm.docname !== targetName) return;
+                if (typeof frm.is_new === "function" && frm.is_new()) return;
+                if ($host[0] && document.body && !document.body.contains($host[0])) return;
+                render_p2p_timeline_content($host, frm, (res && res.message) || {});
+            },
+            error() {
+                if ($host.data("ashanTimelineSeq") !== nextSeq) return;
+                if (!frm || frm.doctype !== targetDoctype || frm.docname !== targetName) return;
+                $host.html(`
+                    <div class="ashan-p2p-timeline-card ashan-p2p-timeline-placeholder">
+                        <span class="ashan-p2p-timeline-placeholder-title">专属流转时间线</span>
+                        <span class="ashan-p2p-timeline-empty">流转时间线暂未加载</span>
+                        <button type="button" class="ashan-p2p-timeline-refresh-btn">重试</button>
+                    </div>
+                `);
+                $host.off("click.ashanP2PTimeline").on("click.ashanP2PTimeline", ".ashan-p2p-timeline-refresh-btn", function () {
+                    mount_p2p_document_timeline(frm);
+                });
+            },
+        });
+    }
+
+    function open_p2p_upstream_picker(frm, cfg) {
+        if (!cfg || !cfg.method) return null;
+        const esc = AshanUI.escapeHtml;
+        const activeCompany = String(
+            (typeof cfg.company === "function" ? cfg.company(frm) : cfg.company)
+            || (frm && frm.doc && frm.doc.company)
+            || (window.AshanWorkContext && AshanWorkContext.getCompany && AshanWorkContext.getCompany())
+            || ""
+        ).trim();
+
+        const selectedMap = new Map();
+        let allRows = [];
+        let visibleRows = [];
+        let reqSeq = 0;
+        let searchTimer = null;
+        let searchText = "";
+
+        const getRowKey = (row, idx) => {
+            if (typeof cfg.rowKey === "function") return String(cfg.rowKey(row, idx));
+            if (typeof cfg.rowKey === "string" && row && row[cfg.rowKey] != null) return String(row[cfg.rowKey]);
+            return String(
+                (row && (row.mri_name || row.poi_name || row.pri_name || row.pii_name || row.rr_name
+                    || row.mr_name || row.po_name || row.pr_name || row.pi_name || row.item_code || row.name))
+                || idx
+            );
+        };
+
+        const getSupplier = typeof cfg.getSupplier === "function"
+            ? cfg.getSupplier
+            : (row) => String((row && (row.supplier || row.supplier_name || row.default_supplier)) || "").trim();
+
+        const inferColumns = (rows) => {
+            if (Array.isArray(cfg.columns) && cfg.columns.length) return cfg.columns;
+            const sample = (rows && rows[0]) || {};
+            const cols = [];
+            if ("mr_name" in sample || "po_name" in sample || "pr_name" in sample || "pi_name" in sample || "rr_name" in sample || "name" in sample) {
+                cols.push({
+                    key: "doc_name",
+                    label: "单号",
+                    format: (r) => esc(r.mr_name || r.po_name || r.pr_name || r.pi_name || r.rr_name || r.name || "-"),
+                });
+            }
+            if ("transaction_date" in sample || "posting_date" in sample || "schedule_date" in sample) {
+                cols.push({
+                    key: "date",
+                    label: "日期",
+                    cls: "col-w-date",
+                    format: (r) => esc(r.posting_date || r.transaction_date || r.schedule_date || "-"),
+                });
+            }
+            if ("item_code" in sample || "item_name" in sample) {
+                cols.push({
+                    key: "item",
+                    label: "物料名称",
+                    format: (r) => esc([r.item_code, r.item_name].filter(Boolean).join(" · ") || "-"),
+                });
+            }
+            if ("spec" in sample || "custom_spec_model" in sample || "description" in sample) {
+                cols.push({
+                    key: "spec",
+                    label: "规格",
+                    format: (r) => esc(r.spec || r.custom_spec_model || r.description || "-"),
+                });
+            }
+            if ("supplier" in sample || "supplier_name" in sample || "default_supplier" in sample) {
+                cols.push({
+                    key: "supplier",
+                    label: "供应商",
+                    format: (r) => esc(r.supplier_name || r.supplier || r.default_supplier || "-"),
+                });
+            }
+            if ("pending_qty" in sample || "qty" in sample) {
+                cols.push({
+                    key: "qty",
+                    label: "数量",
+                    cls: "ashan-numeric-cell",
+                    format: (r) => {
+                        const q = r.pending_qty != null ? r.pending_qty : r.qty;
+                        const uom = r.uom || r.stock_uom || "";
+                        return esc(uom ? `${q} ${uom}` : String(q ?? "-"));
+                    },
+                });
+            }
+            if ("outstanding_amount" in sample || "amount" in sample || "grand_total" in sample) {
+                cols.push({
+                    key: "amount",
+                    label: "金额",
+                    cls: "ashan-money-cell",
+                    format: (r) => {
+                        const amt = r.outstanding_amount != null ? r.outstanding_amount : (r.amount != null ? r.amount : r.grand_total);
+                        return amt != null ? esc(AshanUI.formatMoney(amt)) : "-";
+                    },
+                });
+            }
+            if (!cols.length) {
+                cols.push({
+                    key: "name",
+                    label: "名称",
+                    format: (r) => esc(r.name || JSON.stringify(r)),
+                });
+            }
+            return cols;
+        };
+
+        const rowMatchesSearch = (row, q) => {
+            if (!q) return true;
+            const needle = q.toLowerCase();
+            if (typeof cfg.filterRow === "function") return Boolean(cfg.filterRow(row, q));
+            const fields = Array.isArray(cfg.searchFields) && cfg.searchFields.length
+                ? cfg.searchFields
+                : Object.keys(row || {});
+            return fields.some((k) => {
+                const v = row ? row[k] : "";
+                if (v == null || typeof v === "object") return false;
+                return String(v).toLowerCase().includes(needle);
+            });
+        };
+
+        const dialog = AshanUI.createDialog({
+            title: cfg.title || __("选择上游来源"),
+            size: cfg.size || "extra-large",
+            static: true,
+            fields: [{ fieldtype: "HTML", fieldname: "picker_host" }],
+            primary_action_label: cfg.primaryLabel || __("确认选择"),
+            secondary_action_label: cfg.cancelLabel || __("取消"),
+            secondary_action: () => dialog.hide(),
+            primary_action: () => {
+                const selectedRows = Array.from(selectedMap.values());
+                if (!selectedRows.length) {
+                    if (window.frappe && typeof frappe.show_alert === "function") {
+                        frappe.show_alert({ message: __("请至少选择一条记录。"), indicator: "orange" });
+                    }
+                    return;
+                }
+                if (cfg.enforceSingleSupplier) {
+                    const suppliers = Array.from(new Set(selectedRows.map(getSupplier).filter(Boolean)));
+                    const formSupplier = (cfg.matchFormSupplier !== false && frm && frm.doc && frm.doc.supplier)
+                        ? String(frm.doc.supplier).trim()
+                        : "";
+                    if (suppliers.length > 1 || (formSupplier && suppliers.length === 1 && suppliers[0] !== formSupplier)) {
+                        if (window.frappe && typeof frappe.msgprint === "function") {
+                            frappe.msgprint({
+                                title: __("供应商校验未通过"),
+                                indicator: "orange",
+                                message: __("单张单据仅支持同一供应商，请分单处理或按供应商过滤。"),
+                            });
+                        }
+                        return;
+                    }
+                }
+                if (typeof cfg.validateSelection === "function" && cfg.validateSelection(selectedRows, frm) === false) {
+                    return;
+                }
+                if (typeof cfg.onSelect === "function") {
+                    const res = cfg.onSelect(selectedRows, dialog);
+                    if (res && typeof res.then === "function") {
+                        const $btn = typeof dialog.get_primary_btn === "function" ? dialog.get_primary_btn() : $();
+                        $btn.prop("disabled", true);
+                        res.then((val) => {
+                            if (val !== false && cfg.autoClose) {
+                                dialog.hide();
+                            }
+                        }).finally(() => {
+                            $btn.prop("disabled", false);
+                        });
+                    } else if (res !== false && cfg.autoClose) {
+                        dialog.hide();
+                    }
+                }
+            },
+        });
+
+        if (!dialog) return null;
+
+        dialog.show();
+        if (dialog.$wrapper) {
+            dialog.$wrapper.addClass("ashan-p2p-picker-dialog");
+            const $closeBtn = dialog.$wrapper.find(".btn-modal-close");
+            $closeBtn.attr("aria-label", "关闭").attr("title", "关闭");
+            $closeBtn.each(function (_, el) {
+                if (el && el.removeAttribute) el.removeAttribute("style");
+            });
+            $closeBtn.off("click.ashanP2PClose").on("click.ashanP2PClose", function () {
+                dialog.hide();
+            });
+            const wrapperEl = dialog.$wrapper[0];
+            if (wrapperEl && typeof wrapperEl.querySelectorAll === "function") {
+                Array.from(wrapperEl.querySelectorAll("svg, button")).forEach(function (el) {
+                    if (el && el.getAttribute && el.hasAttribute && el.hasAttribute("style")) {
+                        const rawStyle = String(el.getAttribute("style") || "").trim();
+                        if (!rawStyle) {
+                            el.removeAttribute("style");
+                        }
+                    }
+                });
+            }
+        }
+
+        const $host = dialog.fields_dict && dialog.fields_dict.picker_host && dialog.fields_dict.picker_host.$wrapper;
+        if (!$host || !$host.length) return dialog;
+
+        $host.html(`
+            <div class="ashan-p2p-picker-wrap">
+                ${cfg.subtitle ? `<div class="ashan-p2p-picker-subtitle">${esc(cfg.subtitle)}</div>` : ""}
+                <div class="ashan-p2p-picker-toolbar">
+                    <div class="ashan-p2p-picker-toolbar-left">
+                        <span class="ashan-p2p-picker-company-pill">公司范围：${esc(activeCompany || "全部公司")}</span>
+                        <input type="text" class="ashan-p2p-picker-search" placeholder="${esc(cfg.searchPlaceholder || "输入单号、物料、规格或供应商搜索...")}">
+                    </div>
+                    <div class="ashan-p2p-picker-toolbar-right">
+                        <button type="button" class="btn btn-default btn-sm ashan-p2p-picker-refresh">刷新</button>
+                        <button type="button" class="btn btn-default btn-sm ashan-p2p-picker-clear">清空已选</button>
+                    </div>
+                </div>
+                <div class="ashan-p2p-picker-table-wrap">
+                    <table class="ashan-p2p-picker-table">
+                        <thead></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div class="ashan-p2p-picker-summary">
+                    <span>已选 <strong class="ashan-p2p-picker-selected-count">0</strong> 项</span>
+                    <span class="ashan-p2p-picker-summary-status">正在加载...</span>
+                </div>
+            </div>
+        `);
+
+        const $thead = $host.find(".ashan-p2p-picker-table thead");
+        const $tbody = $host.find(".ashan-p2p-picker-table tbody");
+        const $count = $host.find(".ashan-p2p-picker-selected-count");
+        const $status = $host.find(".ashan-p2p-picker-summary-status");
+
+        const renderTable = () => {
+            visibleRows = allRows.filter((row) => rowMatchesSearch(row, searchText));
+            const cols = inferColumns(visibleRows.length ? visibleRows : allRows);
+            $thead.html(`
+                <tr>
+                    <th class="col-w-check"><input type="checkbox" class="ashan-p2p-picker-select-all" title="全选当前结果"></th>
+                    ${cols.map((c) => `<th class="${esc(c.cls || "")}">${esc(c.label || "")}</th>`).join("")}
+                </tr>
+            `);
+
+            if (!visibleRows.length) {
+                $tbody.html(`<tr><td colspan="${cols.length + 1}" class="ashan-p2p-picker-empty">${esc(cfg.emptyText || "没有符合条件的记录")}</td></tr>`);
+            } else {
+                $tbody.html(visibleRows.map((row, idx) => {
+                    const key = getRowKey(row, idx);
+                    const isChecked = selectedMap.has(key);
+                    const cellsHtml = cols.map((c) => {
+                        const cellVal = typeof c.format === "function"
+                            ? c.format(row, idx)
+                            : esc(row && c.key ? (row[c.key] ?? "") : "");
+                        return `<td class="${esc(c.cls || "")}">${cellVal}</td>`;
+                    }).join("");
+                    return `
+                        <tr class="ashan-p2p-picker-row${isChecked ? " is-selected" : ""}" data-row-key="${esc(key)}">
+                            <td class="col-w-check"><input type="checkbox" class="ashan-p2p-picker-check" data-row-key="${esc(key)}"${isChecked ? " checked" : ""}></td>
+                            ${cellsHtml}
+                        </tr>
+                    `;
+                }).join(""));
+            }
+
+            const allVisibleChecked = visibleRows.length > 0 && visibleRows.every((r, idx) => selectedMap.has(getRowKey(r, idx)));
+            $thead.find(".ashan-p2p-picker-select-all").prop("checked", allVisibleChecked);
+            $count.text(String(selectedMap.size));
+            $status.text(`当前展示 ${visibleRows.length} 条`);
+        };
+
+        const loadRows = () => {
+            const currentSeq = ++reqSeq;
+            $status.text("正在加载...");
+            let args = {};
+            if (typeof cfg.buildArgs === "function") {
+                args = cfg.buildArgs(searchText, frm, activeCompany) || {};
+            } else if (typeof cfg.args === "function") {
+                args = cfg.args(searchText, frm, activeCompany) || {};
+            } else if (cfg.args && typeof cfg.args === "object") {
+                args = Object.assign({}, cfg.args);
+            }
+            if (!cfg.omitCompanyArg && !Object.prototype.hasOwnProperty.call(args, "company") && !Object.prototype.hasOwnProperty.call(args, "companies")) {
+                args.company = activeCompany;
+            }
+            if (searchText && cfg.searchArgName) {
+                args[cfg.searchArgName] = searchText;
+            } else if (searchText && String(cfg.method).includes("search_picker_items") && !Object.prototype.hasOwnProperty.call(args, "query")) {
+                args.query = searchText;
+            }
+
+            frappe.call({
+                method: cfg.method,
+                args: args,
+                freeze: false,
+                callback(res) {
+                    if (currentSeq !== reqSeq) return;
+                    const msg = res && res.message;
+                    if (typeof cfg.extractRows === "function") {
+                        allRows = cfg.extractRows(res) || [];
+                    } else if (Array.isArray(msg)) {
+                        allRows = msg;
+                    } else if (msg && Array.isArray(msg.rows)) {
+                        allRows = msg.rows;
+                    } else if (msg && Array.isArray(msg.items)) {
+                        allRows = msg.items;
+                    } else {
+                        allRows = [];
+                    }
+                    renderTable();
+                },
+                error() {
+                    if (currentSeq !== reqSeq) return;
+                    allRows = [];
+                    renderTable();
+                    $status.text("加载失败，请点击刷新重试");
+                },
+            });
+        };
+
+        $host.on("input", ".ashan-p2p-picker-search", function () {
+            searchText = String($(this).val() || "").trim();
+            renderTable();
+            if (cfg.serverSearch !== false) {
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(loadRows, 220);
+            }
+        });
+
+        $host.on("click", ".ashan-p2p-picker-refresh", function () {
+            loadRows();
+        });
+
+        $host.on("click", ".ashan-p2p-picker-clear", function () {
+            selectedMap.clear();
+            renderTable();
+        });
+
+        $host.on("change", ".ashan-p2p-picker-select-all", function () {
+            const checked = Boolean(this.checked);
+            visibleRows.forEach((row, idx) => {
+                const key = getRowKey(row, idx);
+                if (checked) selectedMap.set(key, row);
+                else selectedMap.delete(key);
+            });
+            renderTable();
+        });
+
+        $host.on("change", ".ashan-p2p-picker-check", function () {
+            const key = String($(this).attr("data-row-key") || "");
+            const row = visibleRows.find((r, idx) => getRowKey(r, idx) === key);
+            if (!row) return;
+            if (this.checked) selectedMap.set(key, row);
+            else selectedMap.delete(key);
+            renderTable();
+        });
+
+        $host.on("click", ".ashan-p2p-picker-row", function (e) {
+            if ($(e.target).closest("input, button, a, select, label").length) return;
+            const key = String($(this).attr("data-row-key") || "");
+            const row = visibleRows.find((r, idx) => getRowKey(r, idx) === key);
+            if (!row) return;
+            if (selectedMap.has(key)) selectedMap.delete(key);
+            else selectedMap.set(key, row);
+            renderTable();
+        });
+
+        if (dialog.$wrapper) {
+            dialog.$wrapper.on("hidden.bs.modal.ashanP2PPicker", function () {
+                clearTimeout(searchTimer);
+            });
+        }
+
+        dialog._ashanReload = loadRows;
+        dialog._ashanGetSelected = () => Array.from(selectedMap.values());
+        loadRows();
+        return dialog;
+    }
+
+    function get_filter_fieldname(filterEntry) {
+        if (Array.isArray(filterEntry)) return String(filterEntry[1] || "").trim();
+        if (filterEntry && typeof filterEntry === "object") {
+            return String(filterEntry.fieldname || filterEntry[1] || "").trim();
+        }
+        return "";
+    }
+
+    function get_filter_company_state(filters) {
+        const companyFilters = (Array.isArray(filters) ? filters : []).filter(
+            (f) => get_filter_fieldname(f) === "company"
+        );
+        if (!companyFilters.length) return { count: 0, op: "", value: "" };
+        if (companyFilters.length > 1) return { count: companyFilters.length, op: "", value: null };
+        const f = companyFilters[0];
+        const op = Array.isArray(f) ? String(f[2] || "=").trim() : String(f.condition || "=").trim();
+        const val = Array.isArray(f) ? String(f[3] || "").trim() : String(f.value || "").trim();
+        return { count: 1, op, value: val };
+    }
+
+    function filters_match_company(filters, activeCompany) {
+        const state = get_filter_company_state(filters);
+        if (!activeCompany) {
+            return state.count === 0;
+        }
+        return state.count === 1 && state.op === "=" && state.value === activeCompany;
+    }
+
+    async function read_listview_filters(listview) {
+        const fa = listview && listview.filter_area;
+        if (!fa) return [];
+        if (typeof fa.get === "function") {
+            const raw = await Promise.resolve(fa.get());
+            if (Array.isArray(raw)) return raw;
+        }
+        if (fa.filter_list && typeof fa.filter_list.get_filters === "function") {
+            const fl = await Promise.resolve(fa.filter_list.get_filters());
+            if (Array.isArray(fl)) {
+                return fl.map((item) => (typeof item.get_value === "function" ? item.get_value() : item));
+            }
+        }
+        return [];
+    }
+
+    async function remove_company_filter_only(listview) {
+        const fa = listview && listview.filter_area;
+        if (!fa) return;
+        const prevTriggerRefresh = fa.trigger_refresh;
+        const hasTriggerRefresh = Object.prototype.hasOwnProperty.call(fa, "trigger_refresh");
+        if (hasTriggerRefresh) {
+            fa.trigger_refresh = false;
+        }
+        try {
+            const fieldsDict = listview.page && listview.page.fields_dict;
+            const companyField = fieldsDict && fieldsDict.company;
+            if (companyField) {
+                const curVal = typeof companyField.get_value === "function"
+                    ? companyField.get_value()
+                    : companyField.value;
+                if (curVal) {
+                    if (typeof companyField.set_value === "function") {
+                        await Promise.resolve(companyField.set_value(""));
+                    } else {
+                        companyField.value = "";
+                    }
+                    if (companyField.$input && typeof companyField.$input.val === "function") {
+                        companyField.$input.val("");
+                    }
+                }
+            }
+
+            if (fa.filter_list && typeof fa.filter_list.get_filter === "function") {
+                let removedFilterRow = false;
+                let guard = 0;
+                while (guard < 10) {
+                    const fltObj = fa.filter_list.get_filter("company");
+                    if (!fltObj || typeof fltObj.remove !== "function") break;
+                    removedFilterRow = true;
+                    await Promise.resolve(fltObj.remove(false));
+                    guard += 1;
+                }
+                if (removedFilterRow && typeof fa.filter_list.update_filters === "function") {
+                    fa.filter_list.update_filters();
+                    if (Object.prototype.hasOwnProperty.call(fa.filter_list, "applied_filters")
+                        && typeof fa.filter_list.get_filters === "function") {
+                        fa.filter_list.applied_filters = JSON.stringify(fa.filter_list.get_filters());
+                    }
+                }
+                if (typeof fa.filter_list.update_filter_button === "function") {
+                    fa.filter_list.update_filter_button();
+                }
+                return;
+            }
+            if (typeof fa.remove === "function") {
+                await Promise.resolve(fa.remove("company", false));
+            }
+        } finally {
+            if (hasTriggerRefresh) {
+                fa.trigger_refresh = prevTriggerRefresh;
+            }
+        }
+    }
+
+    function ensure_list_stats_strip(listview) {
+        if (!listview) return $();
+        const $main = (listview.page && listview.page.main && $(listview.page.main)) || $();
+        if ($main.length && !is_node_hidden_in_browser($main[0], null)) {
+            cleanup_inactive_p2p_mounts($main);
+        }
+        const $result = (listview.$result && $(listview.$result)) || $();
+        const $frappeList = (listview.$frappe_list && $(listview.$frappe_list))
+            || ($main.length ? $main.find(".frappe-list").first() : $());
+
+        let $strip = $main.length ? $main.find(".ashan-p2p-list-stats-strip").first() : $();
+        if (!$strip.length && $result.length && $result.parent().length) {
+            $strip = $result.parent().find(".ashan-p2p-list-stats-strip").first();
+        }
+        if (!$strip.length) {
+            $strip = $('<div class="ashan-p2p-list-stats-strip"></div>');
+            if ($result.length) {
+                $strip.insertBefore($result);
+            } else if ($frappeList.length) {
+                $frappeList.prepend($strip);
+            } else if ($main.length) {
+                $main.prepend($strip);
+            }
+        }
+        return $strip;
+    }
+
+    function render_list_stats_strip(listview, activeCompany, stats) {
+        const $strip = ensure_list_stats_strip(listview);
+        if (!$strip.length) return;
+        const esc = AshanUI.escapeHtml;
+        const data = stats || {};
+        const scopeLabel = activeCompany || data.company_label || "全部公司";
+        const totalCount = data.total_count != null ? data.total_count : (data.total != null ? data.total : data.count);
+        const draftCount = data.draft_count != null ? data.draft_count : data.draft;
+        const pendingCount = data.pending_count != null
+            ? data.pending_count
+            : (data.submitted_pending_count != null ? data.submitted_pending_count : data.pending);
+        const isRedacted = Boolean(data.redacted === true || data.can_view_commercial === false);
+        const rawAmount = !isRedacted
+            ? (data.total_amount != null ? data.total_amount : (data.amount != null ? data.amount : data.pending_amount))
+            : null;
+
+        const parts = [
+            `<span class="ashan-p2p-list-stat-scope">${esc(scopeLabel)}</span>`,
+        ];
+        if (totalCount != null) {
+            parts.push(`<span class="ashan-p2p-list-stat-item"><span class="ashan-p2p-list-stat-label">共</span><span class="ashan-p2p-list-stat-value">${esc(totalCount)} 笔</span></span>`);
+        }
+        if (draftCount != null) {
+            parts.push(`<span class="ashan-p2p-list-stat-item"><span class="ashan-p2p-list-stat-label">草稿</span><span class="ashan-p2p-list-stat-value">${esc(draftCount)} 笔</span></span>`);
+        }
+        if (pendingCount != null) {
+            parts.push(`<span class="ashan-p2p-list-stat-item"><span class="ashan-p2p-list-stat-label">待处理</span><span class="ashan-p2p-list-stat-value">${esc(pendingCount)} 笔</span></span>`);
+        }
+        if (rawAmount != null && rawAmount !== "") {
+            parts.push(`<span class="ashan-p2p-list-stat-item"><span class="ashan-p2p-list-stat-label">合计</span><span class="ashan-p2p-list-stat-value ashan-money-cell">${esc(AshanUI.formatMoney(rawAmount))}</span></span>`);
+        }
+        $strip.html(parts.join(""));
+    }
+
+    function load_list_stats_strip(listview, targetDoctype, activeCompany) {
+        if (!window.frappe || typeof frappe.call !== "function") return;
+        const nextStatsSeq = (Number(listview._ashanStatsSeq) || 0) + 1;
+        listview._ashanStatsSeq = nextStatsSeq;
+        frappe.call({
+            method: "ashan_cn_procurement.services.procurement_picker_service.get_p2p_doctype_list_stats",
+            args: { doctype: targetDoctype, company: activeCompany || "" },
+            freeze: false,
+            callback(res) {
+                if (listview._ashanStatsSeq !== nextStatsSeq) return;
+                render_list_stats_strip(listview, activeCompany, (res && res.message) || {});
+            },
+        });
+    }
+
+    function sync_list_view_with_work_context(listview, doctype, opts = {}) {
+        if (!listview) return;
+        const targetDoctype = doctype || listview.doctype;
+        if (!targetDoctype) return;
+        ensure_p2p_router_cleanup_hook();
+
+        if (!listview._ashanWorkCtxNs) {
+            AshanUI._ashanWorkCtxSeq = (AshanUI._ashanWorkCtxSeq || 0) + 1;
+            listview._ashanWorkCtxNs = `ashanListWorkCtx_${String(targetDoctype).replace(/[^A-Za-z0-9_]/g, "_")}_${AshanUI._ashanWorkCtxSeq}`;
+        }
+        const ns = listview._ashanWorkCtxNs;
+
+        const applySync = async (triggerSource) => {
+            const $mainScope = (listview.page && listview.page.main && $(listview.page.main)) || $();
+            if ($mainScope.length && !is_node_hidden_in_browser($mainScope[0], null)) {
+                cleanup_inactive_p2p_mounts($mainScope);
+            }
+            const activeCompany = String(
+                (window.AshanWorkContext && typeof AshanWorkContext.getCompany === "function"
+                    ? AshanWorkContext.getCompany()
+                    : "") || ""
+            ).trim();
+
+            const currentFilters = await read_listview_filters(listview);
+            const faMatches = filters_match_company(currentFilters, activeCompany);
+            const hasRouteCompany = Boolean(
+                window.frappe && frappe.route_options
+                && Object.prototype.hasOwnProperty.call(frappe.route_options, "company")
+            );
+            const routeMatches = hasRouteCompany
+                ? String(frappe.route_options.company || "").trim() === activeCompany
+                : null;
+
+            const companyState = get_filter_company_state(currentFilters);
+            const alreadyMatchesOnLoad = triggerSource === "onload"
+                && ((faMatches && (routeMatches === null || routeMatches === true))
+                    || (companyState.count === 0 && routeMatches === true));
+
+            if (!alreadyMatchesOnLoad) {
+                await remove_company_filter_only(listview);
+                if (activeCompany && listview.filter_area && typeof listview.filter_area.add === "function") {
+                    await Promise.resolve(listview.filter_area.add([[targetDoctype, "company", "=", activeCompany]], false));
+                }
+                if (hasRouteCompany && window.frappe && frappe.route_options) {
+                    if (activeCompany) {
+                        frappe.route_options.company = activeCompany;
+                    } else {
+                        delete frappe.route_options.company;
+                    }
+                }
+                if (!opts.skipRefresh && typeof listview.refresh === "function") {
+                    listview.refresh();
+                }
+            }
+
+            if (opts.showStats !== false) {
+                load_list_stats_strip(listview, targetDoctype, activeCompany);
+            }
+        };
+
+        const wrapperEl = (listview.page && listview.page.wrapper && listview.page.wrapper[0])
+            || (listview.$result && listview.$result[0])
+            || null;
+        const wasAttached = Boolean(wrapperEl && document.body && document.body.contains(wrapperEl));
+
+        if (typeof document !== "undefined" && typeof $ !== "undefined") {
+            $(document).off(`ashan-work-context-changed.${ns}`).on(`ashan-work-context-changed.${ns}`, function () {
+                if (wasAttached && wrapperEl && document.body && !document.body.contains(wrapperEl)) {
+                    $(document).off(`ashan-work-context-changed.${ns}`);
+                    return;
+                }
+                applySync("event");
+            });
+            if (wrapperEl && wrapperEl.nodeType === 1) {
+                $(wrapperEl).off(`show.${ns}`).on(`show.${ns}`, function () {
+                    applySync("show");
+                });
+            }
+        }
+
+        applySync("onload");
     }
 
     AshanUI.canReadTaxInvoices = can_read_tax_invoices;
     AshanUI.getProcurementP2PFlags = get_procurement_p2p_flags;
     AshanUI.resolveProcurementRoute = resolve_procurement_route;
+    AshanUI.mountP2PDocumentTimeline = mount_p2p_document_timeline;
+    AshanUI.openP2PUpstreamPicker = open_p2p_upstream_picker;
+    AshanUI.syncListViewWithWorkContext = sync_list_view_with_work_context;
 
     AshanUI.TaxInvoicePicker = TaxInvoicePicker;
 })();

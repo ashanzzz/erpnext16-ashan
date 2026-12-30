@@ -9,6 +9,7 @@ or mutates business data.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Iterable
 
 import frappe
@@ -412,9 +413,79 @@ RESTRICTED_DOC_DOCTYPES: tuple[str, ...] = (
     "Purchase Receipt",
     "Purchase Invoice",
     "Reimbursement Request",
+    "Payment Entry",
     "Stock Entry",
     "Delivery Note",
 )
+
+P2P_CONFIGURABLE_IF_OWNER_DOCTYPES: tuple[str, ...] = (
+    "Purchase Order",
+    "Purchase Receipt",
+    "Purchase Invoice",
+)
+P2P_ROLE_IF_OWNER_DEFAULT_KEY = "ashan_p2p_role_if_owner_map"
+P2P_USER_IF_OWNER_DEFAULT_KEY = "ashan_p2p_user_if_owner_map"
+PROCUREMENT_P2P_FLAGS_DEFAULT_KEY = "ashan_procurement_p2p_flags"
+P2P_NATIVE_STAGE_FLAG_KEYS: tuple[str, ...] = (
+    "native_mr",
+    "native_po",
+    "native_pr",
+    "native_pi",
+    "native_rr",
+    "native_pe",
+)
+PROCUREMENT_P2P_FLAG_KEYS: tuple[str, ...] = (
+    "overview_readonly_v2",
+    "stage_po_workbench",
+    "stage_gr_return",
+    "stage_pi_center_split",
+    "stage_rr_pay_split",
+    *P2P_NATIVE_STAGE_FLAG_KEYS,
+)
+PROCUREMENT_COMMERCIAL_ROLES: set[str] = {
+    "System Manager",
+    "Purchase User",
+    "Purchase Manager",
+    "Accounts User",
+    "Accounts Manager",
+}
+PROCUREMENT_COMMERCIAL_PAGES: set[str] = {
+    "procurement-execution-workbench",
+    "purchase-order-workbench",
+    "purchase-invoice-center",
+    "reimbursement-picker",
+    "payment-entry-workbench",
+    "qifu-billing-workbench",
+    "jizhong-billing-workbench",
+    "wire-transfer-picker",
+}
+P2P_DOMAIN_MANAGER_ROLES: dict[str, set[str]] = {
+    "Purchase Order": {"Purchase Manager"},
+    "Purchase Receipt": {"Stock Manager"},
+    "Purchase Invoice": {"Accounts Manager"},
+}
+P2P_MANAGER_ROLES: set[str] = {
+    "Purchase Manager",
+    "Stock Manager",
+    "Accounts Manager",
+}
+MR_VIEW_ALL_ROLES: set[str] = {
+    "Purchase Manager",
+    "Stock Manager",
+    "Accounts Manager",
+    "Purchase User",
+    "Restricted Document Super Viewer",
+}
+RR_VIEW_ALL_ROLES: set[str] = {
+    "Accounts Manager",
+    "Accounts User",
+    "Restricted Document Super Viewer",
+}
+P2P_STAGE_PAGES_BY_DOCTYPE: dict[str, tuple[str, ...]] = {
+    "Purchase Order": ("purchase-order-workbench", "procurement-execution-workbench"),
+    "Purchase Receipt": ("material-receipt-workbench", "procurement-execution-workbench"),
+    "Purchase Invoice": ("purchase-invoice-center", "procurement-execution-workbench"),
+}
 
 _PAGE_ACTION_REQUIRED_TIER = {
     "read": 1,
@@ -1083,6 +1154,265 @@ def should_mask_stock_amounts(user: str | None = None) -> bool:
     return True
 
 
+def can_view_procurement_commercial_info(user: str | None = None) -> bool:
+    """Return True when user may view supplier, rate, and amount fields in P2P flows."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return False
+    if _has_system_access(user):
+        return True
+    roles = set(frappe.get_roles(user))
+    if roles & PROCUREMENT_COMMERCIAL_ROLES:
+        return True
+    for membership in _get_user_active_group_memberships(user):
+        perms = membership["group"].get("perms") or {}
+        tier = membership["tier"]
+        for pname in PROCUREMENT_COMMERCIAL_PAGES:
+            pair = _resolve_group_page_pair(perms, pname)
+            if _resolve_pair_flags(pair, tier).get("read"):
+                return True
+    return False
+
+
+def can_view_all_mr(user: str | None = None) -> bool:
+    """Return True when user may view company-wide Material Requests instead of owner-only."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return False
+    if _has_system_access(user):
+        return True
+    roles = set(frappe.get_roles(user))
+    if roles & MR_VIEW_ALL_ROLES:
+        return True
+    for membership in _get_user_active_group_memberships(user):
+        pair = _resolve_group_page_pair(membership["group"].get("perms"), "material-request-workbench")
+        flags = _resolve_pair_flags(pair, membership["tier"])
+        if flags.get("read") and not flags.get("if_owner"):
+            return True
+    return False
+
+
+def can_view_all_rr(user: str | None = None) -> bool:
+    """Return True when user may view company-wide Reimbursement Requests instead of owner-only."""
+    user = _current_user(user)
+    if not user or user == "Guest":
+        return False
+    if _has_system_access(user):
+        return True
+    roles = set(frappe.get_roles(user))
+    if roles & RR_VIEW_ALL_ROLES:
+        return True
+    for membership in _get_user_active_group_memberships(user):
+        pair = _resolve_group_page_pair(membership["group"].get("perms"), "reimbursement-picker")
+        flags = _resolve_pair_flags(pair, membership["tier"])
+        if flags.get("read") and not flags.get("if_owner"):
+            return True
+    return False
+
+
+def _normalize_p2p_if_owner_doctypes(raw: Any, *, strict: bool = False) -> list[str]:
+    """Normalize a list/JSON/string of P2P configurable DocTypes."""
+    if raw is None or raw == "":
+        return []
+    items: Any = raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            try:
+                items = frappe.parse_json(stripped)
+            except Exception:
+                if strict:
+                    frappe.throw("单据列表格式无效。", frappe.ValidationError)
+                return []
+        else:
+            items = [stripped]
+    if not isinstance(items, (list, tuple, set)):
+        if strict:
+            frappe.throw("单据列表格式无效。", frappe.ValidationError)
+        return []
+    selected: set[str] = set()
+    for item in items:
+        dt = str(item or "").strip()
+        if not dt:
+            continue
+        if dt not in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES:
+            if strict:
+                frappe.throw(f"不支持按角色/用户配置仅看本人的单据类型：{dt}", frappe.ValidationError)
+            continue
+        selected.add(dt)
+    return [dt for dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES if dt in selected]
+
+
+def _load_p2p_if_owner_map(default_key: str) -> dict[str, list[str]]:
+    """Safely read stored {target: [doctype, ...]} if_owner override mapping."""
+    if not getattr(frappe, "db", None):
+        return {}
+    try:
+        raw = frappe.db.get_default(default_key)
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    cleaned: dict[str, list[str]] = {}
+    for target, doctypes in parsed.items():
+        tname = str(target or "").strip()
+        if not tname:
+            continue
+        norm_dts = _normalize_p2p_if_owner_doctypes(doctypes, strict=False)
+        if norm_dts:
+            cleaned[tname] = norm_dts
+    return cleaned
+
+
+def _save_p2p_if_owner_map(default_key: str, data: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Persist normalized {target: [doctype, ...]} mapping in frappe default."""
+    cleaned: dict[str, list[str]] = {}
+    for target, doctypes in (data or {}).items():
+        tname = str(target or "").strip()
+        if not tname:
+            continue
+        norm_dts = _normalize_p2p_if_owner_doctypes(doctypes, strict=False)
+        if norm_dts:
+            cleaned[tname] = norm_dts
+    frappe.db.set_default(default_key, json.dumps(cleaned, ensure_ascii=False, sort_keys=True))
+    return cleaned
+
+
+def is_p2p_owner_only(doctype: str, user: str | None = None) -> bool:
+    """Return True when PO/PR/PI must be strictly restricted to owner == user (AND semantics)."""
+    dt = str(doctype or "").strip()
+    if dt not in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES:
+        return False
+    user = _current_user(user)
+    if _has_system_access(user):
+        return False
+    if not user or user == "Guest":
+        return True
+
+    user_map = _load_p2p_if_owner_map(P2P_USER_IF_OWNER_DEFAULT_KEY)
+    if dt in (user_map.get(user) or []):
+        return True
+
+    roles = set(frappe.get_roles(user))
+    role_map = _load_p2p_if_owner_map(P2P_ROLE_IF_OWNER_DEFAULT_KEY)
+    domain_manager_roles = P2P_DOMAIN_MANAGER_ROLES.get(dt, set())
+    held_manager_roles = roles & domain_manager_roles
+    if held_manager_roles:
+        if any(dt in (role_map.get(r) or []) for r in held_manager_roles):
+            return True
+        return False
+
+    if any(dt in (role_map.get(r) or []) for r in roles):
+        return True
+
+    for membership in _get_user_active_group_memberships(user):
+        perms = membership["group"].get("perms") or {}
+        tier = membership["tier"]
+        for pname in P2P_STAGE_PAGES_BY_DOCTYPE.get(dt, ()):
+            gflags = _resolve_pair_flags(_resolve_group_page_pair(perms, pname), tier)
+            if gflags.get("read") and gflags.get("if_owner"):
+                return True
+
+    return False
+
+
+def ensure_p2p_baseline_permissions() -> None:
+    """Idempotently grant Desk User baseline Custom DocPerm on MR, RR, Item, and Warehouse."""
+    if not _table_exists_safe("DocType") or not _table_exists_safe("Custom DocPerm"):
+        return
+
+    owner_rw_vals = {
+        "read": 1,
+        "select": 1,
+        "create": 1,
+        "write": 1,
+        "submit": 1,
+        "print": 1,
+        "export": 1,
+        "if_owner": 1,
+        "delete": 0,
+        "cancel": 0,
+        "amend": 0,
+    }
+    readonly_vals = {
+        "read": 1,
+        "select": 1,
+        "create": 0,
+        "write": 0,
+        "submit": 0,
+        "print": 0,
+        "export": 0,
+        "delete": 0,
+        "cancel": 0,
+        "amend": 0,
+        "if_owner": 0,
+    }
+    baseline_targets = (
+        ("Material Request", owner_rw_vals),
+        ("Reimbursement Request", owner_rw_vals),
+        ("Item", readonly_vals),
+        ("Warehouse", readonly_vals),
+    )
+
+    for dt, target_vals in baseline_targets:
+        if not frappe.db.exists("DocType", dt):
+            continue
+        if not frappe.db.exists("Custom DocPerm", {"parent": dt}):
+            setup_custom_perms(dt)
+
+        existing_name = frappe.db.get_value(
+            "Custom DocPerm",
+            {"parent": dt, "role": "Desk User", "permlevel": 0},
+            "name",
+        )
+        changed = False
+        if existing_name:
+            dp_doc = frappe.get_doc("Custom DocPerm", existing_name)
+            if any(cint(dp_doc.get(k)) != v for k, v in target_vals.items()):
+                dp_doc.update(target_vals)
+                dp_doc.save()
+                changed = True
+        else:
+            dp_doc = frappe.new_doc("Custom DocPerm")
+            dp_doc.parent = dt
+            dp_doc.parenttype = "DocType"
+            dp_doc.parentfield = "permissions"
+            dp_doc.role = "Desk User"
+            dp_doc.permlevel = 0
+            dp_doc.update(target_vals)
+            dp_doc.insert()
+            changed = True
+
+        if changed:
+            frappe.clear_cache(doctype=dt)
+
+
+def _is_payment_entry_linked_restricted(doc: Any) -> bool:
+    """Return True when a Payment Entry references a restricted PI or RR."""
+    if not doc:
+        return False
+    for row in doc.get("references") or []:
+        ref_dt = str(row.get("reference_doctype") or row.get("voucher_type") or "").strip()
+        ref_nm = str(row.get("reference_name") or row.get("voucher_no") or "").strip()
+        if ref_dt in RESTRICTED_DOC_DOCTYPES and _doc_or_linked_item_is_restricted(ref_dt, ref_nm):
+            return True
+    ref_no = str(doc.get("reference_no") or "").strip()
+    if ref_no and _doc_or_linked_item_is_restricted("Reimbursement Request", ref_no):
+        return True
+    linked_rr = doc.get("custom_reimbursement_request") or doc.get("reimbursement_request")
+    if linked_rr and _doc_or_linked_item_is_restricted("Reimbursement Request", linked_rr):
+        return True
+    return False
+
+
 def can_view_confidential_expenses(user: str | None = None) -> bool:
     """Return True when user is allowed to view confidential expenses and restricted docs."""
     user = _current_user(user)
@@ -1105,32 +1435,93 @@ def can_edit_restricted_doc_flag(user: str | None = None) -> bool:
 
 
 def restricted_doc_permission_query_conditions(user: str | None = None, doctype: str | None = None) -> str:
-    """Frappe permission_query_conditions hook isolating restricted docs and items."""
+    """Frappe permission_query_conditions hook isolating restricted docs, items, and if_owner."""
     user = _current_user(user)
-    if can_view_confidential_expenses(user):
-        return ""
     dt = str(doctype or "").strip()
-    if dt == "Item":
-        if _has_column_safe("Item", "custom_is_restricted_item"):
-            return "COALESCE(`tabItem`.custom_is_restricted_item, 0) = 0"
-        return ""
-    if dt in RESTRICTED_DOC_DOCTYPES and _has_column_safe(dt, "custom_is_restricted_doc"):
-        return f"COALESCE(`tab{dt}`.custom_is_restricted_doc, 0) = 0"
-    return ""
+    conditions: list[str] = []
+
+    if not can_view_confidential_expenses(user):
+        if dt == "Item":
+            if _has_column_safe("Item", "custom_is_restricted_item"):
+                conditions.append("COALESCE(`tabItem`.custom_is_restricted_item, 0) = 0")
+        elif dt in RESTRICTED_DOC_DOCTYPES and _has_column_safe(dt, "custom_is_restricted_doc"):
+            conditions.append(f"COALESCE(`tab{dt}`.custom_is_restricted_doc, 0) = 0")
+
+        if dt == "Payment Entry":
+            if _table_exists_safe("Payment Entry Reference") and _has_column_safe("Purchase Invoice", "custom_is_restricted_doc"):
+                conditions.append(
+                    "NOT EXISTS ("
+                    "SELECT 1 FROM `tabPayment Entry Reference` per "
+                    "INNER JOIN `tabPurchase Invoice` pi ON pi.name = per.reference_name "
+                    "WHERE per.parent = `tabPayment Entry`.name "
+                    "AND per.reference_doctype = 'Purchase Invoice' "
+                    "AND COALESCE(pi.custom_is_restricted_doc, 0) = 1"
+                    ")"
+                )
+            if _table_exists_safe("Payment Entry Reference") and _has_column_safe("Reimbursement Request", "custom_is_restricted_doc"):
+                conditions.append(
+                    "NOT EXISTS ("
+                    "SELECT 1 FROM `tabPayment Entry Reference` per "
+                    "INNER JOIN `tabReimbursement Request` rr ON rr.name = per.reference_name "
+                    "WHERE per.parent = `tabPayment Entry`.name "
+                    "AND per.reference_doctype = 'Reimbursement Request' "
+                    "AND COALESCE(rr.custom_is_restricted_doc, 0) = 1"
+                    ")"
+                )
+            if _has_column_safe("Reimbursement Request", "custom_is_restricted_doc"):
+                conditions.append(
+                    "NOT EXISTS ("
+                    "SELECT 1 FROM `tabReimbursement Request` rr "
+                    "WHERE rr.name = `tabPayment Entry`.reference_no "
+                    "AND COALESCE(rr.custom_is_restricted_doc, 0) = 1"
+                    ")"
+                )
+
+    if dt == "Material Request" and not can_view_all_mr(user):
+        conditions.append(f"`tabMaterial Request`.owner = {frappe.db.escape(user)}")
+    elif dt == "Reimbursement Request" and not can_view_all_rr(user):
+        conditions.append(f"`tabReimbursement Request`.owner = {frappe.db.escape(user)}")
+    elif dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES and is_p2p_owner_only(dt, user):
+        conditions.append(f"`tab{dt}`.owner = {frappe.db.escape(user)}")
+
+    return " AND ".join(conditions)
 
 
 def has_restricted_doc_permission(doc: Any, ptype: str | None = None, user: str | None = None, debug: bool = False) -> bool:
-    """Frappe has_permission hook blocking direct read/write/export/print of restricted records."""
+    """Frappe has_permission hook blocking restricted records and enforcing if_owner isolation."""
     user = _current_user(user)
-    if can_view_confidential_expenses(user):
-        return True
-    if not doc:
-        return True
-    is_restricted = cint(doc.get("custom_is_restricted_doc") or 0) == 1
-    if getattr(doc, "doctype", "") == "Item":
-        is_restricted = is_restricted or cint(doc.get("custom_is_restricted_item") or 0) == 1
-    if is_restricted:
-        return False
+    dt = str(getattr(doc, "doctype", None) or (doc.get("doctype") if isinstance(doc, dict) else "") or "").strip()
+    if not dt and isinstance(doc, str):
+        dt = doc.strip()
+        doc = None
+
+    if not can_view_confidential_expenses(user) and doc:
+        is_restricted = cint(doc.get("custom_is_restricted_doc") or 0) == 1
+        if dt == "Item":
+            is_restricted = is_restricted or cint(doc.get("custom_is_restricted_item") or 0) == 1
+        elif dt == "Payment Entry" and not is_restricted:
+            is_restricted = _is_payment_entry_linked_restricted(doc)
+        if is_restricted:
+            return False
+
+    owner_restricted = False
+    if dt == "Material Request" and not can_view_all_mr(user):
+        owner_restricted = True
+    elif dt == "Reimbursement Request" and not can_view_all_rr(user):
+        owner_restricted = True
+    elif dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES and is_p2p_owner_only(dt, user):
+        owner_restricted = True
+
+    if owner_restricted and doc:
+        is_create = str(ptype or "").strip().lower() == "create"
+        is_new_doc = callable(getattr(doc, "is_new", None)) and doc.is_new()
+        owner = str(doc.get("owner") or "").strip()
+        if is_create and (is_new_doc or not owner):
+            if owner and owner != user:
+                return False
+        elif owner != user:
+            return False
+
     return True
 
 
@@ -1169,9 +1560,16 @@ def inherit_restricted_doc_flag(doc: Any, method: str | None = None) -> None:
         ("purchase_invoice", "Purchase Invoice"),
         ("bill_no", "Purchase Invoice"),
         ("reimbursement_request", "Reimbursement Request"),
+        ("custom_reimbursement_request", "Reimbursement Request"),
     )
     for fieldname, target_dt in upstream_link_fields:
         if _doc_or_linked_item_is_restricted(target_dt, doc.get(fieldname)):
+            doc.custom_is_restricted_doc = 1
+            return
+
+    if getattr(doc, "doctype", "") == "Payment Entry":
+        ref_no = str(doc.get("reference_no") or "").strip()
+        if ref_no and _doc_or_linked_item_is_restricted("Reimbursement Request", ref_no):
             doc.custom_is_restricted_doc = 1
             return
 
@@ -1842,6 +2240,7 @@ def _sync_accounting_workspace_roles(managed_tier_roles: set[str]) -> None:
 
 def resync_all_active_permission_groups() -> None:
     """Re-sync Role Profiles, Page.roles, Custom DocPerm, and Workspace from active groups."""
+    ensure_p2p_baseline_permissions()
     if not _table_exists_safe("Restricted Access Group"):
         return
     groups = _load_permission_groups_runtime(active_only=False)
@@ -2013,6 +2412,7 @@ def _build_people_directory(groups: list[dict[str, Any]]) -> list[dict[str, Any]
             })
 
     catalog_page_names = [p["page_name"] for p in _build_dynamic_page_catalog()]
+    user_p2p_map = _load_p2p_if_owner_map(P2P_USER_IF_OWNER_DEFAULT_KEY)
 
     def _effective_page_count(uid: str) -> int:
         if not uid or uid not in users_by_id:
@@ -2042,6 +2442,7 @@ def _build_people_directory(groups: list[dict[str, Any]]) -> list[dict[str, Any]
             "role_profiles": profiles_map.get(uid, []) if uid else [],
             "group_assignments": assignments_by_user.get(uid, []) if uid else [],
             "effective_page_count": _effective_page_count(uid) if user_rec else 0,
+            "p2p_if_owner_doctypes": list(user_p2p_map.get(uid, [])) if uid else [],
         })
 
     for uid, u in users_by_id.items():
@@ -2062,6 +2463,7 @@ def _build_people_directory(groups: list[dict[str, Any]]) -> list[dict[str, Any]
             "role_profiles": profiles_map.get(uid, []),
             "group_assignments": assignments_by_user.get(uid, []),
             "effective_page_count": _effective_page_count(uid),
+            "p2p_if_owner_doctypes": list(user_p2p_map.get(uid, [])),
         })
 
     return people
@@ -2134,6 +2536,116 @@ def _build_baseline_status() -> dict[str, Any]:
     }
 
 
+def _get_p2p_if_owner_policy_payload() -> dict[str, Any]:
+    """Return PO/PR/PI per-role and per-user if_owner policy state for Permission Center."""
+    role_map = _load_p2p_if_owner_map(P2P_ROLE_IF_OWNER_DEFAULT_KEY)
+    user_map = _load_p2p_if_owner_map(P2P_USER_IF_OWNER_DEFAULT_KEY)
+    managed_roles = _all_managed_tier_roles()
+    excluded = {"Guest", "All", "Administrator", "System Manager"} | managed_roles
+    db_roles: list[str] = []
+    if _table_exists_safe("Role"):
+        try:
+            db_roles = frappe.get_all(
+                "Role",
+                filters={"disabled": 0, "desk_access": 1},
+                pluck="name",
+                order_by="name asc",
+            )
+        except Exception:
+            db_roles = []
+    priority_order = [
+        "Purchase User",
+        "Purchase Manager",
+        "Stock User",
+        "Stock Manager",
+        "Accounts User",
+        "Accounts Manager",
+        "Desk User",
+    ]
+    role_set = {
+        str(r).strip()
+        for r in db_roles
+        if str(r).strip() and str(r).strip() not in excluded
+    }
+    role_set.update(r for r in role_map.keys() if r not in excluded)
+    ordered_roles = [r for r in priority_order if r in role_set] + sorted(
+        r for r in role_set if r not in priority_order
+    )
+    return {
+        "doctypes": list(P2P_CONFIGURABLE_IF_OWNER_DOCTYPES),
+        "role_map": role_map,
+        "user_map": user_map,
+        "roles": [{"role": r, "doctypes": list(role_map.get(r, []))} for r in ordered_roles],
+    }
+
+
+def _get_effective_p2p_flags_payload() -> dict[str, bool]:
+    """Return merged procurement P2P feature flags across conf and DB defaults."""
+    flags = {k: False for k in PROCUREMENT_P2P_FLAG_KEYS}
+    sources: list[Any] = []
+    try:
+        conf = getattr(frappe, "conf", None)
+        if conf:
+            sources.append(conf.get(PROCUREMENT_P2P_FLAGS_DEFAULT_KEY))
+    except Exception:
+        pass
+    try:
+        if getattr(frappe, "db", None):
+            sources.append(frappe.db.get_default(PROCUREMENT_P2P_FLAGS_DEFAULT_KEY))
+    except Exception:
+        pass
+    for raw in sources:
+        if not raw:
+            continue
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            continue
+        if isinstance(parsed, dict):
+            for key in PROCUREMENT_P2P_FLAG_KEYS:
+                if key in parsed:
+                    val = parsed[key]
+                    if isinstance(val, str):
+                        flags[key] = val.strip().lower() in {"1", "true", "yes", "on"}
+                    else:
+                        flags[key] = bool(val)
+    return flags
+
+
+def _sync_role_custom_docperm_if_owner(role_name: str, checked_doctypes: list[str]) -> list[str]:
+    """Sync Custom DocPerm.if_owner for one role on PO/PR/PI without clobbering standard perms."""
+    if not _table_exists_safe("DocType") or not _table_exists_safe("Custom DocPerm"):
+        return []
+    checked_set = set(checked_doctypes)
+    touched: list[str] = []
+    for dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES:
+        if not frappe.db.exists("DocType", dt):
+            continue
+        desired = 1 if dt in checked_set else 0
+        has_custom = bool(frappe.db.exists("Custom DocPerm", {"parent": dt}))
+        if not has_custom and desired == 1:
+            setup_custom_perms(dt)
+            has_custom = True
+        if not has_custom:
+            continue
+        rows = frappe.get_all(
+            "Custom DocPerm",
+            filters={"parent": dt, "role": role_name, "permlevel": 0},
+            fields=["name", "if_owner"],
+        )
+        changed = False
+        for row in rows:
+            if cint(row.get("if_owner")) != desired:
+                dp_doc = frappe.get_doc("Custom DocPerm", row["name"])
+                dp_doc.if_owner = desired
+                dp_doc.save()
+                changed = True
+        if changed:
+            frappe.clear_cache(doctype=dt)
+            touched.append(dt)
+    return touched
+
+
 @frappe.whitelist(methods=["GET", "POST"])
 def get_permission_center_bootstrap() -> dict[str, Any]:
     """Load live ERPNext 16 metadata, Permission Center groups, people, and audits."""
@@ -2182,6 +2694,8 @@ def get_permission_center_bootstrap() -> dict[str, Any]:
         "groups": groups,
         "audits": _get_permission_audits(limit=100),
         "baseline_status": _build_baseline_status(),
+        "p2p_if_owner_policy": _get_p2p_if_owner_policy_payload(),
+        "p2p_flags": _get_effective_p2p_flags_payload(),
     }
 
 
@@ -2794,4 +3308,209 @@ def simulate_permission_sandbox(
         "allow_confidential": allow_conf,
         "matched_groups": matched_groups,
         "checks": checks,
+    }
+
+
+def _run_with_deadlock_retry(callback, *, attempts: int = 4, delay: float = 0.08):
+    """Execute a read-modify-write callback, retrying MariaDB/InnoDB deadlocks safely."""
+    raw_exc = getattr(frappe, "QueryDeadlockError", None)
+    deadlock_exc = (
+        raw_exc
+        if isinstance(raw_exc, type) and issubclass(raw_exc, BaseException)
+        else ()
+    )
+    max_attempts = max(1, int(attempts or 1))
+    for attempt in range(max_attempts):
+        try:
+            return callback()
+        except deadlock_exc:
+            if getattr(frappe, "db", None) and callable(getattr(frappe.db, "rollback", None)):
+                frappe.db.rollback()
+            if attempt >= max_attempts - 1:
+                raise
+            time.sleep(delay * (attempt + 1))
+    return None
+
+
+@frappe.whitelist(methods=["POST"])
+def save_p2p_if_owner_policy(
+    target_type: str,
+    target_name: str = "",
+    doctypes: str | list[str] | None = None,
+    enabled: int | bool | None = None,
+    policy_map: str | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Save per-role or per-user PO/PR/PI if_owner policy and sync Custom DocPerm."""
+    _assert_system_manager()
+    ttype = str(target_type or "").strip().lower()
+    if ttype not in {"role", "user"}:
+        frappe.throw("策略目标类型必须为 role 或 user。", frappe.ValidationError)
+
+    default_key = P2P_ROLE_IF_OWNER_DEFAULT_KEY if ttype == "role" else P2P_USER_IF_OWNER_DEFAULT_KEY
+
+    def _validate_target_exists(name: str) -> str:
+        clean = str(name or "").strip()
+        if not clean:
+            frappe.throw("请提供有效的目标角色或账号名称。", frappe.ValidationError)
+        if ttype == "role":
+            if clean in {"Administrator", "System Manager", "Guest", "All"}:
+                frappe.throw(f"系统内置角色不支持配置仅看本人限制：{clean}", frappe.ValidationError)
+            if not frappe.db.exists("Role", clean):
+                frappe.throw(f"角色不存在：{clean}", frappe.ValidationError)
+        else:
+            if clean in {"Administrator", "Guest"}:
+                frappe.throw(f"系统内置账号不支持配置仅看本人限制：{clean}", frappe.ValidationError)
+            if not frappe.db.exists("User", clean):
+                frappe.throw(f"账号不存在：{clean}", frappe.ValidationError)
+        return clean
+
+    validated_map_items: list[tuple[str, list[str]]] | None = None
+    clean_single_target = ""
+    norm_single_dts: list[str] = []
+
+    if policy_map is not None:
+        parsed_map = frappe.parse_json(policy_map) if isinstance(policy_map, str) else policy_map
+        if not isinstance(parsed_map, dict):
+            frappe.throw("if_owner 策略映射格式无效。", frappe.ValidationError)
+        validated_map_items = [
+            (_validate_target_exists(raw_target), _normalize_p2p_if_owner_doctypes(raw_dts, strict=True))
+            for raw_target, raw_dts in parsed_map.items()
+        ]
+    else:
+        clean_single_target = _validate_target_exists(target_name)
+        norm_single_dts = _normalize_p2p_if_owner_doctypes(doctypes, strict=True)
+
+    def _apply_policy_update() -> dict[str, list[str]]:
+        current_map = _load_p2p_if_owner_map(default_key)
+        updated_targets: dict[str, list[str]] = {}
+
+        if validated_map_items is not None:
+            for clean_target, norm_dts in validated_map_items:
+                if norm_dts:
+                    current_map[clean_target] = norm_dts
+                else:
+                    current_map.pop(clean_target, None)
+                updated_targets[clean_target] = norm_dts
+        else:
+            if enabled is None:
+                next_dts = norm_single_dts
+            else:
+                existing_set = set(current_map.get(clean_single_target, []))
+                turn_on = bool(cint(enabled)) if not isinstance(enabled, bool) else enabled
+                if turn_on:
+                    existing_set.update(norm_single_dts)
+                else:
+                    existing_set.difference_update(norm_single_dts)
+                next_dts = [dt for dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES if dt in existing_set]
+            if next_dts:
+                current_map[clean_single_target] = next_dts
+            else:
+                current_map.pop(clean_single_target, None)
+            updated_targets[clean_single_target] = next_dts
+
+        _save_p2p_if_owner_map(default_key, current_map)
+
+        synced_doctypes: dict[str, list[str]] = {}
+        if ttype == "role":
+            for rname, r_doctypes in updated_targets.items():
+                synced_doctypes[rname] = _sync_role_custom_docperm_if_owner(rname, r_doctypes)
+
+        target_desc = "、".join(
+            f"{k}=[{','.join(v) or '无'}]" for k, v in sorted(updated_targets.items())
+        )
+        summary = f"更新按{'角色' if ttype == 'role' else '用户'} PO/PR/PI 仅看本人策略：{target_desc}"
+        _record_permission_audit(
+            "save_p2p_if_owner_policy",
+            ", ".join(sorted(updated_targets.keys())) or ttype,
+            summary,
+            {
+                "target_type": ttype,
+                "updated": updated_targets,
+                "synced_custom_docperm": synced_doctypes,
+            },
+        )
+        return updated_targets
+
+    updated_targets = _run_with_deadlock_retry(_apply_policy_update)
+    frappe.clear_cache()
+
+    groups_raw = _load_permission_groups_runtime(active_only=False)
+    people = _build_people_directory(groups_raw)
+    return {
+        "target_type": ttype,
+        "target_name": str(target_name or "").strip(),
+        "updated": updated_targets,
+        "p2p_if_owner_policy": _get_p2p_if_owner_policy_payload(),
+        "people": people,
+        "groups": _serialize_groups(groups_raw, people),
+        "audits": _get_permission_audits(limit=100),
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def set_procurement_p2p_flags(
+    p2p_flags: str | dict[str, Any] | None = None,
+    rollback_all: int | bool = False,
+    flags: str | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist v2.2.0 procurement P2P routing flags or trigger instant rollback."""
+    _assert_system_manager()
+    effective_input = p2p_flags if p2p_flags is not None else flags
+    parsed_updates: dict[str, bool] = {}
+
+    if effective_input is not None and effective_input != "":
+        parsed = frappe.parse_json(effective_input) if isinstance(effective_input, str) else effective_input
+        if not isinstance(parsed, dict):
+            frappe.throw("P2P 开关参数格式无效。", frappe.ValidationError)
+        unknown_keys = sorted(set(parsed.keys()) - set(PROCUREMENT_P2P_FLAG_KEYS))
+        if unknown_keys:
+            frappe.throw(
+                f"存在未注册的 P2P 开关：{', '.join(unknown_keys)}",
+                frappe.ValidationError,
+            )
+        for key, raw_val in parsed.items():
+            if isinstance(raw_val, str):
+                parsed_updates[key] = raw_val.strip().lower() in {"1", "true", "yes", "on"}
+            else:
+                parsed_updates[key] = bool(raw_val)
+
+    is_rollback = (
+        rollback_all.strip().lower() in {"1", "true", "yes", "on"}
+        if isinstance(rollback_all, str)
+        else bool(cint(rollback_all) if not isinstance(rollback_all, bool) else rollback_all)
+    )
+
+    def _apply_flags_update() -> dict[str, bool]:
+        merged = _get_effective_p2p_flags_payload()
+        merged.update(parsed_updates)
+        if is_rollback:
+            for native_key in P2P_NATIVE_STAGE_FLAG_KEYS:
+                merged[native_key] = False
+
+        frappe.db.set_default(
+            PROCUREMENT_P2P_FLAGS_DEFAULT_KEY,
+            json.dumps(merged, ensure_ascii=False, sort_keys=True),
+        )
+
+        enabled_native = [k for k in P2P_NATIVE_STAGE_FLAG_KEYS if merged.get(k)]
+        summary = (
+            "一键回退全部 P2P 原生单据开关至原工作台"
+            if is_rollback
+            else f"更新 P2P 原生单据开关（已开启：{', '.join(enabled_native) or '无'}）"
+        )
+        _record_permission_audit(
+            "set_procurement_p2p_flags",
+            PROCUREMENT_P2P_FLAGS_DEFAULT_KEY,
+            summary,
+            {"flags": merged, "rollback_all": is_rollback},
+        )
+        return merged
+
+    merged = _run_with_deadlock_retry(_apply_flags_update)
+    frappe.clear_cache()
+
+    return {
+        "flags": merged,
+        "rollback_all": is_rollback,
+        "audits": _get_permission_audits(limit=100),
     }

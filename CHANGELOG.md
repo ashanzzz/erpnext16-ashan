@@ -2,6 +2,24 @@
 
 All notable changes to this project are recorded in this file.
 
+## [2.2.0] - 2026-12-29
+
+### Added
+- **R1 — 采购 P2P 主流程 6 环节原生单据化与 8 个辅助模块零回归**：
+  - 将 `Material Request`、`Purchase Order`、`Purchase Receipt`、`Purchase Invoice`、`Reimbursement Request`、`Payment Entry` 全面升级为原生 List + Form 工作流，统一挂载顶部专属流转时间线（`AshanUI.mountP2PDocumentTimeline`）、列表顶部实时统计条与带单供应商/会计默认/源头备注锁定的上游选单弹窗（`AshanUI.openP2PUpstreamPicker`）：MR 新增「物料检索选单」，PO 新增「从物料申请选单」，PR 新增「从采购订单选单」，PI 新增「从采购入库选单」并修复「全部公司」下新建发票 `company` 字段可见必填，RR 保留「获取未付款发票」/打印/快捷付款，PE 仅在 `payment_type === "Pay"` 时挂载「从未付款发票选单」与「从整算单选单」（自动展开名下未付发票至 `references`）。
+  - 完整保留 `monthly-settlement-picker`、`wire-transfer-picker`、`procurement-flow-overview`、`tax-invoice-center`、`stock-ledger-workbench`、`qifu-billing-workbench`、`jizhong-billing-workbench`、`monthly-closing-center` 与 `permission-center`。
+- **R2 — `v2.1.0` 开关基座渐进切换与一键回退**：
+  - 在 `navigation_config.py`、`boot.py`、`authorization_service.py` 与 `ashan_cn_sidebar_v2.js` 扩展 `native_mr`..`native_pe` 开关及 `set_procurement_p2p_flags` 在线切换/一键回退接口；开启 `native_rr` 时自动去重 `财税与结算 -> 整算单据` 并精确隔离 `付款凭证 (Pay)` 与 `销售与收款 -> 收付款凭证` KPI 角标；关闭开关或一键回退即刻恢复原工作台。
+- **R3 — 权限隔离、权限中心按角色/按用户 `if_owner` 与左下角公司选择器联动**：
+  - 实现 `Material Request` 与 `Reimbursement Request` 普通员工默认 `if_owner` 隔离（`Desk User` 基线 `Custom DocPerm` 幂等保障 + 服务端 `permission_query_conditions`/`has_permission` 拦截 + `mr_to_po` 阶段能力防越权），主管与专岗保留全公司协同查看。
+  - 在 `permission-center` 与 `authorization_service.py` 新增按角色及按用户配置 `Purchase Order` / `Purchase Receipt` / `Purchase Invoice`「仅看本人」（`if_owner`）的 `save_p2p_if_owner_policy` 强制 `AND` 覆盖机制，并将 `Payment Entry` 纳入 `RESTRICTED_DOC_DOCTYPES` 与关联受限凭证拦截。
+  - 封装 `AshanUI.syncListViewWithWorkContext` 与 `get_p2p_doctype_list_stats`，实现 6 个原生列表页与左下角公司选择器实时联动（单公司 vs 全部有权限公司），并保留 `Payment Entry` `payment_type = "Pay"` 等预设筛选条件。
+- **R4 — 每单专属流转时间线与源头单据下游进度严格脱敏**：
+  - 新增 `get_document_p2p_timeline` 与统一商业权限判定 `can_view_procurement_commercial_info`（经 `bootinfo.ashan_can_view_commercial` 注入）；普通员工查看本人 `MR` 时，时间线准确展示下游 `PO / PR / PI / PE` 的状态、数量与时间节点，同时在服务端 JSON、`Material Request Item` 字段级 `permlevel=1`、`get_document_audit_timeline`、`procurement_flow_overview_service.py`、`document_details.py` 及原生表单 UI 全面省略单价、金额与供应商名称；采购、财务与管理员查看完整未脱敏数据。
+
+### Verification
+- 新增 `scripts/verify_p2p_native_live.py` 端到端 Playwright 与 API 实机验证脚本（1366×768 基线），覆盖 8 个保留模块、开关切换与一键回退、6 个原生单据模块、MR/RR 与 PO/PR/PI `if_owner` 隔离、左下角公司切换及 MR 下游时间线脱敏校验。
+
 ## [2.1.0] - 2026-12-29
 
 ### Added

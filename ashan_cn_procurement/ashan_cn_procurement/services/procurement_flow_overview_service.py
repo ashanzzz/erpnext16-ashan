@@ -15,13 +15,20 @@ Provides:
 
 from __future__ import annotations
 
+import re
+
 import frappe
 from frappe import _
 from frappe.utils import flt
 
 from ashan_cn_procurement.services.authorization_service import (
     assert_company_access,
+    can_view_all_mr,
+    can_view_all_rr,
+    can_view_confidential_expenses,
+    can_view_procurement_commercial_info,
     get_allowed_companies,
+    is_p2p_owner_only,
 )
 from ashan_cn_procurement.services.permission_query_service import (
     filter_rows_by_doctype_permission,
@@ -93,13 +100,57 @@ def _get_capabilities() -> dict[str, bool]:
 
 def _resolve_effective_scope(scope: str | None, caps: dict[str, bool]) -> tuple[str, bool]:
     """Resolve whether the user can view company-wide metrics or only their own."""
-    can_view_company = any(
-        caps.get(k) for k in ("po_read", "pr_read", "pi_read", "pe_read")
+    has_commercial = bool(can_view_procurement_commercial_info())
+    owner_restricted = any(
+        is_p2p_owner_only(dt)
+        for dt in ("Purchase Order", "Purchase Receipt", "Purchase Invoice")
+    )
+    can_view_company = bool(
+        has_commercial
+        and not owner_restricted
+        and any(caps.get(k) for k in ("po_read", "pr_read", "pi_read", "pe_read"))
     )
     requested = str(scope or "mine").strip().lower()
     if requested == "company" and can_view_company:
         return "company", True
     return "mine", can_view_company
+
+
+def _restricted_sql(alias: str, doctype: str) -> str:
+    """Return SQL filter hiding custom_is_restricted_doc rows for non-confidential users."""
+    if can_view_confidential_expenses():
+        return ""
+    try:
+        if not frappe.db.has_column(doctype, "custom_is_restricted_doc"):
+            return ""
+    except Exception:
+        return ""
+    return f" AND COALESCE({alias}.custom_is_restricted_doc, 0) = 0 "
+
+
+def _pe_restricted_sql(alias: str = "pe") -> str:
+    """Hide Payment Entries that are restricted or linked to restricted PI/RR."""
+    if can_view_confidential_expenses():
+        return ""
+    clauses: list[str] = []
+    try:
+        if frappe.db.has_column("Payment Entry", "custom_is_restricted_doc"):
+            clauses.append(f"COALESCE({alias}.custom_is_restricted_doc, 0) = 0")
+        if frappe.db.has_column("Purchase Invoice", "custom_is_restricted_doc"):
+            clauses.append(
+                f"NOT EXISTS (SELECT 1 FROM `tabPayment Entry Reference` per_r "
+                f"INNER JOIN `tabPurchase Invoice` pi_r ON pi_r.name = per_r.reference_name "
+                f"WHERE per_r.parent = {alias}.name AND per_r.reference_doctype = 'Purchase Invoice' "
+                f"AND COALESCE(pi_r.custom_is_restricted_doc, 0) = 1)"
+            )
+        if frappe.db.has_column("Reimbursement Request", "custom_is_restricted_doc"):
+            clauses.append(
+                f"NOT EXISTS (SELECT 1 FROM `tabReimbursement Request` rr_r "
+                f"WHERE rr_r.name = {alias}.reference_no AND COALESCE(rr_r.custom_is_restricted_doc, 0) = 1)"
+            )
+    except Exception:
+        return ""
+    return (" AND " + " AND ".join(clauses)) if clauses else ""
 
 
 def _node_access_mode(has_perm: bool, tracked_count: int) -> str:
@@ -117,6 +168,27 @@ def _fmt_qty(val: float) -> str:
     if abs(num - round(num)) < 0.001:
         return str(int(round(num)))
     return f"{num:.2f}"
+
+
+_COMMERCIAL_PARENS_RE = re.compile(
+    r"\s*[（(]\s*(?:(?:[¥￥]|RMB|CNY)\s*[0-9,]+(?:\.[0-9]+)?|[0-9,]+(?:\.[0-9]+)?\s*元)\s*[)）]",
+    re.IGNORECASE,
+)
+_COMMERCIAL_TOKEN_RE = re.compile(
+    r"(?:(?:[¥￥]|RMB|CNY)\s*[0-9,]+(?:\.[0-9]+)?|[0-9,]+(?:\.[0-9]+)?\s*元|发票号\s*[:：]?\s*[^\s,，;；)）]+|[¥￥])",
+    re.IGNORECASE,
+)
+
+
+def _redact_commercial_summary(text: str | None) -> str:
+    """Strip currency amounts, parenthesized totals, and invoice numbers from summary text."""
+    raw = str(text or "").strip()
+    if not raw or raw == "-":
+        return "-"
+    cleaned = _COMMERCIAL_PARENS_RE.sub("", raw)
+    cleaned = _COMMERCIAL_TOKEN_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ·,，;；")
+    return cleaned or "-"
 
 
 def _build_mr_pipeline(
@@ -486,11 +558,25 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
 
 
 def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -> dict:
-    """Compute company-wide operational backlog overview gated by DocType permissions."""
+    """Compute company-wide operational backlog overview gated by DocType, if_owner, and restricted permissions."""
+    user = str(getattr(getattr(frappe, "session", None), "user", "") or "").strip()
+    mr_rest = _restricted_sql("mr", "Material Request")
+    po_rest = _restricted_sql("po", "Purchase Order")
+    pr_rest = _restricted_sql("pr", "Purchase Receipt")
+    pi_rest = _restricted_sql("pi", "Purchase Invoice")
+    rr_rest = _restricted_sql("rr", "Reimbursement Request")
+    pe_rest = _pe_restricted_sql("pe")
+
+    mr_owner_only = 0 if can_view_all_mr(user) else 1
+    rr_owner_only = 0 if can_view_all_rr(user) else 1
+    po_owner_only = 1 if is_p2p_owner_only("Purchase Order", user) else 0
+    pr_owner_only = 1 if is_p2p_owner_only("Purchase Receipt", user) else 0
+    pi_owner_only = 1 if is_p2p_owner_only("Purchase Invoice", user) else 0
+
     mr_draft = mr_pending = mr_ordered = 0
     if caps["mr_read"]:
         mr_stats = frappe.db.sql(
-            """
+            f"""
             SELECT
                 SUM(CASE WHEN docstatus = 0 THEN 1 ELSE 0 END) AS draft_cnt,
                 SUM(CASE WHEN docstatus = 1 AND status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')
@@ -509,8 +595,10 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
             WHERE mr.company IN %(companies)s
               AND mr.material_request_type = 'Purchase'
               AND mr.docstatus < 2
+              AND (%(mr_owner_only)s = 0 OR mr.owner = %(user)s)
+              {mr_rest}
             """,
-            {"companies": companies},
+            {"companies": companies, "mr_owner_only": mr_owner_only, "user": user},
             as_dict=True,
         )[0]
         mr_draft = int(mr_stats.draft_cnt or 0)
@@ -520,7 +608,7 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
     po_pending_pr = po_total = 0
     if caps["po_read"]:
         po_stats = frappe.db.sql(
-            """
+            f"""
             SELECT
                 COUNT(po.name) AS total_cnt,
                 SUM(CASE WHEN po.docstatus = 1
@@ -533,8 +621,10 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
             FROM `tabPurchase Order` po
             WHERE po.company IN %(companies)s
               AND po.docstatus < 2
+              AND (%(po_owner_only)s = 0 OR po.owner = %(user)s)
+              {po_rest}
             """,
-            {"companies": companies},
+            {"companies": companies, "po_owner_only": po_owner_only, "user": user},
             as_dict=True,
         )[0]
         po_total = int(po_stats.total_cnt or 0)
@@ -543,7 +633,7 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
     pr_pending_pi = pr_total = monthly_pending = monthly_total = 0
     if caps["pr_read"]:
         pr_stats = frappe.db.sql(
-            """
+            f"""
             SELECT
                 COUNT(pr.name) AS total_cnt,
                 SUM(CASE WHEN pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')
@@ -563,8 +653,10 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
             FROM `tabPurchase Receipt` pr
             WHERE pr.company IN %(companies)s
               AND pr.docstatus = 1
+              AND (%(pr_owner_only)s = 0 OR pr.owner = %(user)s)
+              {pr_rest}
             """,
-            {"companies": companies},
+            {"companies": companies, "pr_owner_only": pr_owner_only, "user": user},
             as_dict=True,
         )[0]
         pr_total = int(pr_stats.total_cnt or 0)
@@ -575,7 +667,7 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
     pi_unpaid = pi_total = pi_std = pi_monthly = pi_reim = pi_wire = wire_unpaid = 0
     if caps["pi_read"]:
         pi_stats = frappe.db.sql(
-            """
+            f"""
             SELECT
                 COUNT(pi.name) AS total_cnt,
                 SUM(CASE WHEN pi.outstanding_amount > 0.01 THEN 1 ELSE 0 END) AS unpaid_cnt,
@@ -587,8 +679,10 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
             FROM `tabPurchase Invoice` pi
             WHERE pi.company IN %(companies)s
               AND pi.docstatus = 1
+              AND (%(pi_owner_only)s = 0 OR pi.owner = %(user)s)
+              {pi_rest}
             """,
-            {"companies": companies},
+            {"companies": companies, "pi_owner_only": pi_owner_only, "user": user},
             as_dict=True,
         )[0]
         pi_total = int(pi_stats.total_cnt or 0)
@@ -602,7 +696,7 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
     rr_draft = rr_pending = rr_completed = rr_total = reim_pr_cnt = reim_pi_cnt = 0
     if caps["rr_read"]:
         rr_stats = frappe.db.sql(
-            """
+            f"""
             SELECT
                 COUNT(rr.name) AS total_cnt,
                 SUM(CASE WHEN rr.docstatus = 0 THEN 1 ELSE 0 END) AS draft_cnt,
@@ -611,8 +705,10 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
             FROM `tabReimbursement Request` rr
             WHERE rr.company IN %(companies)s
               AND rr.docstatus < 2
+              AND (%(rr_owner_only)s = 0 OR rr.owner = %(user)s)
+              {rr_rest}
             """,
-            {"companies": companies},
+            {"companies": companies, "rr_owner_only": rr_owner_only, "user": user},
             as_dict=True,
         )[0]
         rr_total = int(rr_stats.total_cnt or 0)
@@ -621,26 +717,29 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
         rr_completed = int(rr_stats.completed_cnt or 0)
 
         reim_pr_cnt = frappe.db.sql(
-            """
-            SELECT COUNT(name)
-            FROM `tabPurchase Receipt`
-            WHERE company IN %(companies)s
-              AND docstatus = 1
-              AND COALESCE(custom_biz_mode, '') = '现金报销'
+            f"""
+            SELECT COUNT(pr.name)
+            FROM `tabPurchase Receipt` pr
+            WHERE pr.company IN %(companies)s
+              AND pr.docstatus = 1
+              AND COALESCE(pr.custom_biz_mode, '') = '现金报销'
+              AND (%(pr_owner_only)s = 0 OR pr.owner = %(user)s)
+              {pr_rest}
             """,
-            {"companies": companies},
+            {"companies": companies, "pr_owner_only": pr_owner_only, "user": user},
         )[0][0] or 0
         reim_pi_cnt = pi_reim
 
     pe_total = 0
     if caps["pe_read"]:
         pe_total = frappe.db.sql(
-            """
-            SELECT COUNT(name)
-            FROM `tabPayment Entry`
-            WHERE company IN %(companies)s
-              AND docstatus = 1
-              AND payment_type = 'Pay'
+            f"""
+            SELECT COUNT(pe.name)
+            FROM `tabPayment Entry` pe
+            WHERE pe.company IN %(companies)s
+              AND pe.docstatus = 1
+              AND pe.payment_type = 'Pay'
+              {pe_rest}
             """,
             {"companies": companies},
         )[0][0] or 0
@@ -876,10 +975,8 @@ def _query_sanitized_mr_progress_rows(
             "posting_date": str(r.transaction_date or ""),
             "eta_date": str(r.eta_date or "") if r.eta_date else "-",
             "status_label": stage_status,
-            "item_summary": r.doc_details or "-",
+            "item_summary": _redact_commercial_summary(r.doc_details),
             "progress_text": f"已下单 {_fmt_qty(ordered_qty)}/{_fmt_qty(total_qty)} · 已入库 {_fmt_qty(received_qty)}/{_fmt_qty(total_qty)}",
-            "supplier": None,
-            "amount": None,
             "redacted": True,
             "steps": _build_mr_pipeline(
                 docstatus=int(r.docstatus),
@@ -909,9 +1006,10 @@ def get_procurement_flow_node_records(
     accessible, target_companies, active_company = _resolve_scope_companies(company)
     caps = _get_capabilities()
     effective_scope, can_view_company = _resolve_effective_scope(scope, caps)
+    can_view_commercial = bool(can_view_procurement_commercial_info())
 
     if not target_companies:
-        return {"node_key": node_key, "redacted": False, "access_mode": "restricted_muted", "rows": []}
+        return {"node_key": node_key, "redacted": not can_view_commercial, "access_mode": "restricted_muted", "rows": []}
 
     comp_tuple = tuple(target_companies)
     owner_only = effective_scope == "mine"
@@ -989,7 +1087,7 @@ def get_procurement_flow_node_records(
                 status_label = "采购中"
             else:
                 status_label = "已入库"
-            rows.append({
+            row_item = {
                 "docname": r.docname,
                 "doctype": "Material Request",
                 "company": r.company,
@@ -997,10 +1095,8 @@ def get_procurement_flow_node_records(
                 "status_label": status_label,
                 "item_summary": r.doc_details or "-",
                 "progress_text": f"已下单 {_fmt_qty(ordered_qty)}/{_fmt_qty(total_qty)} · 已入库 {_fmt_qty(received_qty)}/{_fmt_qty(total_qty)}",
-                "supplier": "-",
-                "amount": flt(r.total_amount, 2),
                 "owner": r.owner,
-                "redacted": False,
+                "redacted": not can_view_commercial,
                 "steps": _build_mr_pipeline(
                     docstatus=int(r.docstatus),
                     status=r.status or "",
@@ -1011,7 +1107,11 @@ def get_procurement_flow_node_records(
                     po_total_amt=0.0,
                     paid_done=False,
                 ),
-            })
+            }
+            if can_view_commercial:
+                row_item["supplier"] = "-"
+                row_item["amount"] = flt(r.total_amount, 2)
+            rows.append(row_item)
 
     elif node_key == "po":
         raw = frappe.db.sql(
@@ -1172,21 +1272,28 @@ def get_procurement_flow_node_records(
         raw = filter_rows_by_doctype_permission(raw, "Purchase Invoice", "docname")
         for r in raw:
             paid = flt(r.outstanding_amount) <= 0.01
+            biz_mode = r.biz_mode or "标准采购"
+            if can_view_commercial:
+                item_summary = r.doc_details or (f"发票号: {r.bill_no}" if r.bill_no else "-")
+                progress_text = f"来源: {biz_mode} · {'已结清' if paid else f'未付 ¥{flt(r.outstanding_amount):,.2f}'}"
+            else:
+                item_summary = _redact_commercial_summary(r.doc_details)
+                progress_text = f"来源: {biz_mode} · {'已结清' if paid else '待付款'}"
             rows.append({
                 "docname": r.docname,
                 "doctype": "Purchase Invoice",
                 "company": r.company,
                 "posting_date": str(r.posting_date or ""),
                 "status_label": "已结清" if paid else "待付款",
-                "biz_mode": r.biz_mode or "标准采购",
-                "item_summary": r.doc_details or (f"发票号: {r.bill_no}" if r.bill_no else "-"),
-                "progress_text": f"来源: {r.biz_mode or '标准采购'} · {'已结清' if paid else f'未付 ¥{flt(r.outstanding_amount):,.2f}'}",
+                "biz_mode": biz_mode,
+                "item_summary": item_summary,
+                "progress_text": progress_text,
                 "supplier": r.supplier or "-",
                 "amount": flt(r.grand_total, 2),
                 "owner": r.owner,
                 "redacted": False,
                 "steps": [
-                    {"label": r.biz_mode or "标准采购", "state": "done"},
+                    {"label": biz_mode, "state": "done"},
                     {"label": "发票登记", "state": "done"},
                     {"label": "整算/付款", "state": "done" if paid else "active"},
                 ],
@@ -1294,9 +1401,17 @@ def get_procurement_flow_node_records(
                 ],
             })
 
+    if not can_view_commercial:
+        for row in rows:
+            row["redacted"] = True
+            row["item_summary"] = _redact_commercial_summary(row.get("item_summary"))
+            row["progress_text"] = _redact_commercial_summary(row.get("progress_text"))
+            for k in ("supplier", "supplier_name", "amount", "grand_total", "outstanding_amount", "paid_amount"):
+                row.pop(k, None)
+
     return {
         "node_key": node_key,
-        "redacted": False,
+        "redacted": not can_view_commercial,
         "access_mode": "operable",
         "rows": rows,
     }

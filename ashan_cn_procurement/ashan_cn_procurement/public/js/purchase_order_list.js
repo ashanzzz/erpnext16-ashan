@@ -20,6 +20,7 @@ frappe.listview_settings['Purchase Order'] = Object.assign({}, prevPoList, {
         if (typeof prevPoOnload === 'function') {
             prevPoOnload.call(this, listview);
         }
+        window.AshanUI?.syncListViewWithWorkContext?.(listview, "Purchase Order");
         listview.page.add_inner_button(__("收货入库"), function() {
             const route = window.AshanUI?.resolveProcurementRoute?.("pr") || ["material-receipt-workbench", "po_to_pr"];
             frappe.set_route(...route);

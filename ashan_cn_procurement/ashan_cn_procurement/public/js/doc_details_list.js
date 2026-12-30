@@ -15,13 +15,80 @@ frappe.provide("ashan.doc_details");
     ];
 
     function escapeHtml(value) {
-        return frappe.utils.escape_html(String(value ?? ""));
+        const str = String(value ?? "");
+        if (window.frappe && frappe.utils && typeof frappe.utils.escape_html === "function") {
+            return frappe.utils.escape_html(str);
+        }
+        return str
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
     }
 
-    function splitItems(value) {
-        return String(value || "")
+    function canViewCommercial() {
+        return Boolean(window.frappe && frappe.boot && frappe.boot.ashan_can_view_commercial);
+    }
+
+    const CURRENCY_TOKEN_SOURCE =
+        "(?:(?:单价|总价|小计|合计|含税金额|未税金额|金额|税额|含税|未税|约)\\s*[:：]?\\s*)?" +
+        "(?:" +
+            "(?:[-+]\\s*)?(?:[¥￥]|(?<![A-Za-z])(?:RMB|CNY))\\s*[:：]?\\s*(?:[-+]\\s*)?\\d[\\d,]*(?:\\.\\d+)?(?:\\s*万?元)?" +
+            "|" +
+            "(?:[-+]\\s*)?\\d[\\d,]*(?:\\.\\d+)?\\s*(?:万?元|(?<![A-Za-z])(?:RMB|CNY)(?![A-Za-z]))" +
+        ")";
+
+    function hasCurrencyToken(text) {
+        const re = new RegExp(CURRENCY_TOKEN_SOURCE, "i");
+        return re.test(String(text || ""));
+    }
+
+    function stripCurrencyText(text) {
+        const source = String(text || "");
+        if (!hasCurrencyToken(source)) {
+            return source.replace(/\s{2,}/g, " ").trim();
+        }
+        const re = new RegExp(CURRENCY_TOKEN_SOURCE, "gi");
+        return source
+            .replace(re, "")
+            .replace(/\s*[,，/|·•;；:：\-–—]+\s*(等共?\d+[项条张种笔])/g, " $1")
+            .replace(/([,，/|·•;；])(?:\s*[,，/|·•;；])+/g, "$1")
+            .replace(/\s{2,}/g, " ")
+            .replace(/^\s*[,，/|·•;；:：\-–—]+\s*/g, "")
+            .replace(/\s*[,，/|·•;；:：\-–—]+\s*$/g, "")
+            .trim();
+    }
+
+    function sanitizeParentheticals(text) {
+        return String(text || "").replace(/([(\（])([^()\（）]*)([)\）])/g, (_, openParen, inner, closeParen) => {
+            if (!hasCurrencyToken(inner)) {
+                return `${openParen}${inner}${closeParen}`;
+            }
+            const cleaned = stripCurrencyText(inner);
+            if (!cleaned) {
+                return "";
+            }
+            return `${openParen}${cleaned}${closeParen}`;
+        });
+    }
+
+    function sanitizeItemForDocType(item, doctype) {
+        const text = String(item || "").trim();
+        if (!text) return "";
+        if (doctype === "Material Request" && !canViewCommercial()) {
+            const withoutCurrencyParens = sanitizeParentheticals(text)
+                .replace(/\s{2,}/g, " ")
+                .trim();
+            return stripCurrencyText(withoutCurrencyParens);
+        }
+        return text;
+    }
+
+    function splitItems(value, doctype) {
+        return String(value ?? "")
             .split(/[、;；]/)
-            .map((item) => item.trim())
+            .map((item) => sanitizeItemForDocType(item, doctype))
             .filter(Boolean);
     }
 
@@ -35,10 +102,16 @@ frappe.provide("ashan.doc_details");
     }
 
     function itemParts(item) {
-        const match = item.match(/^(.*?)\s*(\(.*?\))$/);
+        const match = item.match(/^(.*?)\s*([(\（][^()\（）]*[)\）])$/);
         return match
             ? { name: match[1].trim(), meta: match[2].trim() }
             : { name: item, meta: "" };
+    }
+
+    function resolveDoctype(opts) {
+        if (opts && opts.doctype) return String(opts.doctype);
+        if (window.cur_list && cur_list.doctype) return String(cur_list.doctype);
+        return "";
     }
 
     function renderChip(item) {
@@ -57,14 +130,17 @@ frappe.provide("ashan.doc_details");
         );
     }
 
-    function renderBadges(value) {
-        const items = splitItems(value);
+    function renderBadges(value, opts) {
+        const doctype = resolveDoctype(opts);
+        const items = splitItems(value, doctype);
         if (!items.length) {
             return `<span class="ashan-doc-detail-empty">—</span>`;
         }
 
-        const key = detailKey(value);
-        store.set(key, { value: String(value), items });
+        const sanitizedJoined = items.join("、");
+        const commercialFlag = canViewCommercial() ? "1" : "0";
+        const key = detailKey(`${doctype}:${commercialFlag}:${sanitizedJoined}`);
+        store.set(key, { value: sanitizedJoined, items });
 
         const visible = items.slice(0, MAX_VISIBLE).map(renderChip).join("");
         const remaining = items.length - MAX_VISIBLE;
@@ -166,15 +242,19 @@ frappe.provide("ashan.doc_details");
     }
 
     function registerFormatter(doctype) {
+        if (!window.frappe) return;
+        frappe.listview_settings = frappe.listview_settings || {};
         frappe.listview_settings[doctype] = frappe.listview_settings[doctype] || {};
         const settings = frappe.listview_settings[doctype];
         settings.formatters = settings.formatters || {};
         settings.formatters.custom_doc_details = function (value, df, doc) {
-            return renderBadges(value || doc?.custom_doc_details || "");
+            const raw = value != null && value !== "" ? value : (doc && doc.custom_doc_details) || "";
+            return renderBadges(raw, { doctype });
         };
     }
 
     function registerPurchaseInvoiceFields() {
+        if (!window.frappe) return;
         registerFormatter("Purchase Invoice");
         const settings = frappe.listview_settings["Purchase Invoice"];
         settings.add_fields = Array.from(new Set([
@@ -196,8 +276,10 @@ frappe.provide("ashan.doc_details");
     registerPurchaseInvoiceFields();
     bindInspector();
 
-    $(document).on("page-change.ashanDocDetails", function () {
-        TARGET_DOCTYPES.forEach(registerFormatter);
-        registerPurchaseInvoiceFields();
-    });
+    if (typeof $ !== "undefined") {
+        $(document).on("page-change.ashanDocDetails", function () {
+            TARGET_DOCTYPES.forEach(registerFormatter);
+            registerPurchaseInvoiceFields();
+        });
+    }
 })();

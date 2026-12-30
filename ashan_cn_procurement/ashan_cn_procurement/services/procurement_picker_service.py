@@ -38,8 +38,13 @@ from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
     assert_company_access,
     assert_module_access,
+    can_view_all_mr,
+    can_view_all_rr,
     can_view_confidential_expenses,
+    can_view_procurement_commercial_info,
+    ensure_p2p_baseline_permissions,
     get_allowed_companies,
+    is_p2p_owner_only,
 )
 from ashan_cn_procurement.services.permission_query_service import (
     assert_doctype_permission,
@@ -225,9 +230,15 @@ def _get_stage_capability(stage: str) -> dict:
         frappe.throw(_("不支持的采购流程阶段：{0}").format(stage))
 
     source_doctype, target_doctype = PROCUREMENT_STAGE_DOCUMENTS[stage]
-    is_manager = _is_procurement_manager()
-    can_read = bool(frappe.has_permission(source_doctype, "read"))
-    can_create = can_read and bool(frappe.has_permission(target_doctype, "create"))
+    if stage == "mr_to_po":
+        can_read = bool(
+            frappe.has_permission("Material Request", "read")
+            and frappe.has_permission("Purchase Order", "read")
+        )
+        can_create = bool(can_read and frappe.has_permission("Purchase Order", "create"))
+    else:
+        can_read = bool(frappe.has_permission(source_doctype, "read"))
+        can_create = bool(can_read and frappe.has_permission(target_doctype, "create"))
     can_cancel = bool(frappe.has_permission(source_doctype, "cancel"))
     can_delete = bool(frappe.has_permission(source_doctype, "delete"))
     return {
@@ -2510,6 +2521,8 @@ def get_pending_purchase_order_items(
             (GREATEST(COALESCE(poi.qty, 0) - COALESCE(poi.received_qty, 0), 0) * COALESCE(poi.rate, 0)) AS pending_amount,
             COALESCE(poi.warehouse, '') AS warehouse,
             COALESCE(poi.is_free_item, 0) AS is_free_item,
+            COALESCE(poi.material_request, '') AS material_request,
+            COALESCE(poi.material_request_item, '') AS material_request_item,
             (
                 SELECT GROUP_CONCAT(DISTINCT pri.parent ORDER BY pri.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Receipt Item` pri
@@ -2586,6 +2599,8 @@ def get_pending_purchase_order_items(
             "pending_gross_amount": pending_gross_amount,
             "warehouse": r.warehouse or "",
             "is_free_item": cint(r.get("is_free_item") or 0),
+            "material_request": r.get("material_request") or "",
+            "material_request_item": r.get("material_request_item") or "",
             "is_no_invoice_po": 1 if (r.get("supplier") or "").strip() == NO_INVOICE_SUPPLIER else 0,
             "linked_pr_names": r.linked_pr_names or "",
         })
@@ -2960,6 +2975,8 @@ def make_purchase_receipts_from_po_items(
             COALESCE(poi.is_free_item, 0) AS is_free_item,
             COALESCE(poi.material_request, '') AS material_request,
             COALESCE(poi.material_request_item, '') AS material_request_item,
+            COALESCE(poi.material_request, '') AS material_request,
+            COALESCE(poi.material_request_item, '') AS material_request_item,
             po.company,
             po.supplier
         FROM `tabPurchase Order Item` poi
@@ -3240,6 +3257,8 @@ def get_pending_purchase_receipt_items(
             COALESCE(pri.warehouse, '') AS warehouse,
             COALESCE(pri.purchase_order, '') AS purchase_order,
             COALESCE(pri.purchase_order_item, '') AS purchase_order_item,
+            COALESCE(pri.material_request, '') AS material_request,
+            COALESCE(pri.material_request_item, '') AS material_request_item,
             (
                 SELECT GROUP_CONCAT(DISTINCT pii.parent ORDER BY pii.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Invoice Item` pii
@@ -3289,6 +3308,8 @@ def get_pending_purchase_receipt_items(
             "rate": flt(r.rate, 9),
             "pending_amount": flt(r.pending_amount, 2),
             "purchase_order": r.purchase_order or "",
+            "material_request": r.get("material_request") or "",
+            "material_request_item": r.get("material_request_item") or "",
             "linked_pi_names": r.linked_pi_names or "",
             "owner": r.owner or "",
         })
@@ -3540,6 +3561,8 @@ def _query_unreceived_po_billing_items(companies: list[str], filters: dict[str, 
             COALESCE(poi.rate, 0) AS rate,
             poi.custom_tax_rate,
             COALESCE(poi.warehouse, '') AS warehouse,
+            COALESCE(poi.material_request, '') AS material_request,
+            COALESCE(poi.material_request_item, '') AS material_request_item,
             (
                 SELECT GROUP_CONCAT(DISTINCT pri.parent ORDER BY pri.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Receipt Item` pri
@@ -3606,6 +3629,8 @@ def _query_unreceived_po_billing_items(companies: list[str], filters: dict[str, 
             "is_free_item": 0,
             "purchase_order": r.po_name,
             "po_detail": r.poi_name,
+            "material_request": r.get("material_request") or "",
+            "material_request_item": r.get("material_request_item") or "",
             "linked_pr_names": r.linked_pr_names or "",
             "linked_pi_names": r.linked_pi_names or "",
             "owner": r.owner or "",
@@ -4783,14 +4808,28 @@ def make_reimbursement_from_invoices(
 # =========================================================================
 
 @frappe.whitelist()
-def get_pending_payment_reimbursement_rows(companies: list[str], filters: dict) -> dict:
+@frappe.whitelist(methods=["GET", "POST"])
+def get_pending_payment_reimbursement_rows(
+    companies: list[str] | str | None = None,
+    filters: dict | str | None = None,
+    company: str | None = None,
+) -> dict:
     """待付款（pi_to_pay）以整算单为单位返回：一张整算单一行，附其名下待付发票。"""
+    _assert_stage_access("pi_to_pay", "read")
+    resolved_companies = _resolve_companies(companies if companies is not None else company)
+    if isinstance(filters, str):
+        filters = frappe.parse_json(filters) or {}
+    filters = dict(filters or {})
+
     conditions = [
         "rr.company IN %(companies)s",
         "rr.docstatus = 1",
         "IFNULL(rr.outstanding_amount, 0) > 0.0001",
     ]
-    params: dict[str, Any] = {"companies": companies}
+    rr_rest = _restricted_sql_clause("rr", "Reimbursement Request")
+    if rr_rest:
+        conditions.append("1=1 " + rr_rest)
+    params: dict[str, Any] = {"companies": resolved_companies}
 
     if filters.get("supplier"):
         conditions.append(
@@ -4836,7 +4875,7 @@ def get_pending_payment_reimbursement_rows(companies: list[str], filters: dict) 
     )
     rrs = filter_rows_by_doctype_permission(rrs, "Reimbursement Request", "rr_name")
     if not rrs:
-        return {"companies": companies, "count": 0, "rows": []}
+        return {"companies": resolved_companies, "count": 0, "rows": []}
 
     rr_names = [r.rr_name for r in rrs]
     sub_rows = frappe.db.sql(
@@ -4857,6 +4896,7 @@ def get_pending_payment_reimbursement_rows(companies: list[str], filters: dict) 
         subs.setdefault(r.rr_name, []).append(
             {
                 "name": r.pi_name,
+                "pi_name": r.pi_name,
                 "supplier": r.supplier or "",
                 "bill_no": r.bill_no or "",
                 "posting_date": str(r.posting_date or ""),
@@ -4895,7 +4935,7 @@ def get_pending_payment_reimbursement_rows(companies: list[str], filters: dict) 
             }
         )
 
-    return {"companies": companies, "count": len(rows), "rows": rows, "total_outstanding": flt(total_outstanding, 2)}
+    return {"companies": resolved_companies, "count": len(rows), "rows": rows, "total_outstanding": flt(total_outstanding, 2)}
 
 
 @frappe.whitelist()
@@ -5437,6 +5477,8 @@ def get_payment_entry_sub_invoices(payment_entry_name: str) -> dict:
 
     pe = frappe.get_doc("Payment Entry", payment_entry_name)
     assert_company_access(pe.company)
+    if not frappe.has_permission("Payment Entry", "read", pe):
+        frappe.throw(_("权限不足：无权查看该付款凭证。"), frappe.PermissionError)
 
     ref_sql = """
         SELECT
@@ -5451,15 +5493,23 @@ def get_payment_entry_sub_invoices(payment_entry_name: str) -> dict:
             pi.supplier,
             pi.grand_total
         FROM `tabPayment Entry Reference` per
-        LEFT JOIN `tabPurchase Invoice` pi ON pi.name = per.reference_name
+        LEFT JOIN `tabPurchase Invoice` pi
+            ON pi.name = per.reference_name AND per.reference_doctype = 'Purchase Invoice'
         WHERE per.parent = %s
         ORDER BY per.idx ASC
     """
     refs = frappe.db.sql(ref_sql, (payment_entry_name,), as_dict=True)
     invoices = []
     for r in refs:
+        ref_doctype = r.reference_doctype or "Purchase Invoice"
+        if ref_doctype == "Purchase Invoice" and r.reference_name:
+            if not frappe.has_permission("Purchase Invoice", "read", r.reference_name):
+                continue
+        elif ref_doctype in ALLOWED_PROCUREMENT_DOCTYPES and r.reference_name:
+            if not frappe.has_permission(ref_doctype, "read", r.reference_name):
+                continue
         invoices.append({
-            "doctype": r.reference_doctype or "Purchase Invoice",
+            "doctype": ref_doctype,
             "name": r.reference_name,
             "bill_no": r.bill_no or "",
             "bill_date": str(r.bill_date or ""),
@@ -5631,9 +5681,23 @@ def get_sidebar_notification_kpis(company: str | None = None) -> dict:
     from ashan_cn_procurement.services.reimbursement_picker_service import get_reimbursement_reminder_summary
 
     companies = tuple(_resolve_companies(company))
+    current_user = str(getattr(getattr(frappe, "session", None), "user", "") or "").strip()
     mr_rest = _restricted_sql_clause("mr", "Material Request")
     po_rest = _restricted_sql_clause("po", "Purchase Order")
+    pi_rest = _restricted_sql_clause("pi", "Purchase Invoice")
     se_rest = _restricted_sql_clause("se", "Stock Entry")
+
+    mr_owner_clause = ""
+    mr_params: tuple[Any, ...] = (companies,)
+    if not can_view_all_mr(current_user):
+        mr_owner_clause = " AND mr.owner = %s "
+        mr_params = (companies, current_user)
+
+    po_owner_clause = ""
+    po_params: tuple[Any, ...] = (companies,)
+    if is_p2p_owner_only("Purchase Order", current_user):
+        po_owner_clause = " AND po.owner = %s "
+        po_params = (companies, current_user)
 
     po_to_pr_count = 0
     if frappe.has_permission("Purchase Order", "read"):
@@ -5642,35 +5706,36 @@ def get_sidebar_notification_kpis(company: str | None = None) -> dict:
             "INNER JOIN `tabPurchase Order` po ON po.name = poi.parent "
             "WHERE po.docstatus = 1 AND po.company IN %s "
             "AND po.status NOT IN ('Closed', 'Cancelled', 'Delivered', 'Completed') "
-            "AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001" + po_rest,
-            (companies,),
+            "AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001" + po_rest + po_owner_clause,
+            po_params,
         )[0][0] or 0
 
     mr_to_po_count = 0
     item_to_mr_count = 0
     if frappe.has_permission("Material Request", "read"):
-        if _meta_has("Material Request", "custom_pending_item_count"):
-            mr_to_po_count = frappe.db.sql(
-                "SELECT COUNT(mr.name) FROM `tabMaterial Request` mr "
-                "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
-                "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
-                "AND mr.custom_pending_item_count > 0" + mr_rest,
-                (companies,),
-            )[0][0] or 0
-        else:
-            mr_to_po_count = frappe.db.sql(
-                "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request Item` mri "
-                "INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent "
-                "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
-                "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
-                "AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001" + mr_rest,
-                (companies,),
-            )[0][0] or 0
+        if frappe.has_permission("Purchase Order", "read"):
+            if _meta_has("Material Request", "custom_pending_item_count"):
+                mr_to_po_count = frappe.db.sql(
+                    "SELECT COUNT(mr.name) FROM `tabMaterial Request` mr "
+                    "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
+                    "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
+                    "AND mr.custom_pending_item_count > 0" + mr_rest + mr_owner_clause,
+                    mr_params,
+                )[0][0] or 0
+            else:
+                mr_to_po_count = frappe.db.sql(
+                    "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request Item` mri "
+                    "INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent "
+                    "WHERE mr.docstatus = 1 AND mr.material_request_type = 'Purchase' "
+                    "AND mr.company IN %s AND mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed') "
+                    "AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001" + mr_rest + mr_owner_clause,
+                    mr_params,
+                )[0][0] or 0
 
         item_to_mr_count = frappe.db.sql(
             "SELECT COUNT(DISTINCT mr.name) FROM `tabMaterial Request` mr "
-            "WHERE mr.docstatus = 0 AND mr.material_request_type = 'Purchase' AND mr.company IN %s" + mr_rest,
-            (companies,),
+            "WHERE mr.docstatus = 0 AND mr.material_request_type = 'Purchase' AND mr.company IN %s" + mr_rest + mr_owner_clause,
+            mr_params,
         )[0][0] or 0
 
     stock_issue_draft_count = 0
@@ -5729,6 +5794,19 @@ def get_sidebar_notification_kpis(company: str | None = None) -> dict:
 
     reim_badge_count = int(get_reimbursement_reminder_summary(companies).get("sidebar_badge_count") or 0)
 
+    pay_badge_count = 0
+    if frappe.has_permission("Payment Entry", "read") and frappe.has_permission("Purchase Invoice", "read"):
+        pi_owner_clause = ""
+        pi_params: tuple[Any, ...] = (companies,)
+        if is_p2p_owner_only("Purchase Invoice", current_user):
+            pi_owner_clause = " AND pi.owner = %s "
+            pi_params = (companies, current_user)
+        pay_badge_count = frappe.db.sql(
+            "SELECT COUNT(pi.name) FROM `tabPurchase Invoice` pi "
+            "WHERE pi.docstatus = 1 AND pi.company IN %s AND pi.outstanding_amount > 0.0001" + pi_rest + pi_owner_clause,
+            pi_params,
+        )[0][0] or 0
+
     return {
         "material-receipt-workbench": int(po_to_pr_count),
         "procurement-execution-workbench": int(mr_to_po_count),
@@ -5738,6 +5816,8 @@ def get_sidebar_notification_kpis(company: str | None = None) -> dict:
         "special-equipment-center": int(equip_alert_count),
         "monthly-closing-center": int(monthly_closing_pending),
         "reimbursement-picker": reim_badge_count,
+        "payment-entry-pay": int(pay_badge_count),
+        "payment-entry-workbench": int(pay_badge_count),
     }
 
 
@@ -5817,6 +5897,8 @@ def get_all_purchase_order_items(
             COALESCE(NULLIF(poi.custom_gross_amount, 0), poi.amount, 0) AS gross_amount,
             COALESCE(poi.warehouse, '') AS warehouse,
             COALESCE(poi.is_free_item, 0) AS is_free_item,
+            COALESCE(poi.material_request, '') AS material_request,
+            COALESCE(poi.material_request_item, '') AS material_request_item,
             po.status,
             po.docstatus,
             COALESCE(poi.material_request, '') AS linked_mr_names,
@@ -6430,6 +6512,8 @@ def get_all_payment_entry_references(
         params["owner"] = f"%{filters['owner']}%"
 
     where_clause = " AND ".join(conditions)
+    pe_rest = _restricted_sql_clause("pe", "Payment Entry")
+    pi_rest = _restricted_sql_clause("pi", "Purchase Invoice")
     sql = f"""
         SELECT
             per.name AS per_name,
@@ -6438,6 +6522,7 @@ def get_all_payment_entry_references(
             pe.party AS supplier,
             pe.posting_date,
             pe.paid_from,
+            per.reference_doctype,
             per.reference_name,
             COALESCE(pi.bill_no, '') AS bill_no,
             COALESCE(per.total_amount, 0) AS total_amount,
@@ -6448,8 +6533,9 @@ def get_all_payment_entry_references(
             pe.owner
         FROM `tabPayment Entry Reference` per
         INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
-        LEFT JOIN `tabPurchase Invoice` pi ON pi.name = per.reference_name
-        WHERE {where_clause}
+        LEFT JOIN `tabPurchase Invoice` pi
+            ON pi.name = per.reference_name AND per.reference_doctype = 'Purchase Invoice'
+        WHERE {where_clause}{pe_rest}{pi_rest}
         ORDER BY (
             CASE 
                 WHEN pe.docstatus = 0 THEN 0
@@ -6460,6 +6546,47 @@ def get_all_payment_entry_references(
         LIMIT 1000
     """
     items = frappe.db.sql(sql, params, as_dict=True)
+    items = filter_rows_by_doctype_permission(items, "Payment Entry", "pe_name")
+    pi_rows = [
+        row for row in items
+        if row.get("reference_name")
+        and (not row.get("reference_doctype") or row.get("reference_doctype") == "Purchase Invoice")
+    ]
+    if pi_rows:
+        allowed_pi_names = {
+            row.get("reference_name")
+            for row in filter_rows_by_doctype_permission(pi_rows, "Purchase Invoice", "reference_name")
+            if row.get("reference_name")
+        }
+        items = [
+            row for row in items
+            if not (
+                row.get("reference_name")
+                and (not row.get("reference_doctype") or row.get("reference_doctype") == "Purchase Invoice")
+            )
+            or (
+                row.get("reference_name") in allowed_pi_names
+                and frappe.has_permission("Purchase Invoice", "read", row.get("reference_name"))
+            )
+        ]
+    rr_rows = [
+        row for row in items
+        if row.get("reference_name") and row.get("reference_doctype") == "Reimbursement Request"
+    ]
+    if rr_rows:
+        allowed_rr_names = {
+            row.get("reference_name")
+            for row in filter_rows_by_doctype_permission(rr_rows, "Reimbursement Request", "reference_name")
+            if row.get("reference_name")
+        }
+        items = [
+            row for row in items
+            if not (row.get("reference_name") and row.get("reference_doctype") == "Reimbursement Request")
+            or (
+                row.get("reference_name") in allowed_rr_names
+                and frappe.has_permission("Reimbursement Request", "read", row.get("reference_name"))
+            )
+        ]
     return {"companies": companies, "count": len(items), "rows": items}
 
 
@@ -7668,6 +7795,7 @@ def get_document_audit_timeline(doctype: str, name: str) -> dict:
     """, (doctype, name), as_dict=True)
 
     has_submitted_comment = False
+    redact_commercial_edits = not bool(can_view_procurement_commercial_info())
     for c in comments:
         c_user = frappe.db.get_value("User", c.owner, "full_name") or c.owner or "-"
         c_time = str(c.creation or "")[:16]
@@ -7686,16 +7814,23 @@ def get_document_audit_timeline(doctype: str, name: str) -> dict:
                 "docstatus": 1,
             })
         elif c_type == "Cancelled":
+            summary = (
+                _("单据已被冲销作废")
+                if (redact_commercial_edits and _is_commercial_timeline_text(c_content))
+                else (c_content or _("单据已被冲销作废"))
+            )
             timeline.append({
                 "node_type": "cancel",
                 "action": "冲销撤单",
                 "user": c.owner,
                 "user_fullname": c_user,
                 "timestamp": c_time,
-                "summary": c_content or _("单据已被冲销作废"),
+                "summary": summary,
                 "docstatus": 2,
             })
         elif c_type == "Edit" or "就地修改" in c_content:
+            if redact_commercial_edits and _is_commercial_timeline_text(c_content):
+                continue
             timeline.append({
                 "node_type": "edit",
                 "action": "单据修改",
@@ -7706,6 +7841,8 @@ def get_document_audit_timeline(doctype: str, name: str) -> dict:
                 "docstatus": doc.docstatus,
             })
         elif c_type in ("Comment", "Workflow") and c_content:
+            if redact_commercial_edits and _is_commercial_timeline_text(c_content):
+                continue
             if not c_content.startswith("<div"):
                 timeline.append({
                     "node_type": "comment",
@@ -8165,3 +8302,1079 @@ def create_material_issue_from_receipt_items(
     se.insert()
     se.submit()
     return se.name
+
+
+# =========================================================================
+# v2.2.0 Native Document P2P Timeline & List Stats APIs
+# =========================================================================
+
+P2P_TIMELINE_DOCTYPES: tuple[str, ...] = (
+    "Material Request",
+    "Purchase Order",
+    "Purchase Receipt",
+    "Purchase Invoice",
+    "Reimbursement Request",
+    "Payment Entry",
+)
+
+P2P_STAGE_ORDER: tuple[tuple[str, str, str], ...] = (
+    ("mr", "物料申请", "Material Request"),
+    ("po", "采购订单", "Purchase Order"),
+    ("pr", "采购入库", "Purchase Receipt"),
+    ("pi", "采购发票", "Purchase Invoice"),
+    ("rr", "整算", "Reimbursement Request"),
+    ("pe", "付款", "Payment Entry"),
+)
+
+P2P_STAGE_KEY_BY_DOCTYPE: dict[str, str] = {
+    dt: key for key, _label, dt in P2P_STAGE_ORDER
+}
+
+P2P_REDACTED_FIELDS: set[str] = {
+    "rate",
+    "net_rate",
+    "custom_gross_rate",
+    "amount",
+    "net_amount",
+    "grand_total",
+    "outstanding_amount",
+    "paid_amount",
+    "supplier",
+    "supplier_name",
+    "party",
+    "party_name",
+    "seller_name",
+    "account_name",
+}
+
+_COMMERCIAL_TEXT_MARKERS: tuple[str, ...] = (
+    "rate",
+    "net_rate",
+    "custom_gross_rate",
+    "amount",
+    "net_amount",
+    "grand_total",
+    "outstanding_amount",
+    "paid_amount",
+    "supplier",
+    "supplier_name",
+    "party",
+    "party_name",
+    "seller_name",
+    "account_name",
+    "bill_no",
+    "invoice_no",
+    "bill_date",
+    "price",
+    "单价",
+    "含税",
+    "未税",
+    "金额",
+    "总价",
+    "价税",
+    "价格",
+    "供应商",
+    "销方",
+    "卖方",
+    "发票号",
+    "税票号",
+    "¥",
+    "￥",
+)
+
+
+def _is_commercial_timeline_text(text: str | None) -> bool:
+    """Return True when an audit/comment log string references commercial fields."""
+    raw = str(text or "").strip().lower()
+    if not raw:
+        return False
+    return any(marker in raw for marker in _COMMERCIAL_TEXT_MARKERS)
+
+
+def _format_timeline_qty(val: float) -> str:
+    num = flt(val or 0.0, 2)
+    if abs(num - round(num)) < 0.001:
+        return str(int(round(num)))
+    return f"{num:.2f}".rstrip("0").rstrip(".")
+
+
+def _scrub_redacted_payload(obj: Any) -> Any:
+    """Recursively remove all commercial keys when commercial redaction is active."""
+    if isinstance(obj, dict):
+        return {
+            k: _scrub_redacted_payload(v)
+            for k, v in obj.items()
+            if k not in P2P_REDACTED_FIELDS
+        }
+    if isinstance(obj, list):
+        return [_scrub_redacted_payload(item) for item in obj]
+    return obj
+
+
+def _is_p2p_doc_restricted(doctype: str, name: str) -> bool:
+    """Return True when a linked P2P doc must be hidden from non-confidential users."""
+    if not name or can_view_confidential_expenses():
+        return False
+    if _meta_has(doctype, "custom_is_restricted_doc"):
+        if cint(frappe.db.get_value(doctype, name, "custom_is_restricted_doc") or 0) == 1:
+            return True
+    if doctype == "Payment Entry":
+        if _meta_has("Purchase Invoice", "custom_is_restricted_doc"):
+            restricted_pi = frappe.db.sql(
+                """
+                SELECT 1
+                FROM `tabPayment Entry Reference` per
+                INNER JOIN `tabPurchase Invoice` pi ON pi.name = per.reference_name
+                WHERE per.parent = %s
+                  AND per.reference_doctype = 'Purchase Invoice'
+                  AND COALESCE(pi.custom_is_restricted_doc, 0) = 1
+                LIMIT 1
+                """,
+                (name,),
+            )
+            if restricted_pi:
+                return True
+        if _meta_has("Reimbursement Request", "custom_is_restricted_doc"):
+            ref_no = str(frappe.db.get_value("Payment Entry", name, "reference_no") or "").strip()
+            if ref_no and frappe.db.exists("Reimbursement Request", ref_no):
+                if cint(frappe.db.get_value("Reimbursement Request", ref_no, "custom_is_restricted_doc") or 0) == 1:
+                    return True
+    return False
+
+
+def _discover_p2p_linked_docs(doctype: str, name: str, company: str | None) -> dict[str, list[str]]:
+    """Traverse linked MR/PO/PR/PI/RR/PE documents within one company scope."""
+    discovered: dict[str, list[str]] = {dt: [] for dt in P2P_TIMELINE_DOCTYPES}
+    visited: set[tuple[str, str]] = set()
+    queue: deque[tuple[str, str]] = deque([(doctype, name)])
+    expand_rr_siblings = doctype == "Reimbursement Request"
+    include_cancelled = cint(frappe.db.get_value(doctype, name, "docstatus") or 0) == 2
+    max_nodes = 120
+
+    def _enqueue(next_dt: str, next_nm: str | None) -> None:
+        clean_nm = str(next_nm or "").strip()
+        if not clean_nm or next_dt not in discovered:
+            return
+        if (next_dt, clean_nm) in visited or len(visited) >= max_nodes:
+            return
+        queue.append((next_dt, clean_nm))
+
+    while queue and len(visited) < max_nodes:
+        cur_dt, cur_nm = queue.popleft()
+        if (cur_dt, cur_nm) in visited:
+            continue
+        visited.add((cur_dt, cur_nm))
+
+        row_meta = frappe.db.get_value(cur_dt, cur_nm, ["company", "docstatus"], as_dict=True)
+        if not row_meta:
+            continue
+        if company and row_meta.get("company") and row_meta.get("company") != company:
+            continue
+        is_current = cur_dt == doctype and cur_nm == name
+        if not is_current and cint(row_meta.get("docstatus") or 0) == 2 and not include_cancelled:
+            continue
+        if not is_current and _is_p2p_doc_restricted(cur_dt, cur_nm):
+            continue
+
+        if cur_nm not in discovered[cur_dt]:
+            discovered[cur_dt].append(cur_nm)
+
+        if cur_dt == "Material Request":
+            for po_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabPurchase Order Item` WHERE material_request = %s", (cur_nm,)):
+                _enqueue("Purchase Order", po_n)
+            for pr_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabPurchase Receipt Item` WHERE material_request = %s", (cur_nm,)):
+                _enqueue("Purchase Receipt", pr_n)
+            for pi_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabPurchase Invoice Item` WHERE material_request = %s", (cur_nm,)):
+                _enqueue("Purchase Invoice", pi_n)
+
+        elif cur_dt == "Purchase Order":
+            for mr_n in frappe.db.sql_list(
+                "SELECT DISTINCT material_request FROM `tabPurchase Order Item` WHERE parent = %s AND COALESCE(material_request, '') != ''",
+                (cur_nm,),
+            ):
+                _enqueue("Material Request", mr_n)
+            for pr_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabPurchase Receipt Item` WHERE purchase_order = %s", (cur_nm,)):
+                _enqueue("Purchase Receipt", pr_n)
+            for pi_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabPurchase Invoice Item` WHERE purchase_order = %s", (cur_nm,)):
+                _enqueue("Purchase Invoice", pi_n)
+
+        elif cur_dt == "Purchase Receipt":
+            for mr_n in frappe.db.sql_list(
+                "SELECT DISTINCT material_request FROM `tabPurchase Receipt Item` WHERE parent = %s AND COALESCE(material_request, '') != ''",
+                (cur_nm,),
+            ):
+                _enqueue("Material Request", mr_n)
+            for po_n in frappe.db.sql_list(
+                "SELECT DISTINCT purchase_order FROM `tabPurchase Receipt Item` WHERE parent = %s AND COALESCE(purchase_order, '') != ''",
+                (cur_nm,),
+            ):
+                _enqueue("Purchase Order", po_n)
+            for pi_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabPurchase Invoice Item` WHERE purchase_receipt = %s", (cur_nm,)):
+                _enqueue("Purchase Invoice", pi_n)
+
+        elif cur_dt == "Purchase Invoice":
+            for mr_n in frappe.db.sql_list(
+                "SELECT DISTINCT material_request FROM `tabPurchase Invoice Item` WHERE parent = %s AND COALESCE(material_request, '') != ''",
+                (cur_nm,),
+            ):
+                _enqueue("Material Request", mr_n)
+            for po_n in frappe.db.sql_list(
+                "SELECT DISTINCT purchase_order FROM `tabPurchase Invoice Item` WHERE parent = %s AND COALESCE(purchase_order, '') != ''",
+                (cur_nm,),
+            ):
+                _enqueue("Purchase Order", po_n)
+            for pr_n in frappe.db.sql_list(
+                "SELECT DISTINCT purchase_receipt FROM `tabPurchase Invoice Item` WHERE parent = %s AND COALESCE(purchase_receipt, '') != ''",
+                (cur_nm,),
+            ):
+                _enqueue("Purchase Receipt", pr_n)
+            for rr_n in frappe.db.sql_list("SELECT DISTINCT parent FROM `tabReimbursement Invoice Item` WHERE source_pi = %s", (cur_nm,)):
+                _enqueue("Reimbursement Request", rr_n)
+            for pe_n in frappe.db.sql_list(
+                "SELECT DISTINCT parent FROM `tabPayment Entry Reference` WHERE reference_doctype = 'Purchase Invoice' AND reference_name = %s",
+                (cur_nm,),
+            ):
+                _enqueue("Payment Entry", pe_n)
+
+        elif cur_dt == "Reimbursement Request":
+            if expand_rr_siblings:
+                for pi_n in frappe.db.sql_list(
+                    "SELECT DISTINCT source_pi FROM `tabReimbursement Invoice Item` WHERE parent = %s AND COALESCE(source_pi, '') != ''",
+                    (cur_nm,),
+                ):
+                    _enqueue("Purchase Invoice", pi_n)
+            for pe_n in frappe.db.sql_list(
+                "SELECT DISTINCT parent FROM `tabPayment Entry Reference` WHERE reference_doctype = 'Reimbursement Request' AND reference_name = %s",
+                (cur_nm,),
+            ):
+                _enqueue("Payment Entry", pe_n)
+            for pe_n in frappe.db.sql_list("SELECT name FROM `tabPayment Entry` WHERE reference_no = %s", (cur_nm,)):
+                _enqueue("Payment Entry", pe_n)
+
+        elif cur_dt == "Payment Entry":
+            for ref in frappe.db.sql(
+                """
+                SELECT DISTINCT reference_doctype, reference_name
+                FROM `tabPayment Entry Reference`
+                WHERE parent = %s AND reference_doctype IN ('Purchase Invoice', 'Reimbursement Request')
+                """,
+                (cur_nm,),
+                as_dict=True,
+            ):
+                _enqueue(ref.reference_doctype, ref.reference_name)
+            ref_no = str(frappe.db.get_value("Payment Entry", cur_nm, "reference_no") or "").strip()
+            if ref_no and frappe.db.exists("Reimbursement Request", ref_no):
+                _enqueue("Reimbursement Request", ref_no)
+
+    return discovered
+
+
+def _fetch_p2p_stage_docs(
+    stage_dt: str,
+    names: list[str],
+    *,
+    redacted: bool,
+) -> list[dict[str, Any]]:
+    """Fetch per-doc timeline summaries using strictly non-commercial SQL when redacted."""
+    if not names:
+        return []
+    params = {"names": tuple(names)}
+    docs: list[dict[str, Any]] = []
+
+    if stage_dt == "Material Request":
+        if redacted:
+            sql = """
+                SELECT
+                    mr.name,
+                    mr.docstatus,
+                    mr.status,
+                    mr.transaction_date AS doc_date,
+                    mr.creation,
+                    mr.modified,
+                    COALESCE(SUM(mri.qty), 0) AS total_qty,
+                    COALESCE(SUM(mri.stock_qty), 0) AS total_stock_qty,
+                    COALESCE(SUM(LEAST(COALESCE(mri.stock_qty, 0), COALESCE(mri.ordered_qty, 0))), 0) AS ordered_qty,
+                    COALESCE(SUM(LEAST(COALESCE(mri.stock_qty, 0), COALESCE(mri.received_qty, 0))), 0) AS received_qty,
+                    MIN(COALESCE(mri.uom, mri.stock_uom, '')) AS uom
+                FROM `tabMaterial Request` mr
+                LEFT JOIN `tabMaterial Request Item` mri ON mri.parent = mr.name
+                WHERE mr.name IN %(names)s
+                GROUP BY mr.name, mr.docstatus, mr.status, mr.transaction_date, mr.creation, mr.modified
+                ORDER BY mr.transaction_date DESC, mr.name DESC
+            """
+        else:
+            sql = """
+                SELECT
+                    mr.name,
+                    mr.docstatus,
+                    mr.status,
+                    mr.transaction_date AS doc_date,
+                    mr.creation,
+                    mr.modified,
+                    COALESCE(SUM(mri.qty), 0) AS total_qty,
+                    COALESCE(SUM(mri.stock_qty), 0) AS total_stock_qty,
+                    COALESCE(SUM(LEAST(COALESCE(mri.stock_qty, 0), COALESCE(mri.ordered_qty, 0))), 0) AS ordered_qty,
+                    COALESCE(SUM(LEAST(COALESCE(mri.stock_qty, 0), COALESCE(mri.received_qty, 0))), 0) AS received_qty,
+                    MIN(COALESCE(mri.uom, mri.stock_uom, '')) AS uom,
+                    COALESCE(SUM(mri.amount), 0) AS doc_amount
+                FROM `tabMaterial Request` mr
+                LEFT JOIN `tabMaterial Request Item` mri ON mri.parent = mr.name
+                WHERE mr.name IN %(names)s
+                GROUP BY mr.name, mr.docstatus, mr.status, mr.transaction_date, mr.creation, mr.modified
+                ORDER BY mr.transaction_date DESC, mr.name DESC
+            """
+        rows = frappe.db.sql(sql, params, as_dict=True)
+        for r in rows:
+            ds = cint(r.get("docstatus") or 0)
+            total_qty = flt(r.get("total_qty") or r.get("total_stock_qty") or 0.0)
+            ordered_qty = flt(r.get("ordered_qty") or 0.0)
+            uom = str(r.get("uom") or "").strip()
+            qty_txt = f"申请 {_format_timeline_qty(total_qty)}{uom}" if total_qty > 0 else ""
+            if ordered_qty > 0.0001:
+                qty_txt = f"{qty_txt} · 已订 {_format_timeline_qty(ordered_qty)}".strip(" ·")
+            if ds == 0:
+                state, status_lbl = "draft", "草稿"
+            elif ds == 2:
+                state, status_lbl = "cancelled", "已作废"
+            elif r.get("status") in ("Ordered", "Issued", "Transferred", "Completed") or (
+                total_qty > 0 and ordered_qty >= flt(r.get("total_stock_qty") or total_qty) - 0.0001
+            ):
+                state, status_lbl = "done", "已转采购"
+            elif ordered_qty > 0.0001:
+                state, status_lbl = "active", "部分下单"
+            else:
+                state, status_lbl = "active", "待下单"
+            entry: dict[str, Any] = {
+                "doctype": stage_dt,
+                "name": r["name"],
+                "docstatus": ds,
+                "status_label": status_lbl,
+                "state": state,
+                "qty": flt(total_qty, 4),
+                "qty_summary": qty_txt,
+                "timestamp": str(r.get("doc_date") or r.get("modified") or "")[:16],
+                "clickable": bool(frappe.has_permission(stage_dt, "read", r["name"])),
+            }
+            if not redacted:
+                entry["amount"] = flt(r.get("doc_amount"), 2)
+            docs.append(entry)
+
+    elif stage_dt == "Purchase Order":
+        if redacted:
+            sql = """
+                SELECT
+                    po.name,
+                    po.docstatus,
+                    po.status,
+                    po.transaction_date AS doc_date,
+                    po.schedule_date,
+                    po.creation,
+                    po.modified,
+                    COALESCE(po.per_received, 0) AS per_received,
+                    COALESCE(po.per_billed, 0) AS per_billed,
+                    COALESCE(SUM(poi.qty), 0) AS total_qty,
+                    COALESCE(SUM(poi.received_qty), 0) AS received_qty,
+                    MIN(COALESCE(poi.uom, poi.stock_uom, '')) AS uom
+                FROM `tabPurchase Order` po
+                LEFT JOIN `tabPurchase Order Item` poi ON poi.parent = po.name
+                WHERE po.name IN %(names)s
+                GROUP BY po.name, po.docstatus, po.status, po.transaction_date, po.schedule_date, po.creation, po.modified, po.per_received, po.per_billed
+                ORDER BY po.transaction_date DESC, po.name DESC
+            """
+        else:
+            sql = """
+                SELECT
+                    po.name,
+                    po.docstatus,
+                    po.status,
+                    po.transaction_date AS doc_date,
+                    po.schedule_date,
+                    po.creation,
+                    po.modified,
+                    COALESCE(po.per_received, 0) AS per_received,
+                    COALESCE(po.per_billed, 0) AS per_billed,
+                    po.supplier,
+                    COALESCE(po.supplier_name, po.supplier, '') AS supplier_name,
+                    COALESCE(po.grand_total, 0) AS grand_total,
+                    COALESCE(SUM(poi.qty), 0) AS total_qty,
+                    COALESCE(SUM(poi.received_qty), 0) AS received_qty,
+                    MIN(COALESCE(poi.uom, poi.stock_uom, '')) AS uom
+                FROM `tabPurchase Order` po
+                LEFT JOIN `tabPurchase Order Item` poi ON poi.parent = po.name
+                WHERE po.name IN %(names)s
+                GROUP BY po.name, po.docstatus, po.status, po.transaction_date, po.schedule_date, po.creation, po.modified, po.per_received, po.per_billed, po.supplier, po.supplier_name, po.grand_total
+                ORDER BY po.transaction_date DESC, po.name DESC
+            """
+        rows = frappe.db.sql(sql, params, as_dict=True)
+        for r in rows:
+            ds = cint(r.get("docstatus") or 0)
+            total_qty = flt(r.get("total_qty") or 0.0)
+            rec_qty = flt(r.get("received_qty") or 0.0)
+            per_rec = flt(r.get("per_received") or 0.0)
+            uom = str(r.get("uom") or "").strip()
+            qty_txt = f"订购 {_format_timeline_qty(total_qty)}{uom}" if total_qty > 0 else ""
+            if rec_qty > 0.0001:
+                qty_txt = f"{qty_txt} · 已到 {_format_timeline_qty(rec_qty)}".strip(" ·")
+            if ds == 0:
+                state, status_lbl = "draft", "草稿"
+            elif ds == 2:
+                state, status_lbl = "cancelled", "已作废"
+            elif per_rec >= 99.9 or r.get("status") in ("Completed", "Delivered", "Closed"):
+                state, status_lbl = "done", "已到货"
+            elif rec_qty > 0.0001:
+                state, status_lbl = "active", "部分到货"
+            else:
+                state, status_lbl = "active", "已下单"
+            entry = {
+                "doctype": stage_dt,
+                "name": r["name"],
+                "docstatus": ds,
+                "status_label": status_lbl,
+                "state": state,
+                "qty": flt(total_qty, 4),
+                "qty_summary": qty_txt,
+                "timestamp": str(r.get("doc_date") or r.get("modified") or "")[:16],
+                "clickable": bool(frappe.has_permission(stage_dt, "read", r["name"])),
+            }
+            if not redacted:
+                entry["supplier"] = r.get("supplier") or ""
+                entry["supplier_name"] = r.get("supplier_name") or r.get("supplier") or ""
+                entry["grand_total"] = flt(r.get("grand_total"), 2)
+                entry["amount"] = flt(r.get("grand_total"), 2)
+            docs.append(entry)
+
+    elif stage_dt == "Purchase Receipt":
+        if redacted:
+            sql = """
+                SELECT
+                    pr.name,
+                    pr.docstatus,
+                    pr.status,
+                    pr.posting_date AS doc_date,
+                    pr.creation,
+                    pr.modified,
+                    COALESCE(pr.per_billed, 0) AS per_billed,
+                    COALESCE(SUM(pri.qty), 0) AS total_qty,
+                    SUM(CASE WHEN COALESCE(pri.billed_amt, 0) > 0.01 THEN 1 ELSE 0 END) AS billed_line_count,
+                    MIN(COALESCE(pri.uom, pri.stock_uom, '')) AS uom
+                FROM `tabPurchase Receipt` pr
+                LEFT JOIN `tabPurchase Receipt Item` pri ON pri.parent = pr.name
+                WHERE pr.name IN %(names)s
+                GROUP BY pr.name, pr.docstatus, pr.status, pr.posting_date, pr.creation, pr.modified, pr.per_billed
+                ORDER BY pr.posting_date DESC, pr.name DESC
+            """
+        else:
+            sql = """
+                SELECT
+                    pr.name,
+                    pr.docstatus,
+                    pr.status,
+                    pr.posting_date AS doc_date,
+                    pr.creation,
+                    pr.modified,
+                    COALESCE(pr.per_billed, 0) AS per_billed,
+                    pr.supplier,
+                    COALESCE(pr.supplier_name, pr.supplier, '') AS supplier_name,
+                    COALESCE(pr.grand_total, 0) AS grand_total,
+                    COALESCE(SUM(pri.qty), 0) AS total_qty,
+                    SUM(CASE WHEN COALESCE(pri.billed_amt, 0) > 0.01 THEN 1 ELSE 0 END) AS billed_line_count,
+                    MIN(COALESCE(pri.uom, pri.stock_uom, '')) AS uom
+                FROM `tabPurchase Receipt` pr
+                LEFT JOIN `tabPurchase Receipt Item` pri ON pri.parent = pr.name
+                WHERE pr.name IN %(names)s
+                GROUP BY pr.name, pr.docstatus, pr.status, pr.posting_date, pr.creation, pr.modified, pr.per_billed, pr.supplier, pr.supplier_name, pr.grand_total
+                ORDER BY pr.posting_date DESC, pr.name DESC
+            """
+        rows = frappe.db.sql(sql, params, as_dict=True)
+        for r in rows:
+            ds = cint(r.get("docstatus") or 0)
+            total_qty = flt(r.get("total_qty") or 0.0)
+            uom = str(r.get("uom") or "").strip()
+            has_billed = cint(r.get("billed_line_count") or 0) > 0 or flt(r.get("per_billed") or 0.0) > 0.01
+            qty_txt = f"入库 {_format_timeline_qty(total_qty)}{uom}" if total_qty > 0 else ""
+            if ds == 0:
+                state, status_lbl = "draft", "草稿"
+            elif ds == 2:
+                state, status_lbl = "cancelled", "已作废"
+            elif flt(r.get("per_billed") or 0.0) >= 99.9 or r.get("status") == "Completed":
+                state, status_lbl = "done", "已入库开票"
+            elif has_billed:
+                state, status_lbl = "done", "已入库 · 部分开票"
+            else:
+                state, status_lbl = "done", "已入库"
+            entry = {
+                "doctype": stage_dt,
+                "name": r["name"],
+                "docstatus": ds,
+                "status_label": status_lbl,
+                "state": state,
+                "qty": flt(total_qty, 4),
+                "qty_summary": qty_txt,
+                "timestamp": str(r.get("doc_date") or r.get("modified") or "")[:16],
+                "clickable": bool(frappe.has_permission(stage_dt, "read", r["name"])),
+            }
+            if not redacted:
+                entry["supplier"] = r.get("supplier") or ""
+                entry["supplier_name"] = r.get("supplier_name") or r.get("supplier") or ""
+                entry["grand_total"] = flt(r.get("grand_total"), 2)
+                entry["amount"] = flt(r.get("grand_total"), 2)
+            docs.append(entry)
+
+    elif stage_dt == "Purchase Invoice":
+        if redacted:
+            sql = """
+                SELECT
+                    pi.name,
+                    pi.docstatus,
+                    pi.status,
+                    pi.posting_date AS doc_date,
+                    pi.creation,
+                    pi.modified,
+                    CASE WHEN COALESCE(pi.outstanding_amount, 0) <= 0.01 THEN 1 ELSE 0 END AS is_settled,
+                    CASE WHEN COALESCE(pi.outstanding_amount, 0) < COALESCE(pi.grand_total, 0) - 0.01 THEN 1 ELSE 0 END AS is_partly_paid,
+                    COALESCE(SUM(pii.qty), 0) AS total_qty,
+                    MIN(COALESCE(pii.uom, pii.stock_uom, '')) AS uom
+                FROM `tabPurchase Invoice` pi
+                LEFT JOIN `tabPurchase Invoice Item` pii ON pii.parent = pi.name
+                WHERE pi.name IN %(names)s
+                GROUP BY pi.name, pi.docstatus, pi.status, pi.posting_date, pi.creation, pi.modified
+                ORDER BY pi.posting_date DESC, pi.name DESC
+            """
+        else:
+            sql = """
+                SELECT
+                    pi.name,
+                    pi.docstatus,
+                    pi.status,
+                    pi.posting_date AS doc_date,
+                    pi.creation,
+                    pi.modified,
+                    pi.supplier,
+                    COALESCE(pi.supplier_name, pi.supplier, '') AS supplier_name,
+                    COALESCE(pi.grand_total, 0) AS grand_total,
+                    COALESCE(pi.outstanding_amount, 0) AS outstanding_amount,
+                    CASE WHEN COALESCE(pi.outstanding_amount, 0) <= 0.01 THEN 1 ELSE 0 END AS is_settled,
+                    CASE WHEN COALESCE(pi.outstanding_amount, 0) < COALESCE(pi.grand_total, 0) - 0.01 THEN 1 ELSE 0 END AS is_partly_paid,
+                    COALESCE(SUM(pii.qty), 0) AS total_qty,
+                    MIN(COALESCE(pii.uom, pii.stock_uom, '')) AS uom
+                FROM `tabPurchase Invoice` pi
+                LEFT JOIN `tabPurchase Invoice Item` pii ON pii.parent = pi.name
+                WHERE pi.name IN %(names)s
+                GROUP BY pi.name, pi.docstatus, pi.status, pi.posting_date, pi.creation, pi.modified, pi.supplier, pi.supplier_name, pi.grand_total, pi.outstanding_amount
+                ORDER BY pi.posting_date DESC, pi.name DESC
+            """
+        rows = frappe.db.sql(sql, params, as_dict=True)
+        for r in rows:
+            ds = cint(r.get("docstatus") or 0)
+            total_qty = flt(r.get("total_qty") or 0.0)
+            uom = str(r.get("uom") or "").strip()
+            qty_txt = f"开票 {_format_timeline_qty(total_qty)}{uom}" if total_qty > 0 else ""
+            if ds == 0:
+                state, status_lbl = "draft", "草稿"
+            elif ds == 2:
+                state, status_lbl = "cancelled", "已作废"
+            elif cint(r.get("is_settled") or 0) == 1:
+                state, status_lbl = "done", "已结清"
+            elif cint(r.get("is_partly_paid") or 0) == 1:
+                state, status_lbl = "active", "部分付款"
+            else:
+                state, status_lbl = "done", "已开票"
+            entry = {
+                "doctype": stage_dt,
+                "name": r["name"],
+                "docstatus": ds,
+                "status_label": status_lbl,
+                "state": state,
+                "qty": flt(total_qty, 4),
+                "qty_summary": qty_txt,
+                "timestamp": str(r.get("doc_date") or r.get("modified") or "")[:16],
+                "clickable": bool(frappe.has_permission(stage_dt, "read", r["name"])),
+            }
+            if not redacted:
+                entry["supplier"] = r.get("supplier") or ""
+                entry["supplier_name"] = r.get("supplier_name") or r.get("supplier") or ""
+                entry["grand_total"] = flt(r.get("grand_total"), 2)
+                entry["amount"] = flt(r.get("grand_total"), 2)
+                entry["outstanding_amount"] = flt(r.get("outstanding_amount"), 2)
+            docs.append(entry)
+
+    elif stage_dt == "Reimbursement Request":
+        if redacted:
+            sql = """
+                SELECT
+                    rr.name,
+                    rr.docstatus,
+                    rr.posting_date AS doc_date,
+                    rr.creation,
+                    rr.modified,
+                    rr.payment_status,
+                    CASE WHEN COALESCE(rr.outstanding_amount, 0) <= 0.01 THEN 1 ELSE 0 END AS is_settled,
+                    CASE WHEN COALESCE(rr.paid_amount, 0) > 0.01 THEN 1 ELSE 0 END AS is_partly_paid
+                FROM `tabReimbursement Request` rr
+                WHERE rr.name IN %(names)s
+                ORDER BY rr.posting_date DESC, rr.name DESC
+            """
+        else:
+            sql = """
+                SELECT
+                    rr.name,
+                    rr.docstatus,
+                    rr.posting_date AS doc_date,
+                    rr.creation,
+                    rr.modified,
+                    rr.payment_status,
+                    COALESCE(rr.total_amount, 0) AS total_amount,
+                    COALESCE(rr.outstanding_amount, 0) AS outstanding_amount,
+                    COALESCE(rr.paid_amount, 0) AS paid_amount,
+                    CASE WHEN COALESCE(rr.outstanding_amount, 0) <= 0.01 THEN 1 ELSE 0 END AS is_settled,
+                    CASE WHEN COALESCE(rr.paid_amount, 0) > 0.01 THEN 1 ELSE 0 END AS is_partly_paid
+                FROM `tabReimbursement Request` rr
+                WHERE rr.name IN %(names)s
+                ORDER BY rr.posting_date DESC, rr.name DESC
+            """
+        rows = frappe.db.sql(sql, params, as_dict=True)
+        for r in rows:
+            ds = cint(r.get("docstatus") or 0)
+            if ds == 0:
+                state, status_lbl = "draft", "草稿"
+            elif ds == 2:
+                state, status_lbl = "cancelled", "已作废"
+            elif cint(r.get("is_settled") or 0) == 1:
+                state, status_lbl = "done", "已结清"
+            elif cint(r.get("is_partly_paid") or 0) == 1:
+                state, status_lbl = "active", "部分付款"
+            else:
+                state, status_lbl = "active", "待付款"
+            entry = {
+                "doctype": stage_dt,
+                "name": r["name"],
+                "docstatus": ds,
+                "status_label": status_lbl,
+                "state": state,
+                "qty": 1.0,
+                "qty_summary": "整算 1 笔",
+                "timestamp": str(r.get("doc_date") or r.get("modified") or "")[:16],
+                "clickable": bool(frappe.has_permission(stage_dt, "read", r["name"])),
+            }
+            if not redacted:
+                entry["grand_total"] = flt(r.get("total_amount"), 2)
+                entry["amount"] = flt(r.get("total_amount"), 2)
+                entry["outstanding_amount"] = flt(r.get("outstanding_amount"), 2)
+                entry["paid_amount"] = flt(r.get("paid_amount"), 2)
+            docs.append(entry)
+
+    elif stage_dt == "Payment Entry":
+        if redacted:
+            sql = """
+                SELECT
+                    pe.name,
+                    pe.docstatus,
+                    pe.status,
+                    pe.posting_date AS doc_date,
+                    pe.creation,
+                    pe.modified
+                FROM `tabPayment Entry` pe
+                WHERE pe.name IN %(names)s
+                ORDER BY pe.posting_date DESC, pe.name DESC
+            """
+        else:
+            sql = """
+                SELECT
+                    pe.name,
+                    pe.docstatus,
+                    pe.status,
+                    pe.posting_date AS doc_date,
+                    pe.creation,
+                    pe.modified,
+                    pe.party,
+                    COALESCE(pe.party_name, pe.party, '') AS party_name,
+                    COALESCE(pe.paid_amount, 0) AS paid_amount
+                FROM `tabPayment Entry` pe
+                WHERE pe.name IN %(names)s
+                ORDER BY pe.posting_date DESC, pe.name DESC
+            """
+        rows = frappe.db.sql(sql, params, as_dict=True)
+        for r in rows:
+            ds = cint(r.get("docstatus") or 0)
+            if ds == 0:
+                state, status_lbl = "draft", "草稿"
+            elif ds == 2:
+                state, status_lbl = "cancelled", "已作废"
+            else:
+                state, status_lbl = "done", "已付款"
+            entry = {
+                "doctype": stage_dt,
+                "name": r["name"],
+                "docstatus": ds,
+                "status_label": status_lbl,
+                "state": state,
+                "qty": 1.0,
+                "qty_summary": "付款 1 笔" if ds == 1 else "草稿 1 笔",
+                "timestamp": str(r.get("doc_date") or r.get("modified") or "")[:16],
+                "clickable": bool(frappe.has_permission(stage_dt, "read", r["name"])),
+            }
+            if not redacted:
+                entry["party"] = r.get("party") or ""
+                entry["party_name"] = r.get("party_name") or r.get("party") or ""
+                entry["supplier"] = r.get("party") or ""
+                entry["supplier_name"] = r.get("party_name") or r.get("party") or ""
+                entry["paid_amount"] = flt(r.get("paid_amount"), 2)
+                entry["amount"] = flt(r.get("paid_amount"), 2)
+            docs.append(entry)
+
+    return docs
+
+
+def _build_doc_lifecycle_nodes(doc: Any, *, redacted: bool) -> list[dict[str, Any]]:
+    """Build single-document lifecycle trail stripping commercial edits when redacted."""
+    dt = doc.doctype
+    dn = doc.name
+    owner_name = frappe.db.get_value("User", doc.owner, "full_name") or doc.owner or "-"
+    modifier_name = frappe.db.get_value("User", doc.modified_by, "full_name") or doc.modified_by or "-"
+
+    nodes: list[dict[str, Any]] = [
+        {
+            "node_type": "create",
+            "action": "发起创建",
+            "label": "发起创建",
+            "user": doc.owner,
+            "user_fullname": owner_name,
+            "timestamp": str(doc.creation or "")[:16],
+            "summary": "发起建立单据",
+            "state": "done" if cint(doc.docstatus) >= 1 else "draft",
+        }
+    ]
+
+    comments = frappe.db.sql(
+        """
+        SELECT comment_type, content, owner, creation
+        FROM `tabComment`
+        WHERE reference_doctype = %s AND reference_name = %s
+          AND comment_type IN ('Created', 'Submitted', 'Cancelled', 'Edit', 'Comment', 'Workflow')
+        ORDER BY creation ASC
+        """,
+        (dt, dn),
+        as_dict=True,
+    )
+
+    has_submitted = False
+    has_cancelled = False
+    has_edit = False
+    for c in comments:
+        c_type = str(c.get("comment_type") or "")
+        c_content = str(c.get("content") or "").strip()
+        c_owner = c.get("owner") or ""
+        c_user = frappe.db.get_value("User", c_owner, "full_name") or c_owner or "-"
+        c_time = str(c.get("creation") or "")[:16]
+
+        if c_type == "Submitted":
+            has_submitted = True
+            nodes.append({
+                "node_type": "submit",
+                "action": "审批提交",
+                "label": "审批提交",
+                "user": c_owner,
+                "user_fullname": c_user,
+                "timestamp": c_time,
+                "summary": "单据已审批并过账生效",
+                "state": "done",
+            })
+        elif c_type == "Cancelled":
+            has_cancelled = True
+            nodes.append({
+                "node_type": "cancel",
+                "action": "冲销作废",
+                "label": "冲销作废",
+                "user": c_owner,
+                "user_fullname": c_user,
+                "timestamp": c_time,
+                "summary": "单据已冲销作废" if (redacted and _is_commercial_timeline_text(c_content)) else (c_content or "单据已冲销作废"),
+                "state": "cancelled",
+            })
+        elif c_type == "Edit" or "就地修改" in c_content:
+            if redacted and _is_commercial_timeline_text(c_content):
+                continue
+            has_edit = True
+            nodes.append({
+                "node_type": "edit",
+                "action": "单据变更",
+                "label": "单据变更",
+                "user": c_owner,
+                "user_fullname": c_user,
+                "timestamp": c_time,
+                "summary": c_content or "单据信息已更新",
+                "state": "active",
+            })
+        elif c_type in ("Comment", "Workflow") and c_content:
+            if redacted and _is_commercial_timeline_text(c_content):
+                continue
+            if not c_content.startswith("<div"):
+                nodes.append({
+                    "node_type": "comment",
+                    "action": "审批备注",
+                    "label": "审批备注",
+                    "user": c_owner,
+                    "user_fullname": c_user,
+                    "timestamp": c_time,
+                    "summary": c_content,
+                    "state": "active",
+                })
+
+    if cint(doc.docstatus) >= 1 and not has_submitted:
+        nodes.append({
+            "node_type": "submit",
+            "action": "审批提交",
+            "label": "审批提交",
+            "user": doc.modified_by,
+            "user_fullname": modifier_name,
+            "timestamp": str(doc.modified or "")[:16],
+            "summary": "单据已审批并过账生效",
+            "state": "done",
+        })
+
+    if cint(doc.docstatus) == 2 and not has_cancelled:
+        nodes.append({
+            "node_type": "cancel",
+            "action": "冲销作废",
+            "label": "冲销作废",
+            "user": doc.modified_by,
+            "user_fullname": modifier_name,
+            "timestamp": str(doc.modified or "")[:16],
+            "summary": "单据已冲销作废",
+            "state": "cancelled",
+        })
+
+    amended_from = str(doc.get("amended_from") or "").strip()
+    if amended_from:
+        nodes.append({
+            "node_type": "amend",
+            "action": "修订重开",
+            "label": "修订自",
+            "user": doc.owner,
+            "user_fullname": owner_name,
+            "timestamp": str(doc.creation or "")[:16],
+            "summary": f"修订自 {amended_from}",
+            "state": "active",
+        })
+
+    creation_ts = str(doc.creation or "")[:16]
+    modified_ts = str(doc.modified or "")[:16]
+    if creation_ts != modified_ts and not has_edit and cint(doc.docstatus) == 0:
+        nodes.append({
+            "node_type": "edit",
+            "action": "最近保存",
+            "label": "最近保存",
+            "user": doc.modified_by,
+            "user_fullname": modifier_name,
+            "timestamp": modified_ts,
+            "summary": "草稿信息已更新",
+            "state": "draft",
+        })
+
+    nodes.sort(key=lambda x: str(x.get("timestamp") or ""))
+    return nodes
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_document_p2p_timeline(doctype: str, name: str) -> dict[str, Any]:
+    """Return single-document lifecycle and 6-stage P2P progress with strict commercial redaction."""
+    dt = str(doctype or "").strip()
+    dn = str(name or "").strip()
+    if dt not in P2P_TIMELINE_DOCTYPES:
+        frappe.throw(_("不支持的时间线单据类型：{0}").format(dt or "(空)"), frappe.ValidationError)
+    if not dn or not frappe.db.exists(dt, dn):
+        frappe.throw(_("单据 {0} 不存在").format(dn or "(空)"), frappe.DoesNotExistError)
+
+    doc = frappe.get_doc(dt, dn)
+    assert_company_access(doc.company)
+    if not frappe.has_permission(dt, "read", doc):
+        frappe.throw(_("您没有查看该单据时间线的权限。"), frappe.PermissionError)
+
+    can_view_commercial = bool(can_view_procurement_commercial_info())
+    redacted = not can_view_commercial
+
+    doc_lifecycle = _build_doc_lifecycle_nodes(doc, redacted=redacted)
+    discovered = _discover_p2p_linked_docs(dt, dn, getattr(doc, "company", None))
+
+    p2p_stages: list[dict[str, Any]] = []
+    for stage_key, stage_label, stage_dt in P2P_STAGE_ORDER:
+        stage_docs = _fetch_p2p_stage_docs(
+            stage_dt,
+            discovered.get(stage_dt, []),
+            redacted=redacted,
+        )
+        if not stage_docs:
+            p2p_stages.append({
+                "stage_key": stage_key,
+                "label": stage_label,
+                "doctype": stage_dt,
+                "is_current": stage_dt == dt,
+                "status_label": "未开始",
+                "state": "pending",
+                "qty_summary": "",
+                "timestamp": "",
+                "docs": [],
+            })
+            continue
+
+        states = [d["state"] for d in stage_docs]
+        if all(s == "cancelled" for s in states):
+            stage_state = "cancelled"
+            stage_status = "已作废"
+        elif all(s == "draft" for s in states):
+            stage_state = "draft"
+            stage_status = "草稿"
+        elif all(s == "done" for s in states):
+            stage_state = "done"
+            stage_status = stage_docs[0]["status_label"]
+        else:
+            stage_state = "active"
+            stage_status = stage_docs[0]["status_label"]
+
+        if stage_dt in ("Reimbursement Request", "Payment Entry"):
+            qty_summary = f"{len(stage_docs)} 笔"
+        else:
+            total_stage_qty = sum(flt(d.get("qty") or 0.0) for d in stage_docs)
+            qty_summary = f"共 {len(stage_docs)} 单 · {_format_timeline_qty(total_stage_qty)}"
+
+        timestamps = sorted(str(d.get("timestamp") or "") for d in stage_docs if d.get("timestamp"))
+        latest_ts = timestamps[-1] if timestamps else ""
+
+        clean_docs = []
+        for d in stage_docs:
+            d_copy = {k: v for k, v in d.items() if k != "qty"}
+            clean_docs.append(d_copy)
+
+        p2p_stages.append({
+            "stage_key": stage_key,
+            "label": stage_label,
+            "doctype": stage_dt,
+            "is_current": stage_dt == dt,
+            "status_label": stage_status,
+            "state": stage_state,
+            "qty_summary": qty_summary,
+            "timestamp": latest_ts,
+            "docs": clean_docs,
+        })
+
+    payload: dict[str, Any] = {
+        "doctype": dt,
+        "name": dn,
+        "company": getattr(doc, "company", "") or "",
+        "can_view_commercial": can_view_commercial,
+        "redacted": redacted,
+        "doc_lifecycle": doc_lifecycle,
+        "p2p_stages": p2p_stages,
+    }
+    if redacted:
+        payload = _scrub_redacted_payload(payload)
+    return payload
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_p2p_doctype_list_stats(doctype: str, company: str | None = None) -> dict[str, Any]:
+    """Return permission-consistent summary counts (via frappe.get_list) for native P2P list views."""
+    dt = str(doctype or "").strip()
+    if dt not in P2P_TIMELINE_DOCTYPES:
+        frappe.throw(_("不支持的列表统计单据类型：{0}").format(dt or "(空)"), frappe.ValidationError)
+    if not frappe.has_permission(dt, "read"):
+        frappe.throw(_("权限不足：无法读取 {0} 列表统计。").format(dt), frappe.PermissionError)
+
+    req_company = str(company or "").strip()
+    filters: dict[str, Any] = {"docstatus": ["<", 2]}
+    if req_company and req_company not in ("All", "全部公司"):
+        assert_company_access(req_company)
+        filters["company"] = req_company
+        company_label = req_company
+    else:
+        allowed = get_allowed_companies()
+        if allowed is not None:
+            if not allowed:
+                can_view_commercial = bool(can_view_procurement_commercial_info())
+                empty_res: dict[str, Any] = {
+                    "doctype": dt,
+                    "company": "",
+                    "company_label": "全部公司",
+                    "total_count": 0,
+                    "draft_count": 0,
+                    "pending_count": 0,
+                    "can_view_commercial": can_view_commercial,
+                    "redacted": not can_view_commercial,
+                }
+                if can_view_commercial:
+                    empty_res["total_amount"] = 0.0
+                return empty_res
+            filters["company"] = ["in", sorted(allowed)]
+        company_label = "全部公司"
+
+    if dt == "Material Request":
+        filters["material_request_type"] = "Purchase"
+    elif dt == "Payment Entry":
+        filters["payment_type"] = "Pay"
+
+    can_view_commercial = bool(can_view_procurement_commercial_info())
+    fields = ["name", "docstatus", "status"]
+    if dt == "Purchase Receipt":
+        fields.append("per_billed")
+    elif dt in ("Purchase Invoice", "Reimbursement Request"):
+        fields.append("outstanding_amount")
+
+    if can_view_commercial:
+        if dt in ("Purchase Order", "Purchase Receipt", "Purchase Invoice"):
+            fields.append("grand_total")
+        elif dt == "Reimbursement Request":
+            fields.append("total_amount")
+        elif dt == "Payment Entry":
+            fields.append("paid_amount")
+
+    rows = frappe.get_list(dt, filters=filters, fields=fields, limit_page_length=0)
+
+    total_count = len(rows)
+    draft_count = sum(1 for r in rows if cint(r.get("docstatus") or 0) == 0)
+
+    pending_count = 0
+    for r in rows:
+        ds = cint(r.get("docstatus") or 0)
+        if ds != 1:
+            continue
+        status_str = str(r.get("status") or "").strip()
+        if dt == "Material Request" and status_str not in ("Stopped", "Cancelled", "Transfer", "Completed"):
+            pending_count += 1
+        elif dt == "Purchase Order" and status_str not in ("Closed", "Cancelled", "Delivered", "Completed"):
+            pending_count += 1
+        elif dt == "Purchase Receipt" and status_str not in ("Closed", "Cancelled", "Return Issued") and flt(r.get("per_billed") or 0.0) < 99.9:
+            pending_count += 1
+        elif dt in ("Purchase Invoice", "Reimbursement Request") and flt(r.get("outstanding_amount") or 0.0) > 0.01:
+            pending_count += 1
+
+    result: dict[str, Any] = {
+        "doctype": dt,
+        "company": req_company if (req_company and req_company not in ("All", "全部公司")) else "",
+        "company_label": company_label,
+        "total_count": total_count,
+        "draft_count": draft_count,
+        "pending_count": pending_count,
+        "can_view_commercial": can_view_commercial,
+        "redacted": not can_view_commercial,
+    }
+
+    if can_view_commercial:
+        if dt == "Material Request":
+            names = [r["name"] for r in rows if r.get("name")]
+            if names:
+                amt_row = frappe.db.sql(
+                    "SELECT COALESCE(SUM(amount), 0) FROM `tabMaterial Request Item` WHERE parent IN %s",
+                    (tuple(names),),
+                )
+                result["total_amount"] = flt(amt_row[0][0] if amt_row else 0.0, 2)
+            else:
+                result["total_amount"] = 0.0
+        elif dt in ("Purchase Order", "Purchase Receipt", "Purchase Invoice"):
+            result["total_amount"] = flt(sum(flt(r.get("grand_total") or 0.0) for r in rows), 2)
+        elif dt == "Reimbursement Request":
+            result["total_amount"] = flt(sum(flt(r.get("total_amount") or 0.0) for r in rows), 2)
+        elif dt == "Payment Entry":
+            result["total_amount"] = flt(sum(flt(r.get("paid_amount") or 0.0) for r in rows), 2)
+
+    return result
+

@@ -1312,3 +1312,49 @@
     color: var(--ashan-text-muted, #64748b);
     margin-bottom: 4px;
 }
+
+/* Per-Role PO/PR/PI if_owner & P2P Flags Drawers */
+.ashan-permission-center-page .pc-role-policy-note {
+    padding: 8px 10px;
+    border: 1px solid var(--ashan-border, #e2e8f0);
+    border-radius: var(--ashan-radius-sm, 6px);
+    background: var(--ashan-surface-subtle, #f8fafc);
+    color: var(--ashan-text-secondary, #334155);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.ashan-permission-center-page .pc-role-policy-list {
+    max-height: none;
+    gap: 8px;
+}
+
+.ashan-permission-center-page .pc-role-policy-card {
+    padding: 9px 11px;
+    border: 1px solid var(--ashan-border, #e2e8f0);
+    border-radius: var(--ashan-radius-sm, 6px);
+    background: var(--ashan-surface, #ffffff);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+}
+
+.ashan-permission-center-page .pc-role-policy-card.is-restricted {
+    border-color: var(--ashan-color-amber-200, #fde68a);
+    background: var(--ashan-color-amber-50, #fffbeb);
+}
+
+.ashan-permission-center-page .pc-role-policy-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.ashan-permission-center-page .pc-role-policy-checks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}

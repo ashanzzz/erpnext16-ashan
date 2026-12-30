@@ -6,6 +6,9 @@ share the same routing policy without importing UI or session state.
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 
 ROLE_HOME_PAGE = {
     "System Manager": "desk/Workspaces/Home",
@@ -47,40 +50,123 @@ DEFAULT_PROCUREMENT_P2P_FLAGS: dict[str, bool] = {
     "stage_gr_return": False,
     "stage_pi_center_split": False,
     "stage_rr_pay_split": False,
+    "native_mr": False,
+    "native_po": False,
+    "native_pr": False,
+    "native_pi": False,
+    "native_rr": False,
+    "native_pe": False,
 }
+
+
+def _parse_flag_payload(raw_flags: Any) -> dict[str, Any]:
+    """Parse raw feature flag input from dict or JSON string safely."""
+    if isinstance(raw_flags, dict):
+        return raw_flags
+    if isinstance(raw_flags, str) and raw_flags.strip():
+        try:
+            parsed = json.loads(raw_flags)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
 
 
 def get_procurement_p2p_flags(raw_flags=None) -> dict[str, bool]:
     """Return merged P2P feature flags with safe False defaults for instant rollback."""
     flags = dict(DEFAULT_PROCUREMENT_P2P_FLAGS)
-    if isinstance(raw_flags, dict):
-        for key in flags:
-            if key in raw_flags:
-                val = raw_flags[key]
-                if isinstance(val, str):
-                    flags[key] = val.strip().lower() in {"1", "true", "yes", "on"}
-                else:
-                    flags[key] = bool(val)
+    parsed = _parse_flag_payload(raw_flags)
+    for key in flags:
+        if key in parsed:
+            val = parsed[key]
+            if isinstance(val, str):
+                flags[key] = val.strip().lower() in {"1", "true", "yes", "on"}
+            else:
+                flags[key] = bool(val)
     return flags
 
 
-def resolve_procurement_stage_route(stage_key: str, raw_flags=None) -> list[str]:
+def get_effective_procurement_p2p_flags() -> dict[str, bool]:
+    """Merge default flags -> site config -> DB default without requiring live DB."""
+    merged: dict[str, Any] = dict(DEFAULT_PROCUREMENT_P2P_FLAGS)
+    try:
+        import frappe
+    except Exception:
+        return get_procurement_p2p_flags(merged)
+
+    conf = getattr(frappe, "conf", None)
+    if conf is not None:
+        try:
+            raw_conf = (
+                conf.get("ashan_procurement_p2p_flags")
+                if hasattr(conf, "get")
+                else getattr(conf, "ashan_procurement_p2p_flags", None)
+            )
+            merged.update(_parse_flag_payload(raw_conf))
+        except Exception:
+            pass
+
+    db = getattr(frappe, "db", None)
+    if db is not None and callable(getattr(db, "get_default", None)):
+        try:
+            raw_db = db.get_default("ashan_procurement_p2p_flags")
+            merged.update(_parse_flag_payload(raw_db))
+        except Exception:
+            pass
+
+    return get_procurement_p2p_flags(merged)
+
+
+def resolve_procurement_stage_route(stage_key: str, raw_flags=None, *, flags=None) -> list[Any]:
     """Resolve Desk route parts for one procurement stage based on active P2P feature flags."""
-    flags = get_procurement_p2p_flags(raw_flags)
+    resolved = get_procurement_p2p_flags(flags if flags is not None else raw_flags)
     key = str(stage_key or "").strip().lower()
-    mapping = {
-        "mr": ["material-request-workbench"],
-        "item_to_mr": ["material-request-workbench"],
-        "po": ["purchase-order-workbench"] if flags["stage_po_workbench"] else ["procurement-execution-workbench", "mr_to_po"],
-        "mr_to_po": ["purchase-order-workbench"] if flags["stage_po_workbench"] else ["procurement-execution-workbench", "mr_to_po"],
-        "pr": ["material-receipt-workbench"],
-        "po_to_pr": ["material-receipt-workbench"],
-        "pi": ["purchase-invoice-center"] if flags["stage_pi_center_split"] else ["procurement-execution-workbench", "pr_to_pi"],
-        "pr_to_pi": ["purchase-invoice-center"] if flags["stage_pi_center_split"] else ["procurement-execution-workbench", "pr_to_pi"],
-        "rr": ["reimbursement-picker"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_rr"],
-        "pi_to_rr": ["reimbursement-picker"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_rr"],
-        "pe": ["payment-entry-workbench"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_pay"],
-        "pi_to_pay": ["payment-entry-workbench"] if flags["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_pay"],
+    mapping: dict[str, list[Any]] = {
+        "mr": ["List", "Material Request"] if resolved["native_mr"] else ["material-request-workbench"],
+        "item_to_mr": ["List", "Material Request"] if resolved["native_mr"] else ["material-request-workbench"],
+        "po": (
+            ["List", "Purchase Order"]
+            if resolved["native_po"]
+            else (["purchase-order-workbench"] if resolved["stage_po_workbench"] else ["procurement-execution-workbench", "mr_to_po"])
+        ),
+        "mr_to_po": (
+            ["List", "Purchase Order"]
+            if resolved["native_po"]
+            else (["purchase-order-workbench"] if resolved["stage_po_workbench"] else ["procurement-execution-workbench", "mr_to_po"])
+        ),
+        "pr": ["List", "Purchase Receipt"] if resolved["native_pr"] else ["material-receipt-workbench"],
+        "po_to_pr": ["List", "Purchase Receipt"] if resolved["native_pr"] else ["material-receipt-workbench"],
+        "pi": (
+            ["List", "Purchase Invoice"]
+            if resolved["native_pi"]
+            else (["purchase-invoice-center"] if resolved["stage_pi_center_split"] else ["procurement-execution-workbench", "pr_to_pi"])
+        ),
+        "pr_to_pi": (
+            ["List", "Purchase Invoice"]
+            if resolved["native_pi"]
+            else (["purchase-invoice-center"] if resolved["stage_pi_center_split"] else ["procurement-execution-workbench", "pr_to_pi"])
+        ),
+        "rr": (
+            ["List", "Reimbursement Request"]
+            if resolved["native_rr"]
+            else (["reimbursement-picker"] if resolved["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_rr"])
+        ),
+        "pi_to_rr": (
+            ["List", "Reimbursement Request"]
+            if resolved["native_rr"]
+            else (["reimbursement-picker"] if resolved["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_rr"])
+        ),
+        "pe": (
+            ["List", "Payment Entry", {"payment_type": "Pay"}]
+            if resolved["native_pe"]
+            else (["payment-entry-workbench"] if resolved["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_pay"])
+        ),
+        "pi_to_pay": (
+            ["List", "Payment Entry", {"payment_type": "Pay"}]
+            if resolved["native_pe"]
+            else (["payment-entry-workbench"] if resolved["stage_rr_pay_split"] else ["procurement-execution-workbench", "pi_to_pay"])
+        ),
         "monthly": ["monthly-settlement-picker"],
         "reim": ["reimbursement-picker"],
         "wire": ["wire-transfer-picker"],

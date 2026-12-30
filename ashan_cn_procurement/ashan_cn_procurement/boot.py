@@ -5,6 +5,7 @@ from __future__ import annotations
 import frappe
 
 from ashan_cn_procurement.navigation_config import (
+    get_effective_procurement_p2p_flags,
     get_procurement_p2p_flags,
     resolve_login_home_route,
 )
@@ -84,6 +85,65 @@ COMPANY_SPECIFIC_PAGES = {
     "jizhong-hr-salary-workbench": "天津吉众科技有限公司",
 }
 
+NATIVE_P2P_PAGE_REWRITES: dict[str, tuple[str, str, str, str | None]] = {
+    "material-request-workbench": ("native_mr", "Material Request", "物料申请", None),
+    "procurement-execution-workbench": ("native_po", "Purchase Order", "采购订单", None),
+    "purchase-order-workbench": ("native_po", "Purchase Order", "采购订单", None),
+    "material-receipt-workbench": ("native_pr", "Purchase Receipt", "收货入库", None),
+    "purchase-invoice-center": ("native_pi", "Purchase Invoice", "采购发票", None),
+    "reimbursement-picker": ("native_rr", "Reimbursement Request", "整算申请", None),
+    "payment-entry-workbench": (
+        "native_pe",
+        "Payment Entry",
+        "付款凭证",
+        '[["Payment Entry","payment_type","=","Pay"]]',
+    ),
+}
+
+NATIVE_DOCTYPE_LEGACY_PAGES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "Material Request": ("native_mr", ("material-request-workbench",)),
+    "Purchase Order": ("native_po", ("purchase-order-workbench", "procurement-execution-workbench")),
+    "Purchase Receipt": ("native_pr", ("material-receipt-workbench",)),
+    "Purchase Invoice": ("native_pi", ("purchase-invoice-center", "procurement-execution-workbench")),
+    "Reimbursement Request": ("native_rr", ("reimbursement-picker",)),
+    "Payment Entry": ("native_pe", ("payment-entry-workbench", "procurement-execution-workbench")),
+}
+
+
+def _is_pay_payment_entry_item(item: dict) -> bool:
+    """Distinguish procurement Pay Payment Entry from Sales收付款凭证."""
+    if str(item.get("link_type") or "") != "DocType" or str(item.get("link_to") or "").strip() != "Payment Entry":
+        return False
+    filters_text = str(item.get("filters") or "")
+    label = str(item.get("label") or "").strip()
+    return '"Pay"' in filters_text or "payment_type=Pay" in filters_text or label == "付款凭证"
+
+
+def _rewrite_p2p_sidebar_item(item: dict, p2p_flags: dict[str, bool]) -> dict:
+    """Rewrite legacy P2P workbench sidebar entries to native DocType views when enabled."""
+    link_type = str(item.get("link_type") or "")
+    link_to = str(item.get("link_to") or "").strip()
+    if link_type == "Page" and link_to in NATIVE_P2P_PAGE_REWRITES:
+        flag_key, doctype_name, label, filters_json = NATIVE_P2P_PAGE_REWRITES[link_to]
+        if p2p_flags.get(flag_key):
+            rewritten = dict(item)
+            rewritten["link_type"] = "DocType"
+            rewritten["link_to"] = doctype_name
+            rewritten["label"] = label
+            rewritten.pop("url", None)
+            rewritten.pop("route", None)
+            if filters_json:
+                rewritten["filters"] = filters_json
+            else:
+                rewritten.pop("filters", None)
+            return rewritten
+    if link_type == "DocType" and link_to == "Payment Entry" and _is_pay_payment_entry_item(item):
+        if p2p_flags.get("native_pe") and not item.get("filters"):
+            rewritten = dict(item)
+            rewritten["filters"] = '[["Payment Entry","payment_type","=","Pay"]]'
+            return rewritten
+    return item
+
 
 def _is_company_allowed_for_item(user: str, target_company: str) -> bool:
     """Ensure company-bound sidebar entries stay hidden when user lacks that company scope."""
@@ -102,13 +162,21 @@ def _can_read_any(doctypes: tuple[str, ...]) -> bool:
     )
 
 
-def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_route: str) -> bool:
+def _can_view_sidebar_item(
+    item: dict,
+    user: str,
+    is_system_manager: bool,
+    home_route: str,
+    *,
+    p2p_flags: dict[str, bool] | None = None,
+) -> bool:
     """Determine if one workspace sidebar item should be visible to the current user."""
     if is_system_manager:
         return True
 
     link_type = str(item.get("link_type") or "")
     link_to = str(item.get("link_to") or "").strip()
+    active_flags = p2p_flags if p2p_flags is not None else get_effective_procurement_p2p_flags()
 
     if link_type == "Workspace":
         # Dedicated single-module operators (e.g. Oil Card Operator landing on oil-card-ledger)
@@ -120,10 +188,9 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
     if link_type == "Page":
         if link_to == "permission-center":
             return is_system_manager
-        p2p_flags = get_procurement_p2p_flags(getattr(frappe, "conf", None) and frappe.conf.get("ashan_procurement_p2p_flags"))
-        if link_to == "purchase-order-workbench" and not p2p_flags["stage_po_workbench"]:
+        if link_to == "purchase-order-workbench" and not active_flags.get("stage_po_workbench"):
             return False
-        if link_to == "payment-entry-workbench" and not p2p_flags["stage_rr_pay_split"]:
+        if link_to == "payment-entry-workbench" and not active_flags.get("stage_rr_pay_split"):
             return False
         from ashan_cn_procurement.services.authorization_service import (
             can_access_page,
@@ -154,9 +221,22 @@ def _can_view_sidebar_item(item: dict, user: str, is_system_manager: bool, home_
         return True
 
     if link_type == "DocType" and link_to:
-        if not (frappe.db.exists("DocType", link_to) and frappe.has_permission(link_to, "read")):
-            return False
         filters_text = str(item.get("filters") or "")
+        has_dt_read = bool(frappe.db.exists("DocType", link_to) and frappe.has_permission(link_to, "read"))
+        if not has_dt_read:
+            native_entry = NATIVE_DOCTYPE_LEGACY_PAGES.get(link_to)
+            if not native_entry:
+                return False
+            flag_key, legacy_pages = native_entry
+            if not (
+                active_flags.get(flag_key)
+                and (link_to != "Payment Entry" or _is_pay_payment_entry_item(item))
+            ):
+                return False
+            from ashan_cn_procurement.services.authorization_service import can_access_page
+
+            if not any(can_access_page(page_name, "read", user=user) for page_name in legacy_pages):
+                return False
         if "%祺富%" in filters_text and not _is_company_allowed_for_item(user, "天津祺富机械加工有限公司"):
             return False
         if "%吉众%" in filters_text and not _is_company_allowed_for_item(user, "天津吉众科技有限公司"):
@@ -228,8 +308,10 @@ def _process_business_sidebar(
     user: str,
     is_system_manager: bool,
     home_route: str,
+    p2p_flags: dict[str, bool] | None = None,
 ) -> bool:
     """Filter and normalize one business sidebar payload in place."""
+    active_flags = p2p_flags if p2p_flags is not None else get_effective_procurement_p2p_flags()
     is_business_sidebar = (
         sidebar_name.lower() in BUSINESS_SIDEBAR_NAMES
         or str(sidebar.get("module") or "").lower() == "ashan cn procurement"
@@ -245,6 +327,12 @@ def _process_business_sidebar(
         or "lease-settlement-workbench" in str(item.get("url", ""))
         for item in items
     )
+    has_reimbursement_picker = any(
+        str(item.get("link_to", "")).strip() == "reimbursement-picker"
+        for item in items
+    )
+    has_pay_payment_entry = any(_is_pay_payment_entry_item(item) for item in items)
+    seen_native_doctypes: set[str] = set()
 
     for item in items:
         link_to = str(item.get("link_to", ""))
@@ -265,12 +353,54 @@ def _process_business_sidebar(
         ):
             continue
 
+        # When native_rr is enabled, keep only the main P2P entry under 采购与报销
+        # and deduplicate 财税与结算 -> 整算单据.
+        if (
+            is_business_sidebar
+            and active_flags.get("native_rr")
+            and has_reimbursement_picker
+            and item.get("link_type") == "DocType"
+            and link_to.strip() == "Reimbursement Request"
+        ):
+            continue
+
+        if (
+            is_business_sidebar
+            and active_flags.get("native_pe")
+            and has_pay_payment_entry
+            and item.get("link_type") == "Page"
+            and link_to.strip() == "payment-entry-workbench"
+        ):
+            continue
+
+        if is_business_sidebar:
+            item = _rewrite_p2p_sidebar_item(item, active_flags)
+            link_to = str(item.get("link_to", ""))
+            url = str(item.get("url", ""))
+            if (
+                item.get("link_type") == "DocType"
+                and link_to in {"Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"}
+                and link_to in seen_native_doctypes
+            ):
+                continue
+            if item.get("link_type") == "DocType" and link_to in {
+                "Material Request",
+                "Purchase Order",
+                "Purchase Receipt",
+                "Purchase Invoice",
+            }:
+                seen_native_doctypes.add(link_to)
+
         if not is_system_manager and is_business_sidebar:
             if item.get("label") == SYSTEM_MANAGEMENT_LABEL or url in SYSTEM_MANAGEMENT_URLS:
                 continue
 
         if is_business_sidebar and not _can_view_sidebar_item(
-            item, user=user, is_system_manager=is_system_manager, home_route=home_route
+            item,
+            user=user,
+            is_system_manager=is_system_manager,
+            home_route=home_route,
+            p2p_flags=active_flags,
         ):
             continue
 
@@ -310,20 +440,21 @@ def boot_session(bootinfo):
     roles = frappe.get_roles(user) if user else []
     is_system_manager = user == "Administrator" or "System Manager" in roles
     home_route = resolve_login_home_route(roles, user=user)
+    p2p_flags = get_effective_procurement_p2p_flags()
 
     bootinfo.ashan_is_system_manager = is_system_manager
     bootinfo.ashan_home_route = home_route
-    bootinfo.ashan_procurement_p2p_flags = get_procurement_p2p_flags(
-        getattr(frappe, "conf", None) and frappe.conf.get("ashan_procurement_p2p_flags")
-    )
-    from ashan_cn_procurement.services.authorization_service import (
-        can_manage_bill_folding,
-        can_view_confidential_expenses,
-        get_user_all_page_capabilities,
-    )
-    bootinfo.ashan_can_manage_bill_folding = can_manage_bill_folding(user)
-    bootinfo.ashan_can_view_confidential = can_view_confidential_expenses(user)
-    bootinfo.ashan_page_capabilities = get_user_all_page_capabilities(user)
+    bootinfo.ashan_procurement_p2p_flags = p2p_flags
+    from ashan_cn_procurement.services import authorization_service
+
+    bootinfo.ashan_can_manage_bill_folding = authorization_service.can_manage_bill_folding(user)
+    bootinfo.ashan_can_view_confidential = authorization_service.can_view_confidential_expenses(user)
+    bootinfo.ashan_page_capabilities = authorization_service.get_user_all_page_capabilities(user)
+    try:
+        commercial_fn = getattr(authorization_service, "can_view_procurement_commercial_info", None)
+        bootinfo.ashan_can_view_commercial = bool(commercial_fn(user)) if callable(commercial_fn) else True
+    except Exception:
+        bootinfo.ashan_can_view_commercial = True
 
     if user and user != "Guest":
         from ashan_cn_procurement.services.work_context_service import get_work_context
@@ -346,6 +477,7 @@ def boot_session(bootinfo):
             user=user,
             is_system_manager=is_system_manager,
             home_route=home_route,
+            p2p_flags=p2p_flags,
         )
         if is_business_sidebar and not any(
             item.get("type") == "Link" for item in (sidebar.get("items") or [])
@@ -361,4 +493,5 @@ def boot_session(bootinfo):
             user=user,
             is_system_manager=is_system_manager,
             home_route=home_route,
+            p2p_flags=p2p_flags,
         )

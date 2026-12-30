@@ -29,6 +29,11 @@
         "monthly-closing-center": "monthly-closing-center",
         "reimbursement-picker": "reimbursement-picker",
     };
+    const NATIVE_KPI_ROUTES = {
+        "material-request": "material-request-workbench",
+        "purchase-order": "procurement-execution-workbench",
+        "purchase-receipt": "material-receipt-workbench",
+    };
 
     let scheduledFrame = 0;
     let observer = null;
@@ -139,7 +144,104 @@
         return Array.from(tokens).filter(Boolean);
     }
 
-    function anchorScore(anchor, tokens) {
+    function anchorLabel(anchor) {
+        return String(
+            anchor?.querySelector?.(".sidebar-item-label")?.textContent
+            || anchor?.textContent
+            || ""
+        ).replace(/^[*•·\s]+/, "").trim();
+    }
+
+    function isPayPaymentEntryAnchor(anchor, section) {
+        const rawHref = String(anchor?.getAttribute?.("href") || "");
+        const href = normalizeHref(rawHref);
+        if (href === "payment-entry-workbench" || href.includes("payment-entry-workbench")) {
+            return true;
+        }
+        if (href !== "payment-entry" && !href.endsWith("/payment-entry")) {
+            return false;
+        }
+        const label = anchorLabel(anchor);
+        const secId = section ? sectionId(section) : sectionId(anchor?.closest?.(".section-item"));
+        if (secId.includes("销售") || label.includes("收付款")) {
+            return false;
+        }
+        const hasPayFilter = /payment_type\s*=\s*Pay/i.test(rawHref)
+            || /"payment_type"\s*,\s*"="\s*,\s*"Pay"/i.test(rawHref)
+            || /payment_type/i.test(String(anchor?.dataset?.filters || ""));
+        return hasPayFilter || label === "付款凭证" || secId.includes("财税与结算");
+    }
+
+    function isSalesPaymentEntryAnchor(anchor, section) {
+        const rawHref = String(anchor?.getAttribute?.("href") || "");
+        const href = normalizeHref(rawHref);
+        if (href !== "payment-entry" && !href.endsWith("/payment-entry")) {
+            return false;
+        }
+        const label = anchorLabel(anchor);
+        const secId = section ? sectionId(section) : sectionId(anchor?.closest?.(".section-item"));
+        return secId.includes("销售") || label.includes("收付款");
+    }
+
+    function isPayPaymentRouteActive() {
+        const route = window.frappe?.get_route?.() || [];
+        const routeObj = route[2] && typeof route[2] === "object" ? route[2] : null;
+        if (routeObj?.payment_type === "Pay") return true;
+        if (window.frappe?.route_options?.payment_type === "Pay") return true;
+        if (/payment_type=Pay/i.test(String(window.location?.search || ""))) return true;
+        const listFilters = window.cur_list?.doctype === "Payment Entry"
+            ? (window.cur_list?.filter_area?.get?.() || [])
+            : [];
+        return Array.isArray(listFilters) && listFilters.some(
+            (flt) => Array.isArray(flt) && flt[1] === "payment_type" && flt[3] === "Pay"
+        );
+    }
+
+    function resolveKpiCountForAnchor(anchor, section, kpis) {
+        if (!anchor || !kpis) return 0;
+        const href = normalizeHref(anchor.getAttribute("href"));
+        if (!href) return 0;
+
+        if (isSalesPaymentEntryAnchor(anchor, section)) {
+            return 0;
+        }
+        if (isPayPaymentEntryAnchor(anchor, section)) {
+            const rawPay = kpis["payment-entry-pay"] ?? kpis["payment-entry-workbench"] ?? kpis["payment-entry"] ?? 0;
+            return Number(rawPay || 0);
+        }
+
+        const directKey = Object.keys(KPI_ROUTES).find((key) => href === key || href.includes(key));
+        if (directKey) {
+            return Number(kpis[KPI_ROUTES[directKey]] || 0);
+        }
+
+        if (Object.prototype.hasOwnProperty.call(NATIVE_KPI_ROUTES, href)) {
+            return Number(kpis[NATIVE_KPI_ROUTES[href]] || 0);
+        }
+
+        if (href === "reimbursement-request") {
+            const nativeRr = Boolean(window.frappe?.boot?.ashan_procurement_p2p_flags?.native_rr);
+            if (nativeRr || anchorLabel(anchor) === "整算申请") {
+                return Number(kpis["reimbursement-picker"] || 0);
+            }
+        }
+        return 0;
+    }
+
+    function applyAnchorRouteOptions(anchor, section) {
+        if (!window.frappe) return;
+        const company = sectionCompany(section);
+        if (company) {
+            frappe.route_options = Object.assign({}, frappe.route_options || {}, { company });
+        }
+        if (isPayPaymentEntryAnchor(anchor, section)) {
+            frappe.route_options = Object.assign({}, frappe.route_options || {}, { payment_type: "Pay" });
+        } else if (isSalesPaymentEntryAnchor(anchor, section) && frappe.route_options?.payment_type === "Pay") {
+            delete frappe.route_options.payment_type;
+        }
+    }
+
+    function anchorScore(anchor, tokens, section) {
         const href = normalizeHref(anchor?.getAttribute("href"));
         if (!href) return 0;
         let score = 0;
@@ -148,6 +250,14 @@
             else if (href.endsWith(`/${token}`) || token.endsWith(`/${href}`)) score = Math.max(score, 80);
             else if (href.includes(token) || token.includes(href)) score = Math.max(score, 50);
         });
+        if (score >= 100 && (href === "payment-entry" || href.endsWith("/payment-entry"))) {
+            const payActive = isPayPaymentRouteActive();
+            if (payActive && isPayPaymentEntryAnchor(anchor, section)) {
+                score = 120;
+            } else if (!payActive && isSalesPaymentEntryAnchor(anchor, section)) {
+                score = 120;
+            }
+        }
         return score;
     }
 
@@ -170,7 +280,7 @@
             .map((section) => {
                 const score = Array.from(
                     section.querySelectorAll(":scope > .sidebar-child-item a[href]")
-                ).reduce((best, anchor) => Math.max(best, anchorScore(anchor, tokens)), 0);
+                ).reduce((best, anchor) => Math.max(best, anchorScore(anchor, tokens, section)), 0);
                 return { section, id: sectionId(section), score };
             })
             .filter((entry) => entry.score > 0)
@@ -375,7 +485,7 @@
         let bestScore = 0;
 
         scope.querySelectorAll(".sidebar-child-item .standard-sidebar-item").forEach((row) => {
-            const score = anchorScore(row.querySelector("a[href]"), tokens);
+            const score = anchorScore(row.querySelector("a[href]"), tokens, scope);
             if (score > bestScore) {
                 bestScore = score;
                 bestRow = row;
@@ -491,33 +601,25 @@
     function renderKpis(sidebar, kpis) {
         if (!sidebar || !kpis) return;
 
-        sidebar.querySelectorAll(".sidebar-child-item a[href]").forEach((anchor) => {
-            const href = normalizeHref(anchor.getAttribute("href"));
-            const route = Object.keys(KPI_ROUTES).find((key) => href.includes(key));
-            const count = route ? Number(kpis[KPI_ROUTES[route]] || 0) : 0;
-            let badge = anchor.querySelector(".ashan-sidebar-count-badge");
-
-            if (count > 0) {
-                if (!badge) {
-                    badge = document.createElement("span");
-                    badge.className = "ashan-sidebar-count-badge";
-                    anchor.appendChild(badge);
-                }
-                badge.textContent = count > 99 ? "99+" : String(count);
-                badge.setAttribute("aria-label", `${count} 项待处理`);
-                badge.setAttribute("title", `${count} 项待处理`);
-            } else {
-                badge?.remove();
-            }
-        });
-
         sections(sidebar).forEach((section) => {
             let sectionTotal = 0;
             section.querySelectorAll(".sidebar-child-item a[href]").forEach((anchor) => {
-                const href = normalizeHref(anchor.getAttribute("href"));
-                const route = Object.keys(KPI_ROUTES).find((key) => href.includes(key));
-                const count = route ? Number(kpis[KPI_ROUTES[route]] || 0) : 0;
+                const count = resolveKpiCountForAnchor(anchor, section, kpis);
                 sectionTotal += count;
+                let badge = anchor.querySelector(".ashan-sidebar-count-badge");
+
+                if (count > 0) {
+                    if (!badge) {
+                        badge = document.createElement("span");
+                        badge.className = "ashan-sidebar-count-badge";
+                        anchor.appendChild(badge);
+                    }
+                    badge.textContent = count > 99 ? "99+" : String(count);
+                    badge.setAttribute("aria-label", `${count} 项待处理`);
+                    badge.setAttribute("title", `${count} 项待处理`);
+                } else {
+                    badge?.remove();
+                }
             });
 
             const trigger = section.querySelector(":scope > .standard-sidebar-item .item-anchor");
@@ -836,10 +938,7 @@
             }
 
             link.addEventListener("click", () => {
-                const company = sectionCompany(section);
-                if (company && window.frappe) {
-                    frappe.route_options = Object.assign({}, frappe.route_options || {}, { company });
-                }
+                applyAnchorRouteOptions(srcAnchor, section);
             });
             flyout.appendChild(link);
         });
@@ -931,10 +1030,7 @@
 
             const id = sectionId(section);
             setSectionOpen(sidebar, id);
-            const company = sectionCompany(section);
-            if (company && window.frappe) {
-                frappe.route_options = Object.assign({}, frappe.route_options || {}, { company });
-            }
+            applyAnchorRouteOptions(anchor, section);
         }, true);
 
         document.addEventListener("mouseover", (event) => {

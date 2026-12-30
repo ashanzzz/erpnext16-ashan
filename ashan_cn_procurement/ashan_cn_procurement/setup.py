@@ -6,6 +6,7 @@ import frappe
 from frappe.permissions import setup_custom_perms
 from ashan_cn_procurement.services.authorization_service import (
 	MODULE_ACCESS_MODEL,
+	ensure_p2p_baseline_permissions,
 	resync_all_active_permission_groups,
 )
 
@@ -17,6 +18,8 @@ def after_migrate():
 	migrate_legacy_module_role_assignments()
 	cleanup_deprecated_roles()
 	setup_doctype_and_page_permissions()
+	ensure_p2p_baseline_permissions()
+	setup_material_request_commercial_permlevel()
 	setup_procurement_custom_biz_mode()
 	setup_vehicle_custom_fields()
 	setup_document_details_custom_fields()
@@ -312,6 +315,16 @@ def setup_stock_restricted_custom_fields():
 				"insert_after": "supplier",
 				"default": "0",
 				"description": "勾选或由受限采购订单流转后，仅限高权限授权人员可见。"
+			}
+		],
+		"Payment Entry": [
+			{
+				"fieldname": "custom_is_restricted_doc",
+				"label": "高权限受限单据",
+				"fieldtype": "Check",
+				"insert_after": "party",
+				"default": "0",
+				"description": "勾选或关联受限采购发票、报销单据后，仅限高权限授权人员可见。"
 			}
 		],
 		"Stock Entry": [
@@ -1314,6 +1327,63 @@ def setup_rate_precision_property_setters():
 			frappe.clear_cache(doctype=doctype_name)
 	except Exception as e:
 		frappe.logger("setup").warning(f"Setup rate precision property setters failed: {e}")
+
+
+def setup_material_request_commercial_permlevel():
+	"""Protect Material Request Item rate/amount with permlevel=1 for commercial roles only."""
+	try:
+		if not frappe.db.exists("DocType", "Material Request Item") or not frappe.db.exists("DocType", "Material Request"):
+			return
+
+		for fieldname in ("rate", "amount"):
+			frappe.make_property_setter(
+				{
+					"doctype": "Material Request Item",
+					"fieldname": fieldname,
+					"property": "permlevel",
+					"value": "1",
+					"property_type": "Int",
+				},
+				validate_fields_for_doctype=False,
+			)
+
+		if not frappe.db.exists("Custom DocPerm", {"parent": "Material Request"}):
+			setup_custom_perms("Material Request")
+
+		commercial_roles = (
+			"System Manager",
+			"Purchase Manager",
+			"Purchase User",
+			"Accounts Manager",
+			"Accounts User",
+		)
+		for role_name in commercial_roles:
+			existing_name = frappe.db.get_value(
+				"Custom DocPerm",
+				{"parent": "Material Request", "role": role_name, "permlevel": 1},
+				"name",
+			)
+			if existing_name:
+				dp = frappe.get_doc("Custom DocPerm", existing_name)
+				if int(dp.read or 0) != 1 or int(dp.write or 0) != 1:
+					dp.read = 1
+					dp.write = 1
+					dp.save()
+			else:
+				dp = frappe.new_doc("Custom DocPerm")
+				dp.parent = "Material Request"
+				dp.parenttype = "DocType"
+				dp.parentfield = "permissions"
+				dp.role = role_name
+				dp.permlevel = 1
+				dp.read = 1
+				dp.write = 1
+				dp.insert()
+
+		frappe.clear_cache(doctype="Material Request")
+		frappe.clear_cache(doctype="Material Request Item")
+	except Exception as e:
+		frappe.logger("setup").warning(f"Setup Material Request commercial permlevel failed: {e}")
 
 
 def setup_default_print_templates():
