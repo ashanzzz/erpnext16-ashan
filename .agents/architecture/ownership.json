@@ -51,7 +51,8 @@
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/purchase_invoice_center/**",
         "ashan_cn_procurement/ashan_cn_procurement/ashan_cn_procurement/page/payment_entry_workbench/**",
         "ashan_cn_procurement/ashan_cn_procurement/public/js/*purchase*.js",
-        "ashan_cn_procurement/ashan_cn_procurement/public/js/material_request_list.js"
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/material_request_list.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/payment_entry*.js"
       ]
     },
     {

@@ -824,6 +824,32 @@
       ],
       "why_existing_cannot_extend": "Separating cashier Payment Entry execution from purchasing and warehouse functions requires an independent Desk Page so Permission Center and Frappe sidebar navigation enforce Segregation of Duties between buyer ordering, invoice checking, and outgoing cash/bank clearing.",
       "parallel_implementations_forbidden": true
+    },
+    {
+      "id": "payment-entry-native",
+      "kind": "domain_runtime",
+      "domain": "procurement",
+      "responsibility": "Native Payment Entry (Pay) Form timeline, upstream Purchase Invoice / Reimbursement Request picker, and AshanWorkContext-synced Payment Entry List View.",
+      "canonical_files": [
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/payment_entry.js",
+        "ashan_cn_procurement/ashan_cn_procurement/public/js/payment_entry_list.js"
+      ],
+      "reuse_keywords": [
+        "payment entry",
+        "payment_type",
+        "pay",
+        "付款凭证",
+        "payment_entry.js",
+        "payment_entry_list.js"
+      ],
+      "reuse_searches": [
+        "public/js/purchase_invoice_tax_calculator.js",
+        "public/js/reimbursement_request.js",
+        "public/js/purchase_invoice_list.js",
+        "public/js/ashan_ui_kit.js"
+      ],
+      "why_existing_cannot_extend": "Frappe doctype_js and doctype_list_js map Payment Entry client scripts to Payment Entry-specific files (payment_entry.js and payment_entry_list.js) so Pay-only upstream invoice/reimbursement selection, Form timeline mounting, and WorkContext list sync stay isolated from Purchase Invoice and Receive/Internal Transfer Payment Entries.",
+      "parallel_implementations_forbidden": true
     }
   ]
 }
