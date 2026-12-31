@@ -473,11 +473,13 @@
 
     function highlightActiveItem(sidebar) {
         const tokens = routeTokens();
-        if (!tokens.length) return;
-
+        sidebar.querySelectorAll(".sidebar-child-item a[aria-current='page']").forEach((link) => {
+            link.removeAttribute("aria-current");
+        });
         sidebar.querySelectorAll(".sidebar-child-item .standard-sidebar-item").forEach((row) => {
             row.classList.remove("active", "selected", "active-sidebar");
         });
+        if (!tokens.length) return;
 
         const openId = activeSectionId(sidebar);
         const scope = sections(sidebar).find((section) => sectionId(section) === openId) || sidebar;
@@ -492,7 +494,10 @@
             }
         });
 
-        if (bestRow) bestRow.classList.add("active-sidebar");
+        if (bestRow) {
+            bestRow.classList.add("active-sidebar");
+            bestRow.querySelector("a[href]")?.setAttribute("aria-current", "page");
+        }
     }
 
     // Frappe 16.62: routes resolve to a `Sidebar` document ("shell"). Redirect business
@@ -695,16 +700,10 @@
             ? (window.AshanWorkContext.getCompany() || "")
             : ((window.frappe?.defaults && (window.frappe.defaults.get_user_default("Company") || window.frappe.defaults.get_default("company"))) || "");
 
-        let companiesList = (window.AshanWorkContext && typeof window.AshanWorkContext.getCompanies === "function" && window.AshanWorkContext.getCompanies())
-            || (window.frappe?.boot?.ashan_work_context?.companies)
-            || [];
-
-        if (!companiesList.length && window.frappe?.boot?.all_companies) {
-            companiesList = window.frappe.boot.all_companies.map((c) => typeof c === "string" ? c : c.name);
-        }
-        if (!companiesList.length) {
-            companiesList = ["天津祺富机械加工有限公司", "天津吉众科技有限公司"];
-        }
+        const authorized = window.AshanWorkContext?.getCompanies?.() ?? window.frappe?.boot?.ashan_work_context?.companies;
+        const companiesList = Array.isArray(authorized) ? authorized.filter(Boolean) : [];
+        const companyKey = JSON.stringify(companiesList);
+        const unavailable = !companiesList.length;
 
         const useSegmented = companiesList.length <= 3;
         const segWrap = ctrls.querySelector("#ashan-sidebar-company-segmented");
@@ -712,11 +711,14 @@
         const dateInput = ctrls.querySelector("#ashan-sidebar-date-input");
         const collapsedCompBtn = ctrls.querySelector("#ashan-sidebar-collapsed-company-btn");
         const isRenderedAdmin = Boolean(ctrls.querySelector("#ashan-sidebar-open-typo-btn"));
-        const needsRebuild = (useSegmented ? !segWrap : !compSelect) || (isAdmin !== isRenderedAdmin);
+        const needsRebuild = ctrls.dataset.companyKey !== companyKey || (useSegmented ? !segWrap : !compSelect) || (isAdmin !== isRenderedAdmin);
 
         if (needsRebuild) {
             let companyControlHtml = "";
-            if (useSegmented) {
+            ctrls.dataset.companyKey = companyKey;
+            if (unavailable) {
+                companyControlHtml = `<span id="ashan-sidebar-company-segmented" role="status">暂无可用公司</span>`;
+            } else if (useSegmented) {
                 const segOptions = [
                     { value: "", label: "全部", title: "全部公司（仅用于查询汇总）" },
                     ...companiesList.map((comp) => ({
@@ -763,8 +765,8 @@
                     ${adminRowHtml}
                 </div>
                 <div class="ashan-sidebar-ctrls-collapsed">
-                    <button type="button" class="ashan-sidebar-collapsed-pill" id="ashan-sidebar-collapsed-company-btn" title="工作环境：${frappe.utils.escape_html(currentComp || "全部公司")}（点击修改）">
-                        ${frappe.utils.escape_html(shortCompanyCode(currentComp))}
+                    <button type="button" class="ashan-sidebar-collapsed-pill" id="ashan-sidebar-collapsed-company-btn" ${unavailable ? "disabled" : ""} title="${unavailable ? "暂无可用公司" : frappe.utils.escape_html(currentComp || "全部公司")}">
+                        ${unavailable ? "—" : frappe.utils.escape_html(shortCompanyCode(currentComp))}
                     </button>
                     ${adminCollapsedHtml}
                 </div>
@@ -828,7 +830,7 @@
             }
             if (compSelect && compSelect.value !== currentComp) compSelect.value = currentComp;
             if (dateInput && dateInput.value !== todayStr) dateInput.value = todayStr;
-            if (collapsedCompBtn) {
+            if (collapsedCompBtn && !unavailable) {
                 collapsedCompBtn.textContent = shortCompanyCode(currentComp);
                 collapsedCompBtn.setAttribute(
                     "title",
@@ -851,7 +853,12 @@
                     flyoutCloseTimer = 0;
                 }
             });
-            flyout.addEventListener("mouseleave", scheduleHideFlyout);
+            flyout.addEventListener("mouseleave", () => {
+                if (!flyout.contains(document.activeElement)) scheduleHideFlyout();
+            });
+            flyout.addEventListener("focusout", (event) => {
+                if (!flyout.contains(event.relatedTarget)) scheduleHideFlyout();
+            });
             flyout.addEventListener("click", (event) => {
                 const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
                 if (!link) return;
@@ -878,7 +885,9 @@
 
     function scheduleHideFlyout() {
         if (flyoutCloseTimer) window.clearTimeout(flyoutCloseTimer);
-        flyoutCloseTimer = window.setTimeout(hideFlyout, 160);
+        flyoutCloseTimer = window.setTimeout(() => {
+            if (!document.getElementById("ashan-sidebar-flyout")?.contains(document.activeElement)) hideFlyout();
+        }, 160);
     }
 
     function showFlyoutForSection(section) {
@@ -920,7 +929,10 @@
             if (!srcAnchor) return;
             const link = document.createElement("a");
             link.className = "ashan-sidebar-flyout-link";
-            if (row.classList.contains("active-sidebar")) link.classList.add("active-sidebar");
+            if (row.classList.contains("active-sidebar")) {
+                link.classList.add("active-sidebar");
+                link.setAttribute("aria-current", "page");
+            }
             link.href = srcAnchor.getAttribute("href") || "#";
             if (row.dataset.ashanNavKind) link.dataset.ashanNavKind = row.dataset.ashanNavKind;
             if (row.dataset.ashanSectionSplit) link.dataset.ashanSectionSplit = row.dataset.ashanSectionSplit;
@@ -954,6 +966,9 @@
 
     function hydrate(sidebar) {
         if (!sidebar || sidebar !== sidebarRoot()) return;
+        const title = String(sidebar.getAttribute("data-title") || "").trim().toLowerCase();
+        if (BUSINESS_SIDEBAR_TITLES.has(title)) sidebar.dataset.ashanBusinessNav = "true";
+        else delete sidebar.dataset.ashanBusinessNav;
         sidebar.dataset.ashanSidebarHydrating = "true";
         syncHeader(sidebar);
         classifyItems(sidebar);
@@ -1053,12 +1068,24 @@
         }, true);
 
         document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape") {
+            if (event.key === "Escape" && activeFlyoutSection) {
+                const trigger = activeFlyoutSection.querySelector(":scope > .standard-sidebar-item .item-anchor");
+                const inside = event.target instanceof Element && event.target.closest("#ashan-sidebar-flyout");
                 hideFlyout();
+                if (inside && trigger) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    requestAnimationFrame(() => {
+                        if (trigger.isConnected) trigger.focus({ preventScroll: true });
+                    });
+                }
                 return;
             }
             if (!["Enter", " "].includes(event.key)) return;
             if (!toggleFromTarget(event.target)) return;
+            if (!isSidebarExpanded()) {
+                document.querySelector("#ashan-sidebar-flyout a[href]")?.focus({ preventScroll: true });
+            }
             event.preventDefault();
             event.stopImmediatePropagation();
         }, true);
