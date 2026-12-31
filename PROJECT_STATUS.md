@@ -1,5 +1,78 @@
 # Ashan ERPNext 16 项目状态与设计交付台账 (Project Status Ledger)
 
+## 原生化重构台账 R0–R10 · 2026-12-31
+
+当前 **R0 部分完成，隔离站验收受阻**。基线 `7ad8cd93ae0c`。详见 [独立复核及测试记录](docs/ai/NATIVE_R0_AUDIT.md) 和 [清单生成方法](docs/ai/ASHAN_UI_SYSTEM_WORKBENCH.md)。本台账记录工作进度，审批仍按 [原流程](docs/architecture/ARCHITECTURE_APPROVAL_WORKFLOW.md) 办理。旧 P0–P5 是历史设计里程碑，和下方页面编号分开使用。
+
+| 批次 | 状态 | 前置、负责人及下一项验收 |
+|---|---|---|
+| R0-A | AUDITED | 工程维护者已核对源码、官方版本和站点元数据。离线测试修复 `b2e11ac`，目录及清单 `9270e6a`。运行证据仅本机保存 |
+| R0-B | BLOCKED | 需要获准的隔离站、合成账套和角色。先核定版本和应用清单，关闭外发，验证与生产无共享数据库、附件、缓存或任务队列，再测基准 |
+| R1 | OPEN | [#171](https://github.com/ashanzzz/erpnext16-ashan/pull/171) 仅申请移除两条空 CSS 引用。主分支合入、R0-B 可用及复查内容后另开实施 PR。其余 hooks、跨域改造另审 |
+| R2 | UNVERIFIED | 依赖 R0-B。以原生 Form、List、Report 对照 Kit 和 Shell 的 18 个重名变量，验证焦点、暗色、字号、布局和资源 |
+| R3 | UNVERIFIED | 依赖 R0-B。先对 W01 的五个工作区做角色对照。分别验证旧布局、Apps、上下文、P27，禁止推定权限政策 |
+| R4 | UNVERIFIED | R2、R3 后先做 P21，再做 P08、原生采购、P09。保留旧入口，三视口双模式及差额再现 |
+| R5 | UNVERIFIED | R4 后 P01–P08，逐开关核对原生单据链、部分收货、退货和计价 |
+| R6 | UNVERIFIED | R4 后 P09–P15、P21–P22，凭证、支付、对账、月结、反审核与导出一致 |
+| R7 | UNVERIFIED | R4 后 P16–P20、P23–P26，先锁合成样本，对比两套算薪、物业及合规 |
+| R8 | UNVERIFIED | R3 后 P27–P29 和下表所有扩展面，核对动态增量和未入菜单的直达页面 |
+| R9 | UNVERIFIED | 各批持续采样。仅在依赖、功能等价、资源差值和回退有证据后清理 |
+| R10 | BLOCKED | 逐项复测、确认无未解释差异、交付前后图及发布回退演练。生产另批 |
+
+### 接力约定
+
+工程维护者按批次取最早依赖满足的任务，下一步为 R0-B 与核对 #171 的合入状态。先执行 `git status -sb`、`git rev-parse HEAD`、`python scripts/ai_architecture_query.py sidebar`，按目录文档在新目录生成清单。以 `doctype + name`、`path + function` 区分新增或消失的对象。不要手改生成物。每次更新本表的状态、证据、下一步，附上版本、受影响对象、角色与公司、测试及跳过、PR、回退提交。角色或财务规则有分歧时单列 `POLICY_DECISION`，保留原行为，交业务负责人确认。
+
+下表每项已按 Page JSON 确认名称和声明角色数量。**状态只代表实机验收**。默认负责人为对应页面与服务的维护者，依赖所在批次，风险为业务数据或权限，回退点为该项实施前的基线，尚无实施 PR。名称与角色数不证明可访问。保留指保留复杂工作台，扩展指以原生表单或列表为主，待比对项不删除。
+
+| ID | 阶段 | 路由名 | 角色数 | 候选取舍与下一条验证 | 状态 |
+|---|---|---|---:|---|---|
+| P01 | R5 | `material-request-workbench` | 5 | 扩展物料申请，核对本人范围、快速录入和审批 | UNVERIFIED |
+| P02 | R5 | `procurement-execution-workbench` | 5 | 扩展采购订单，保留跨单批选及部分执行余量 | UNVERIFIED |
+| P03 | R5 | `material-receipt-workbench` | 3 | 扩展收货，分批、退货和仓库范围 | UNVERIFIED |
+| P04 | R5 | `purchase-invoice-center` | 5 | 扩展采购发票，逐行税差与付款关联 | UNVERIFIED |
+| P05 | R5 | `procurement-flow-overview` | 1 | 保留流程总览，核对异常数量和源单权限 | UNVERIFIED |
+| P06 | R5 | `contract-workbench` | 7 | 比对合同表单、归档、履约和深链接 | UNVERIFIED |
+| P07 | R5 | `stock-issue-workbench` | 3 | 扩展 Stock Entry，复核单位、可用量与重复提交 | UNVERIFIED |
+| P08 | R4/R5 | `stock-ledger-workbench` | 5 | 保留台账，按数量及金额独立复算，核对 Bin 和隐藏金额 | UNVERIFIED |
+| P09 | R4/R6 | `monthly-closing-center` | 15 | 保留前置矩阵，核对锁定、解锁原因和审计 | UNVERIFIED |
+| P10 | R6 | `monthly-settlement-picker` | 7 | 保留匹配，核对期间和重复结算 | UNVERIFIED |
+| P11 | R6 | `reimbursement-picker` | 3 | 扩展自定义整算单和原生付款，检查撤销回写 | UNVERIFIED |
+| P12 | R6 | `wire-transfer-picker` | 3 | 保留选择器，核对重复付款防护和凭证 | UNVERIFIED |
+| P13 | R6 | `tax-invoice-center` | 3 | 保留批量导入，核对查重、只读加载及异常重试 | UNVERIFIED |
+| P14 | R6 | `qifu-billing-workbench` | 3 | 保留共享列布局，祺富账户、金额及期间独立对账 | UNVERIFIED |
+| P15 | R6 | `jizhong-billing-workbench` | 3 | 保留共享列布局，吉众账户、金额及期间独立对账 | UNVERIFIED |
+| P16 | R7 | `employee-salary-workbench` | 3 | 比对档案表单、旧路由和公司范围 | UNVERIFIED |
+| P17 | R7 | `payroll-settlement-workbench` | 3 | 比对旧月结入口、锁定和历史快照 | UNVERIFIED |
+| P18 | R7 | `qifu-hr-salary-workbench` | 3 | 保留祺富独立表单，核对实发、双账期与凭证 | UNVERIFIED |
+| P19 | R7 | `jizhong-hr-salary-workbench` | 3 | 保留吉众独立表单，核对工时、倒休、反推和配钞 | UNVERIFIED |
+| P20 | R7 | `meal-settlement-workbench` | 4 | 保留就餐月结，核对来源和重复归集 | UNVERIFIED |
+| P21 | R4/R6 | `oil-card-ledger` | 3 | 保留台账，核对主副卡、充值、消费、撤销与月结 | UNVERIFIED |
+| P22 | R6 | `vehicle-toll-ledger` | 3 | 保留通行费台账，核对押金、车辆及月度凭证 | UNVERIFIED |
+| P23 | R7 | `property-settlement-workbench` | 3 | 保留水电月结，核对读数、分摊和导出舍入 | UNVERIFIED |
+| P24 | R7 | `lease-settlement-workbench` | 3 | 比对房租月结，区分合同维护与费用确认 | UNVERIFIED |
+| P25 | R7 | `special-equipment-center` | 3 | 扩展设备档案，核对检验、证照历史与到期 | UNVERIFIED |
+| P26 | R7 | `environmental-management` | 3 | 扩展环保档案，核对检测异常和费用 | UNVERIFIED |
+| P27 | R3/R8 | `permission-center` | 1 | 保留有效权限预览，核对模拟与实际、审计及管理员保护 | UNVERIFIED |
+| P28 | R8 | `print-template-studio` | 2 | 比对 Print Format，核对模板版本、分页、金额及预览 | UNVERIFIED |
+| P29 | R8 | `ui-studio` | 2 | 区分设计样板和官方组件示例，核对管理权限与按需加载 | UNVERIFIED |
+
+### 跨页面工作清单
+
+| ID | 覆盖面与定位 | 接下来要验证 | 状态 |
+|---|---|---|---|
+| W01 | 7 个 Workspace、9 个 Sidebar、Home、Dock、登录落地 | 我的业务、企业合规中心、物业与租赁、仓库与库存、车油能耗管理的公开设置先与角色规范核对，另两项复测已声明角色 | OPEN |
+| D01 | 清单中全部 64 个 DocType | 46 个普通定义核 Form/List 适用性，16 个子表随父表，2 个单例走设置，逐项留证 | UNVERIFIED |
+| T01 | 15 个 Report，按 ref_doctype 关联 | 合规 3、油卡及车辆 9、物业 1、整算 2，核对筛选、合计、打印和导出 | UNVERIFIED |
+| F01 | hooks 中 7 个表单、6 个列表，custom 目录 6 个 JSON | 六个采购结算开关、Vehicle、定制字段及历史脚本，区分源文件和实际启用状态 | UNVERIFIED |
+| X01 | HTML Block、业务中心网站页、Dashboard、打印、Excel、个人偏好、翻译 | 区分站点额外记录与版本化定义，核对原生页面受全局 CSS 影响范围 | UNVERIFIED |
+| A01 | 48 个源文件中 358 个白名单函数 | 按方法和业务动作核对权限、公司、状态、幂等、事务及导出，不根据装饰器直接判定读写 | UNVERIFIED |
+| Q01 | 全部页面和官方表面 | 键盘、长文本、大金额、触摸、缩放、窄屏、冷暖加载、重复进入及撤销恢复 | BLOCKED |
+
+---
+
+## 历史设计记录 · 2026-09-23
+
 - **更新日期**：2026-09-23
 - **设计标准**：Penpot (`design.penpot.app`) · 核心工程文件 `Ashan ERPNext 16`
 - **代码底座**：ERPNext 16 / Frappe 16 (`ashan_cn_procurement`)
