@@ -11,7 +11,6 @@ from unittest.mock import patch
 try:
     import frappe
 except ImportError:  # pragma: no cover - allows running unit tests outside bench
-    import importlib
 
     _APP_PARENT = str(Path(__file__).resolve().parents[2])
     if _APP_PARENT not in sys.path:
@@ -77,9 +76,12 @@ except ImportError:  # pragma: no cover - allows running unit tests outside benc
     sys.modules["frappe.utils"] = frappe_utils
     sys.modules["frappe.permissions"] = frappe_permissions
 
-    _inner_pkg = importlib.import_module("ashan_cn_procurement.ashan_cn_procurement")
-    _inner_pkg.ashan_cn_procurement = _inner_pkg
-    sys.modules["ashan_cn_procurement"] = _inner_pkg
+    # Repository-root discovery can load the outer namespace before sys.path changes.
+    import ashan_cn_procurement
+
+    package_dir = str(Path(__file__).resolve().parents[1])
+    if package_dir not in ashan_cn_procurement.__path__:
+        ashan_cn_procurement.__path__.append(package_dir)
 
 from ashan_cn_procurement import boot, hooks
 from ashan_cn_procurement.boot import _can_view_sidebar_item, _process_business_sidebar, _prune_empty_sections
