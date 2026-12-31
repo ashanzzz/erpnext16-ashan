@@ -266,6 +266,18 @@
       ]
     },
     {
+      "id": "ARCH-2026-1231-04",
+      "enabled": true,
+      "expires": "2027-01-31",
+      "reason": "仅允许在既有 setup.py 初始化路径复用 v2_2.mr_item_invoice_coverage_fields 补齐全新空站的 Material Request Item 已开票覆盖数量与覆盖凭据，并测试两次执行、已有值保留和元数据冲突。已有历史申请而缺字段或定义不一致时停止，不得假定覆盖量为零。禁止改写旧补丁、税价规则、过账策略、权限或部署生产。",
+      "allowed_domains": ["unclassified"],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/test_purchase_invoice_tax_reconcile.py"
+      ],
+      "capabilities": ["migration"]
+    },
+    {
       "id": "ARCH-2026-1201",
       "enabled": true,
       "expires": "2026-12-31",
