@@ -534,6 +534,17 @@ def search_picker_items(
 # Step 1: Material Request (采购申请 / 物料申请)
 # =========================================================================
 
+def _apply_request_progress(filters: dict, conditions: list[str], params: dict) -> None:
+    """Filter submitted purchase requests by their native document status, before paging."""
+    progress = filters.get("request_progress")
+    if not progress or filters.get("match_status") != "submitted":
+        return
+    if progress not in ("Pending", "Partially Ordered", "Ordered", "Partially Received", "Received", "Stopped"):
+        frappe.throw(_("请选择有效的采购进度。"))
+    conditions.append("mr.status = %(request_progress)s")
+    params["request_progress"] = progress
+
+
 @frappe.whitelist()
 def get_material_request_picker_rows(
     company: str | None = None,
@@ -564,6 +575,7 @@ def get_material_request_picker_rows(
         conditions.append("mr.docstatus = 1")
     elif status_filter == "pending":
         conditions.append("mr.docstatus = 0")
+    _apply_request_progress(filters, conditions, params)
 
     if filters.get("mr_names"):
         mr_names = filters["mr_names"]
@@ -713,6 +725,7 @@ def get_material_request_doc_rows(
         conditions.append("mr.docstatus = 1")
     elif status_filter == "pending":
         conditions.append("mr.docstatus = 0")
+    _apply_request_progress(filters, conditions, params)
 
     if filters.get("mr_names"):
         mr_names = filters["mr_names"]
@@ -6667,6 +6680,14 @@ def _resolve_trace_status_label(doctype: str, docstatus: int, status_str: str | 
         return "待付款"
     if doctype in ("Payment Entry", "Journal Entry"):
         return "已过账"
+    if doctype == "Material Request":
+        progress = {
+            "Partially Received": "部分收货",
+            "Received": "已收货",
+            "Stopped": "已停止",
+        }
+        if status_str in progress:
+            return progress[status_str]
     mapping = {
         "Submitted": "已提交",
         "Pending": "待处理",

@@ -94,8 +94,8 @@ class MonthlySettlementPicker {
                         </div>
                     </div>
                     <div class="picker-filter-group">
-                        <label for="monthly-search-supplier">供应商</label>
-                        <input id="monthly-search-supplier" type="search" class="picker-filter-input" data-filter="supplier" placeholder="名称" />
+                        <label for="monthly-search-supplier">月结供应商</label>
+                        <input id="monthly-search-supplier" type="search" class="picker-filter-input" data-filter="supplier" placeholder="搜索供应商" />
                     </div>
                     <div class="picker-filter-group">
                         <label for="monthly-search-pr_name">入库单号</label>
@@ -124,7 +124,7 @@ class MonthlySettlementPicker {
                     </div>
                     <div class="picker-btn-group">
                         <button type="button" class="picker-btn-secondary monthly-selection ashan-hidden" id="monthly-clear-sel-btn">清空选择</button>
-                        <button type="button" class="picker-btn-primary" id="monthly-open-create-modal-btn">新建月结入库补录</button>
+                        <button type="button" class="picker-btn-primary" id="monthly-open-create-modal-btn">补录月结采购</button>
                     </div>
                 </div>
 
@@ -449,8 +449,8 @@ class MonthlySettlementPicker {
                     ? (3 + 13 + (can_invoice ? 3 : 0))
                     : (3 + 8 + (can_invoice ? 3 : 0));
                 const msg = self.view_mode === "detail"
-                    ? "当前暂无月结入库补录记录，点击上方“新建月结入库补录”即可录入。"
-                    : "当前暂无月结补录单据记录";
+                    ? "未找到匹配的入库明细，请核对供应商和筛选条件。"
+                    : "未找到匹配的补录单据，请核对供应商和筛选条件。";
                 return {
                     key: `${self.view_mode}|${total_cols}`,
                     html: `
@@ -742,9 +742,13 @@ class MonthlySettlementPicker {
 
     open_create_monthly_receipt_modal() {
         const self = this;
+        if (!self.companies.length) {
+            frappe.msgprint(__("暂无可用公司，请刷新后重试。"));
+            return;
+        }
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
-            title: __("新建月结入库补录"),
+            title: __("补录月结采购"),
             size: "extra-large",
             static: true,
             fields: [
@@ -753,7 +757,7 @@ class MonthlySettlementPicker {
                     fieldname: "form_html",
                 },
             ],
-            primary_action_label: __("生成并过账"),
+            primary_action_label: __("生成订单并入库"),
             primary_action: async function () {
                 await self.submit_create_monthly_receipt(d);
             },
@@ -776,9 +780,10 @@ class MonthlySettlementPicker {
                 <div class="ashan-smart-section">
                     <div class="ashan-smart-section-header">
                         <div class="ashan-smart-section-title">
-                            <span>月结业务信息</span>
+                            <span>已自行采购，未事先申请</span>
                         </div>
                     </div>
+                    <p class="text-muted">先核对是否已入库。确认后，系统将生成并提交采购订单和入库单。</p>
                     <div class="ashan-smart-grid-4">
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">所属公司 <span class="req">*</span></label>
@@ -788,17 +793,18 @@ class MonthlySettlementPicker {
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">月结供应商 <span class="req">*</span></label>
-                            <input type="text" class="ashan-smart-control" id="modal-monthly-supplier" placeholder="搜索或输入供应商名称..." />
+                            <input type="text" class="ashan-smart-control" id="modal-monthly-supplier" placeholder="请输入供应商名称" aria-describedby="monthly-supplier-hint" />
                         </div>
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">入库日期</label>
+                            <label class="ashan-smart-field-label">实际入库日期</label>
                             <input type="date" class="ashan-smart-control" id="modal-monthly-date" value="${window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.nowdate()}" />
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">收货目标仓库</label>
-                            <input type="text" class="ashan-smart-control" id="modal-monthly-warehouse" placeholder="默认 Goods In Transit / Stores..." />
+                            <input type="text" class="ashan-smart-control" id="modal-monthly-warehouse" placeholder="填写实际收货仓库" />
                         </div>
                     </div>
+                    <p class="text-muted" id="monthly-supplier-hint">供应商名称未匹配时，有建档权限的账号会新建供应商，请核对全称。</p>
                     ${self.can_auto_issue_stock() ? `
                     <label class="ashan-smart-toggle-box" id="modal-monthly-auto-issue-wrap">
                         <input type="checkbox" id="modal-monthly-auto-issue" />

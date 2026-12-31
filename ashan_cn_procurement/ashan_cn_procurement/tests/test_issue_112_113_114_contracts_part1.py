@@ -967,6 +967,26 @@ console.log(JSON.stringify({{ results }}));
                 mismatches.append(f"{item['key']}: thead={h_cols} vs tfoot={f_cols}")
         self.assertEqual(mismatches, [], f"Procurement workbench thead/tfoot column mismatches: {mismatches}")
 
+    def test_request_progress_filters_both_views_before_loading(self):
+        source = _read(SVC_DIR / "procurement_picker_service.py")
+        functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
+        for name in ("get_material_request_picker_rows", "get_material_request_doc_rows"):
+            body = ast.get_source_segment(source, functions[name])
+            self.assertLess(body.index("_apply_request_progress("), body.index("where_clause ="))
+            self.assertIn("filter_rows_by_doctype_permission", body)
+        scope = {"frappe": types.SimpleNamespace(throw=lambda msg: self.fail(msg)), "_": str}
+        exec(compile(ast.Module(body=[functions["_apply_request_progress"]], type_ignores=[]),
+                     "request_progress", "exec"), scope)
+        for status in ("Pending", "Partially Ordered", "Ordered", "Partially Received", "Received", "Stopped"):
+            for mode in ("submitted", "draft", "all"):
+                conditions, args = [], {}
+                scope["_apply_request_progress"]({"match_status": mode, "request_progress": status}, conditions, args)
+                if mode == "submitted":
+                    self.assertEqual(conditions, ["mr.status = %(request_progress)s"])
+                    self.assertEqual(args, {"request_progress": status})
+                else:
+                    self.assertFalse(conditions or args)
+
     def test_p1_1_no_hardcoded_13pct_tax_and_picker_colspans(self):
         proc_src = _read(PUB_JS / "procurement_workbench.js")
         contract_src = _read(PAGE_DIR / "contract_workbench" / "contract_workbench.js")
