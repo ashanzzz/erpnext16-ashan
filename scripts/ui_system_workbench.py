@@ -8,10 +8,12 @@ and redacted structural metadata rather than live screenshots or page text.
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import html
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,69 @@ def classify_token(name: str, value: str = "") -> str:
     return "other"
 
 
+def _facade_methods(js: str) -> set[str]:
+    """Recognize the Kit's multiline Object.assign convention, excluding deeper callbacks."""
+    block = re.compile(
+        r"^(?P<indent>[ \t]*)(?:window\.)?AshanUI\s*=\s*Object\.assign\("
+        r"(?:window\.)?AshanUI\s*\|\|\s*\{\},\s*\{(?P<body>.*?)^(?P=indent)\}\);",
+        re.M | re.S,
+    )
+    names = set()
+    for match in block.finditer(js):
+        entries = re.findall(r"^([ \t]+)([\w$]+)\s*:\s*(function\b)?", match["body"], re.M)
+        if entries:
+            depth = min(len(indent) for indent, _, _ in entries)
+            names.update(name for indent, name, fn in entries if fn and len(indent) == depth)
+    return names
+
+
+def source_inventory(root: Path, *, tracked_only: bool = False) -> dict[str, Any]:
+    """Index source declarations without importing the app, contacting a site or copying records."""
+    if tracked_only:
+        paths = subprocess.check_output(["git", "ls-files", "-z", "--", "."], cwd=root)
+        files = [root / name for name in paths.decode("utf-8").split("\0") if name]
+    else:
+        files = [path for path in root.rglob("*") if path.is_file()]
+    module = root / root.name
+    surfaces = []
+    for kind in ("page", "doctype", "report", "workspace", "workspace_sidebar"):
+        for path in sorted(f for f in files if f.suffix == ".json" and f.is_relative_to(module / kind)):
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            fields = ("name", "doctype", "istable", "issingle", "public", "ref_doctype", "report_type")
+            row = {key: data[key] for key in fields if key in data}
+            row["path"] = path.relative_to(root).as_posix()
+            row["roles"] = sorted({item["role"] for item in data.get("roles", []) if item.get("role")})
+            row["docperm_roles"] = sorted({item["role"] for item in data.get("permissions", []) if item.get("role")})
+            surfaces.append(row)
+
+    rpc = []
+    hooks = {}
+    for path in sorted(f for f in files if f.suffix == ".py"):
+        relative = path.relative_to(root)
+        if "tests" in relative.parts or path.name.startswith("test_"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(relative))
+        for node in tree.body:
+            if relative == Path("hooks.py") and isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in {
+                        "app_include_js", "app_include_css", "doctype_js", "doctype_list_js"
+                    }:
+                        hooks[target.id] = ast.literal_eval(node.value)
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                if not isinstance(decorator, ast.Call) or ast.unparse(decorator.func) != "frappe.whitelist":
+                    continue
+                methods = next((ast.literal_eval(k.value) for k in decorator.keywords if k.arg == "methods"), None)
+                rpc.append({"path": relative.as_posix(), "function": node.name, "methods": methods})
+    extensions = sorted(path.relative_to(root).as_posix() for folder, pattern in (
+        ("custom", "*.json"), ("fixtures", "*.json"), ("www", "*.html")
+    ) for path in files if path.is_relative_to(root / folder) and path.match(pattern))
+    return {"schema_version": 1, "scope": "source_only", "surfaces": surfaces,
+            "hooks": hooks, "extensions": extensions, "rpc": rpc}
+
+
 def build_catalog(css: str, js: str, reuse_doc: str = "") -> dict[str, Any]:
     """Extract UI Kit tokens and documented/referenced AshanUI members read-only."""
     clean_css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
@@ -75,7 +140,7 @@ def build_catalog(css: str, js: str, reuse_doc: str = "") -> dict[str, Any]:
             "modes": values,
             "category": classify_token(name, display_value),
         })
-    members = sorted(set(API_RE.findall(js)) | set(REF_RE.findall(js)), key=str.casefold)
+    members = sorted(set(API_RE.findall(js)) | set(REF_RE.findall(js)) | _facade_methods(js), key=str.casefold)
     documented_reuse = sorted(set(REF_RE.findall(reuse_doc)), key=str.casefold)
     return {
         "schema_version": 1,
@@ -241,6 +306,7 @@ def parse_viewports(value: str) -> list[tuple[int, int]]:
 def main(argv: list[str] | None = None) -> int:
     """Build the local catalog and optionally run page layout captures."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inventory", action="store_true", help="Also index local Desk metadata, hooks and RPC declarations")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/ui-system-catalog")
     parser.add_argument("--page", action="append", default=[], metavar="LABEL=URL", help="Authorized read-only page to inspect; repeatable")
     parser.add_argument("--storage-state", type=Path, help="Local-only Playwright auth state; never commit")
@@ -257,7 +323,12 @@ def main(argv: list[str] | None = None) -> int:
         manifest = build_catalog(css, js, reuse_doc)
         if not manifest["tokens"] or not manifest["detected_members"]:
             raise ValueError("The UI Kit yielded no tokens or public API entries; refusing to emit an empty catalog.")
+        inventory = source_inventory(CSS_PATH.parents[2], tracked_only=True) if args.inventory else None
         args.output.mkdir(parents=True, exist_ok=True)
+        if inventory is not None:
+            (args.output / "inventory.json").write_text(
+                json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
         (args.output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         (args.output / "index.html").write_text(render_catalog_html(manifest), encoding="utf-8")
         if pages:
@@ -268,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"AI manifest: {(args.output / 'manifest.json').resolve()}")
         if pages:
             print(f"Page audit report: {(args.output / 'audit-report.json').resolve()}")
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, SyntaxError, subprocess.CalledProcessError) as exc:
         print(f"UI system workbench failed: {exc}", file=sys.stderr)
         return 1
     return 0

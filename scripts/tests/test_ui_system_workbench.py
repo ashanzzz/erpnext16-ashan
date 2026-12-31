@@ -32,6 +32,49 @@ class UiSystemWorkbenchTests(unittest.TestCase):
         self.assertEqual(manifest["documented_reuse"], ["formatMoney"])
         self.assertIn("formatMoney", manifest["detected_members"])
 
+    def test_catalog_includes_facade_methods_without_promoting_nested_callbacks(self):
+        js = """window.AshanUI = Object.assign(window.AshanUI || {}, {
+    visible: function () {
+        return { nested: function () {} };
+    },
+    internal: function () {}
+});
+const other = {
+    unrelated: function () {}
+};"""
+        catalog = workbench.build_catalog("", js, "AshanUI.visible AshanUI.nested AshanUI.unrelated")
+        self.assertEqual(catalog["documented_reuse"], ["visible"])
+        self.assertEqual(catalog["detected_members"], ["internal", "visible"])
+
+    def test_inventory_reads_metadata_without_executing_source_or_copying_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "demo"
+            module = root / "demo"
+            page = module / "page" / "example" / "example.json"
+            page.parent.mkdir(parents=True)
+            page.write_text(json.dumps({"doctype": "Page", "name": "example", "owner": "private",
+                                        "roles": [{"role": "Operator"}]}), encoding="utf-8")
+            (root / "hooks.py").write_text('raise RuntimeError()\ndoctype_js = {"A": "a.js"}', encoding="utf-8")
+            (root / "api.py").write_text(
+                '@frappe.whitelist(methods=["POST"])\ndef apply(): pass\n'
+                '@frappe.whitelist()\ndef read(): pass\n', encoding="utf-8")
+            inventory = workbench.source_inventory(root)
+            self.assertEqual(inventory["surfaces"][0]["roles"], ["Operator"])
+            self.assertEqual(inventory["hooks"]["doctype_js"], {"A": "a.js"})
+            self.assertEqual([api["methods"] for api in inventory["rpc"]], [["POST"], None])
+            self.assertNotIn("private", json.dumps(inventory))
+
+    def test_current_inventory_covers_all_desk_metadata_and_canonical_kit(self):
+        root = workbench.CSS_PATH.parents[2]
+        inventory = workbench.source_inventory(root, tracked_only=True)
+        for kind in ("page", "doctype", "report", "workspace", "workspace_sidebar"):
+            expected = {f.relative_to(root).as_posix() for f in (root / root.name / kind).rglob("*.json")}
+            self.assertTrue(expected)
+            self.assertTrue(expected <= {row["path"] for row in inventory["surfaces"]})
+        catalog = workbench.build_catalog("", workbench.JS_PATH.read_text(encoding="utf-8"),
+                                         workbench.REUSE_PATH.read_text(encoding="utf-8"))
+        self.assertIn("renderPeriodSelector", catalog["documented_reuse"])
+
     def test_catalog_html_is_read_only_searchable_and_has_no_inline_style_attributes(self):
         manifest = workbench.build_catalog(
             ":root { --ashan-color-main: #123456; } html[data-theme=\"dark\"] { --ashan-color-main: #abcdef; }",
