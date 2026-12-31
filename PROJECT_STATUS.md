@@ -19,6 +19,14 @@
 | R9 | UNVERIFIED | 各批持续采样。仅在依赖、功能等价、资源差值和回退有证据后清理 |
 | R10 | BLOCKED | 逐项复测、确认无未解释差异、交付前后图及发布回退演练。生产另批 |
 
+### 现场使用顺序 · 第四轮
+
+| 任务 | 已确认的使用方式 | 进度与待验收 |
+|---|---|---|
+| P01 物料申请 | 首先查看本人或授权范围内已提交的申请，核对有没有下单、收货到哪一步，查看关联单据，随时可以新建 | [#180](https://github.com/ashanzzz/erpnext16-ashan/pull/180) `22ed3fd` 依赖 [#179](https://github.com/ashanzzz/erpnext16-ashan/pull/179) `3700cf2`。原生五阶段已在隔离站复测，已停止仅测呈现与筛选。待逐岗位和大数据测试 |
+| P10 月结补录 | 月结供应商，已自行采购且当时没有来得及申请，按实际入库信息补录 | [#179](https://github.com/ashanzzz/erpnext16-ashan/pull/179) 已明确补录入口及生成订单、入库单的后果。岗位可见性 A02 尚未确认，阻断上线 |
+| 设计 | 延续已认可的视觉方向，统一侧栏、列表与详情 | 仍有 27 页尚未取得现场工作顺序。保持逐页评审，不能把视觉意见用作权限、架构合并或生产批准 |
+
 ### 采购界面与业务侧栏 · 第三轮
 
 | 任务 | 实测与审查 | 下一项 |
@@ -39,7 +47,7 @@
 
 | ID | 阶段 | 路由名 | 角色数 | 候选取舍与下一条验证 | 状态 |
 |---|---|---|---:|---|---|
-| P01 | R5 | `material-request-workbench` | 5 | 按单查物料、草稿及选择已局测。覆盖字段的空站安装和本人范围待核 | TESTING #179 #180 #181 |
+| P01 | R5 | `material-request-workbench` | 5 | 首次默认已提交，按整单进度筛选并查看关联单据。覆盖字段的空站安装和本人范围待核 | TESTING #179 #180 #181 |
 | P02 | R5 | `procurement-execution-workbench` | 5 | 扩展采购订单，保留跨单批选及部分执行余量 | SMOKE |
 | P03 | R5 | `material-receipt-workbench` | 3 | 扩展收货，分批、退货和仓库范围 | SMOKE |
 | P04 | R5 | `purchase-invoice-center` | 5 | 扩展采购发票，逐行税差与付款关联 | SMOKE |
@@ -48,7 +56,7 @@
 | P07 | R5 | `stock-issue-workbench` | 3 | 扩展 Stock Entry，复核单位、可用量与重复提交 | SMOKE |
 | P08 | R4/R5 | `stock-ledger-workbench` | 5 | 保留台账，按数量及金额独立复算，核对 Bin 和隐藏金额 | BLOCKED #176 |
 | P09 | R4/R6 | `monthly-closing-center` | 15 | 保留前置矩阵，核对锁定、解锁原因和审计 | SMOKE |
-| P10 | R6 | `monthly-settlement-picker` | 7 | 金额与筛选已局测。A02 岗位范围待确认，继续核对期间、重复结算和关联单据授权 | BLOCKED A02 |
+| P10 | R6 | `monthly-settlement-picker` | 7 | 已自行采购未事先申请的月结采购补录。A02 岗位范围待确认，继续核对重复补录和关联单据授权 | BLOCKED A02 |
 | P11 | R6 | `reimbursement-picker` | 3 | 扩展自定义整算单和原生付款，检查撤销回写 | SMOKE |
 | P12 | R6 | `wire-transfer-picker` | 3 | 保留选择器，核对重复付款防护和凭证 | BLOCKED #177 |
 | P13 | R6 | `tax-invoice-center` | 3 | 保留批量导入，核对查重、只读加载及异常重试 | SMOKE |
