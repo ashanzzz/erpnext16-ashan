@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -11,6 +13,23 @@ PKG = ROOT / "ashan_cn_procurement" / "ashan_cn_procurement"
 
 class TestPayrollBillingLifecycle(unittest.TestCase):
     """Verify Issue #62 fixes across domain CSS and payroll/billing workbenches."""
+
+    def test_desk_loads_shared_billing_css_without_empty_stylesheets(self):
+        """Keep working rules available without loading comment-only global assets."""
+        tree = ast.parse((PKG / "hooks.py").read_text(encoding="utf-8"))
+        urls = next(
+            ast.literal_eval(node.value)
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "app_include_css" for t in node.targets)
+        )
+        prefix = "/assets/ashan_cn_procurement/"
+        paths = [url.split("?", 1)[0].removeprefix(prefix) for url in urls if url.startswith(prefix)]
+        self.assertEqual(paths.count("css/ashan_billing_workbench.css"), 1)
+        for path in paths:
+            with self.subTest(path=path):
+                css = (PKG / "public" / path).read_text(encoding="utf-8")
+                self.assertTrue(re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL).strip())
 
     def test_domain_css_respects_dynamic_height_variables(self):
         css_src = (PKG / "public" / "css" / "ashan_domain_refactor.css").read_text(encoding="utf-8")
