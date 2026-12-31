@@ -16,8 +16,6 @@ app_include_css = [
     "/assets/ashan_cn_procurement/css/ashan_product_shell.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/ashan_domain_refactor.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/ashan_billing_workbench.css?v=20261125.01",
-    "/assets/ashan_cn_procurement/css/qifu_billing_workbench.css?v=20261125.01",
-    "/assets/ashan_cn_procurement/css/jizhong_billing_workbench.css?v=20261125.01",
     "/assets/ashan_cn_procurement/css/procurement_workbench.css?v=20261202.02",
 ]
 
