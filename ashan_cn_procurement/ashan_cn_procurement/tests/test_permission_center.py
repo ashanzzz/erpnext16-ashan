@@ -250,6 +250,9 @@ class TestPermissionCenterRuntime(FrappeTestCase):
             self.assertTrue(authorization_service.should_mask_stock_amounts("stock.user@example.invalid"))
 
             with (
+                # Only intercept ledger queries. Framework rounding and metadata lookups
+                # must keep their own connection instead of consuming ledger fixtures.
+                patch.object(stock_ledger_workbench, "frappe", MagicMock(wraps=frappe)),
                 patch.object(stock_ledger_workbench, "assert_page_access"),
                 patch.object(stock_ledger_workbench, "assert_company_access"),
                 patch.object(stock_ledger_workbench, "has_restricted_access", return_value=False),
