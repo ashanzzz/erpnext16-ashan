@@ -3,6 +3,18 @@
   "policy": "Exceptions are architecture approvals, not AI self-approval. They are read from the base branch only.",
   "exceptions": [
     {
+      "id": "ARCH-2026-1231-03",
+      "enabled": true,
+      "expires": "2027-01-31",
+      "reason": "仅允许为全新空站的 Purchase Invoice 补齐现有发票类型选择字段及对应安装测试。复用 setup.py 现有初始化路径和已核定的选项、必填属性，不设置推断默认值。已有字段、已有发票或元数据冲突时禁止覆盖或回填。不得改税率、计价、历史单据、权限或部署生产。",
+      "allowed_domains": ["unclassified"],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/test_purchase_invoice_tax_reconcile.py"
+      ],
+      "capabilities": ["migration"]
+    },
+    {
       "id": "ARCH-2026-002",
       "enabled": true,
       "expires": "2026-10-15",
@@ -611,18 +623,6 @@
       "allowed_domains": ["platform"],
       "allowed_paths": ["ashan_cn_procurement/ashan_cn_procurement/hooks.py"],
       "capabilities": ["hooks"]
-    },
-    {
-      "id": "ARCH-2026-1231-03",
-      "enabled": true,
-      "expires": "2027-01-31",
-      "reason": "仅允许为全新空站的 Purchase Invoice 补齐现有发票类型选择字段及对应安装测试。复用 setup.py 现有初始化路径和已核定的选项、必填属性，不设置推断默认值。已有字段、已有发票或元数据冲突时禁止覆盖或回填。不得改税率、计价、历史单据、权限或部署生产。",
-      "allowed_domains": ["unclassified"],
-      "allowed_paths": [
-        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
-        "ashan_cn_procurement/ashan_cn_procurement/tests/test_purchase_invoice_tax_reconcile.py"
-      ],
-      "capabilities": ["migration"]
     }
   ]
 }
