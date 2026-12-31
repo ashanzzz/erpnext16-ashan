@@ -1832,3 +1832,48 @@ html[data-theme="dark"] .ashan-sidebar-flyout {
     border-color: var(--ashan-border-strong, #475569) !important;
     color: var(--ashan-text, #f8fafc) !important;
 }
+
+/* Keep the business menu aligned when its current page changes. */
+.body-sidebar-container.expanded .body-sidebar[data-ashan-business-nav] .section-item > .standard-sidebar-item .sidebar-item-icon {
+    display: inline-flex !important;
+    justify-content: center;
+    align-items: center;
+    width: var(--ashan-font-size-section-title) !important;
+    min-width: var(--ashan-font-size-section-title) !important;
+    color: var(--ashan-text-secondary) !important;
+}
+
+.body-sidebar[data-ashan-business-nav] .sidebar-child-item .standard-sidebar-item .item-anchor {
+    padding-inline-start: calc(var(--ashan-font-size-section-title) + var(--ashan-space-2) * 2) !important;
+}
+
+.body-sidebar[data-ashan-business-nav] .sidebar-child-item .standard-sidebar-item .sidebar-item-label {
+    font-weight: 500 !important;
+    color: var(--ashan-text-secondary) !important;
+}
+
+.body-sidebar[data-ashan-business-nav] .sidebar-child-item .standard-sidebar-item.active-sidebar {
+    background: var(--ashan-action-soft) !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+}
+
+.body-sidebar[data-ashan-business-nav] .sidebar-child-item .standard-sidebar-item.active-sidebar .sidebar-item-label {
+    color: var(--ashan-action-hover) !important;
+    font-weight: 600 !important;
+}
+
+.body-sidebar[data-ashan-business-nav] .sidebar-child-item .standard-sidebar-item.active-sidebar .sidebar-item-label::before {
+    position: absolute;
+    inset-inline-start: var(--ashan-space-2);
+    width: 3px !important;
+    height: var(--ashan-font-size-section-title) !important;
+    border-radius: var(--ashan-radius-sm) !important;
+    margin: 0 !important;
+}
+
+.body-sidebar[data-ashan-business-nav] .item-anchor:focus-visible,
+#ashan-sidebar-flyout .ashan-sidebar-flyout-link:focus-visible {
+    outline: 2px solid var(--ashan-action-hover) !important;
+    outline-offset: -2px;
+}
