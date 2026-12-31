@@ -9,15 +9,27 @@
 | R0-A | AUDITED | 工程维护者已核对源码、官方版本和站点元数据。离线测试修复 `b2e11ac`，目录及清单 `9270e6a`。运行证据仅本机保存 |
 | R0-B | TESTING | 隔离站已建并按需停机。合成账套、9 个角色身份、29 页首屏已检查。[#174](https://github.com/ashanzzz/erpnext16-ashan/pull/174) 修复测试隔离。空站字段及旧薪酬依赖待解决 |
 | R1 | TESTING | #171 已批准并合入 `f9478e0`。[#173](https://github.com/ashanzzz/erpnext16-ashan/pull/173) 通过 12 组前后对比，待合并。新站字段审批 [#176](https://github.com/ashanzzz/erpnext16-ashan/pull/176)、[#177](https://github.com/ashanzzz/erpnext16-ashan/pull/177) 各自独立，禁止自行批准 |
-| R2 | UNVERIFIED | 依赖 R0-B。以原生 Form、List、Report 对照 Kit 和 Shell 的 18 个重名变量，验证焦点、暗色、字号、布局和资源 |
+| R2 | TESTING | 依赖 R0-B。以原生 Form、List、Report 对照 Kit 和 Shell 的 18 个重名变量，验证焦点、暗色、字号、布局和资源 |
 | R3 | TESTING | 依赖 R0-B。先对 W01 的五个工作区做角色对照。分别验证旧布局、Apps、上下文、P27，禁止推定权限政策 |
 | R4 | UNVERIFIED | R2、R3 后先做 P21，再做 P08、原生采购、P09。保留旧入口，三视口双模式及差额再现 |
-| R5 | UNVERIFIED | R4 后 P01–P08，逐开关核对原生单据链、部分收货、退货和计价 |
+| R5 | TESTING | R4 后 P01–P08，逐开关核对原生单据链、部分收货、退货和计价 |
 | R6 | TESTING | R4 后 P09–P15、P21–P22，凭证、支付、对账、月结、反审核与导出一致 |
 | R7 | UNVERIFIED | R4 后 P16–P20、P23–P26，先锁合成样本，对比两套算薪、物业及合规 |
 | R8 | UNVERIFIED | R3 后 P27–P29 和下表所有扩展面，核对动态增量和未入菜单的直达页面 |
 | R9 | UNVERIFIED | 各批持续采样。仅在依赖、功能等价、资源差值和回退有证据后清理 |
 | R10 | BLOCKED | 逐项复测、确认无未解释差异、交付前后图及发布回退演练。生产另批 |
+
+### 采购界面与业务侧栏 · 第三轮
+
+| 任务 | 实测与审查 | 下一项 |
+|---|---|---|
+| R3 导航 | [#178](https://github.com/ashanzzz/erpnext16-ashan/pull/178) `10fb3a9`，保留原生分组与公司来源，复核当前页与键盘往返 | 检查空公司、更多角色、暗色、原生非业务侧栏和不同启动布局 |
+| R2、P01、P10 | [#179](https://github.com/ashanzzz/erpnext16-ashan/pull/179) `e1d34f4`，按物料查整单，区分入库与未开票金额。**A02 发布阻断**，等待月结岗位确认 | 复核商业数据可见范围、查询上限、上下游单据、金额精度和空站税价依赖 |
+| P01 物料申请 | [#180](https://github.com/ashanzzz/erpnext16-ashan/pull/180) `0e31a55`，依赖 #179 返回单位和共用样式，整单动作随选择及已有权限显示 | 覆盖更多岗位、重复提交、修订撤销、混合单位和批选所影响单据 |
+| R0 新站 | [#181](https://github.com/ashanzzz/erpnext16-ashan/pull/181) 仅申请复用既有物料申请开票覆盖字段 | 先审批，后独立实现和全新空站复验。九项临时税价字段另审 |
+| 逐页设计 | P01 和 P10 有离线可交互样板，P01–P29 均有本机截图和首要任务选项 | 记录使用者表达的操作顺序、要保留和要去除的内容。未收到意见时保持待确认，禁止代填或批量套用 |
+
+三个实现均为草稿，未合并或上线。详见[复测证据、已知差异与回退](docs/ai/NATIVE_R0_AUDIT.md)。当前隔离站已停机。
 
 ### 接力约定
 
@@ -27,7 +39,7 @@
 
 | ID | 阶段 | 路由名 | 角色数 | 候选取舍与下一条验证 | 状态 |
 |---|---|---|---:|---|---|
-| P01 | R5 | `material-request-workbench` | 5 | 扩展物料申请，核对本人范围、快速录入和审批 | SMOKE |
+| P01 | R5 | `material-request-workbench` | 5 | 按单查物料、草稿及选择已局测。覆盖字段的空站安装和本人范围待核 | TESTING #179 #180 #181 |
 | P02 | R5 | `procurement-execution-workbench` | 5 | 扩展采购订单，保留跨单批选及部分执行余量 | SMOKE |
 | P03 | R5 | `material-receipt-workbench` | 3 | 扩展收货，分批、退货和仓库范围 | SMOKE |
 | P04 | R5 | `purchase-invoice-center` | 5 | 扩展采购发票，逐行税差与付款关联 | SMOKE |
@@ -36,7 +48,7 @@
 | P07 | R5 | `stock-issue-workbench` | 3 | 扩展 Stock Entry，复核单位、可用量与重复提交 | SMOKE |
 | P08 | R4/R5 | `stock-ledger-workbench` | 5 | 保留台账，按数量及金额独立复算，核对 Bin 和隐藏金额 | BLOCKED #176 |
 | P09 | R4/R6 | `monthly-closing-center` | 15 | 保留前置矩阵，核对锁定、解锁原因和审计 | SMOKE |
-| P10 | R6 | `monthly-settlement-picker` | 7 | 保留匹配，核对期间和重复结算 | SMOKE |
+| P10 | R6 | `monthly-settlement-picker` | 7 | 金额与筛选已局测。A02 岗位范围待确认，继续核对期间、重复结算和关联单据授权 | BLOCKED A02 |
 | P11 | R6 | `reimbursement-picker` | 3 | 扩展自定义整算单和原生付款，检查撤销回写 | SMOKE |
 | P12 | R6 | `wire-transfer-picker` | 3 | 保留选择器，核对重复付款防护和凭证 | BLOCKED #177 |
 | P13 | R6 | `tax-invoice-center` | 3 | 保留批量导入，核对查重、只读加载及异常重试 | SMOKE |
