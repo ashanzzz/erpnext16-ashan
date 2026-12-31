@@ -75,7 +75,7 @@ class MonthlySettlementPicker {
 
     render_layout() {
         const html = `
-            <div class="picker-page-container">
+            <div class="picker-page-container" data-workbench="monthly-settlement">
                 <!-- Top Header (Unified Unboxed Standard) -->
                 <div class="picker-top-bar ashan-clean-title-bar">
                     <div class="picker-title-group">
@@ -85,46 +85,46 @@ class MonthlySettlementPicker {
 
                 <!-- Filter Controls Bar -->
                 <div class="picker-filter-bar" id="monthly-filter-bar">
-                    <div class="picker-filter-group" id="monthly-invoicing-filter-group">
+                    <div class="picker-filter-group ashan-hidden" id="monthly-invoicing-filter-group">
                         <label>开票状态:</label>
                         <div class="picker-status-btn-group" id="monthly-status-btn-group">
-                            <button type="button" class="picker-status-btn active" data-status="pending">待开票入库</button>
-                            <button type="button" class="picker-status-btn" data-status="completed">已开票入库</button>
-                            <button type="button" class="picker-status-btn" data-status="all">全部入库单据</button>
+                            <button type="button" class="picker-status-btn active" data-status="pending">待开票</button>
+                            <button type="button" class="picker-status-btn" data-status="completed">已开票</button>
+                            <button type="button" class="picker-status-btn" data-status="all">全部</button>
                         </div>
                     </div>
                     <div class="picker-filter-group">
-                        <label>供应商:</label>
-                        <input type="text" class="picker-filter-input" data-filter="supplier" placeholder="搜索月结供应商..." />
+                        <label for="monthly-search-supplier">月结供应商</label>
+                        <input id="monthly-search-supplier" type="search" class="picker-filter-input" data-filter="supplier" placeholder="搜索供应商" />
                     </div>
                     <div class="picker-filter-group">
-                        <label>入库单号:</label>
-                        <input type="text" class="picker-filter-input" data-filter="pr_name" placeholder="入库单号..." />
+                        <label for="monthly-search-pr_name">入库单号</label>
+                        <input id="monthly-search-pr_name" type="search" class="picker-filter-input" data-filter="pr_name" placeholder="单号" />
                     </div>
                     <div class="picker-filter-group">
-                        <label>物料编码/名称:</label>
-                        <input type="text" class="picker-filter-input" data-filter="item_code" placeholder="搜索物料..." />
+                        <label for="monthly-search-item_code">物料</label>
+                        <input id="monthly-search-item_code" type="search" class="picker-filter-input" data-filter="item_code" placeholder="编码或名称" />
                     </div>
                     <div class="picker-filter-group">
-                        <label>经手人:</label>
-                        <input type="text" class="picker-filter-input" data-filter="owner" placeholder="录单人..." />
+                        <label for="monthly-search-owner">制单人</label>
+                        <input id="monthly-search-owner" type="search" class="picker-filter-input" data-filter="owner" placeholder="制单人" />
                     </div>
                 </div>
 
                 <!-- Action Bar (View Switcher + Selection Summary + Primary Actions) -->
                 <div class="picker-action-bar">
                     <div class="picker-summary-text">
-       <div class="picker-view-switch-group">
+                        <div class="picker-view-switch-group">
                             <button type="button" class="picker-view-btn active" data-mode="doc">单号视图</button>
                             <button type="button" class="picker-view-btn" data-mode="detail">明细视图</button>
                         </div>
-                        <span>已选 <strong class="picker-summary-highlight" id="monthly-selected-count">0</strong> 项</span>
-                        <span>本次总计: <strong class="picker-summary-highlight" id="monthly-selected-amount">¥ 0.00</strong></span>
+                        <span class="monthly-selection ashan-hidden" role="status">已选 <strong id="monthly-selected-count"></strong><span id="monthly-selected-unit"></span></span>
+                        <span class="monthly-selection ashan-hidden">入库金额 <strong id="monthly-selected-amount"></strong></span>
+                        <span id="monthly-unbilled-summary" class="ashan-hidden">未开票金额 <strong id="monthly-selected-unbilled"></strong></span>
                     </div>
                     <div class="picker-btn-group">
-                        <button type="button" class="picker-btn-secondary" id="monthly-select-all-btn">全选本页</button>
-                        <button type="button" class="picker-btn-secondary" id="monthly-clear-sel-btn">清空选择</button>
-                        <button type="button" class="picker-btn-primary" id="monthly-open-create-modal-btn">新建月结入库补录</button>
+                        <button type="button" class="picker-btn-secondary monthly-selection ashan-hidden" id="monthly-clear-sel-btn">清空选择</button>
+                        <button type="button" class="picker-btn-primary" id="monthly-open-create-modal-btn">补录月结采购</button>
                     </div>
                 </div>
 
@@ -234,25 +234,26 @@ class MonthlySettlementPicker {
             self.load_table_data();
         });
 
-        // Select All / Clear Select
-        $("#monthly-select-all-btn").on("click", function () {
-            self.cached_rows.forEach((r) => {
-                const key = self.view_mode === "detail" ? r.pri_name : r.pr_name;
-                self.selected_items.add(key);
-            });
-            self.update_selection_summary();
-            self.sync_checkbox_states();
-        });
-
-        $("#monthly-clear-sel-btn").on("click", function () {
+        $(this.page.body).on("change", "#monthly-select-all-header", function () {
             self.selected_items.clear();
-            self.update_selection_summary();
+            if (this.checked) {
+                for (const row of self.cached_rows) {
+                    self.selected_items.add(self.view_mode === "detail" ? row.pri_name : row.pr_name);
+                }
+            }
             self.sync_checkbox_states();
+            self.update_selection_summary();
+        });
+        $(this.page.body).find("#monthly-clear-sel-btn").on("click", function () {
+            self.selected_items.clear();
+            self.sync_checkbox_states();
+            self.update_selection_summary();
         });
 
         // Checkbox change in table
         $("#monthly-table-tbody").on("change", ".picker-row-checkbox", function () {
-            const key = $(this).data("key");
+            const key = this.dataset.key;
+            $(this).closest("tr").toggleClass("row-selected", this.checked);
             if ($(this).is(":checked")) {
                 self.selected_items.add(key);
             } else {
@@ -330,6 +331,11 @@ class MonthlySettlementPicker {
     }
 
     auto_adapt_default_match_status() {
+        if (!this.can_manage_invoicing()) {
+            this.match_status = "all";
+            this.sync_status_btn_ui();
+            return;
+        }
         if (this._user_selected_match_status) return;
         const pendingCount = Number(this.kpis?.pending_item_count || 0);
         this.match_status = pendingCount > 0 ? "pending" : "all";
@@ -376,7 +382,11 @@ class MonthlySettlementPicker {
             });
             if (request_id !== this._table_request_id) return;
             if (r.message) {
+                this.kpis.can_invoice = r.message.can_invoice === true;
+                $(this.page.body).find("#monthly-invoicing-filter-group").toggleClass("ashan-hidden", !this.kpis.can_invoice);
+                if (!this.kpis.can_invoice) this.match_status = "all";
                 this.cached_rows = r.message.rows || [];
+                this.selected_items.clear();
                 this._pendingResetSort = true;
                 // monthly badge removed
                 if (this.view_mode === "detail") {
@@ -395,13 +405,7 @@ class MonthlySettlementPicker {
     }
 
     can_manage_invoicing() {
-        if (frappe.model && typeof frappe.model.can_create === "function") {
-            return frappe.model.can_create("Purchase Invoice");
-        }
-        if (frappe.boot && frappe.boot.user && Array.isArray(frappe.boot.user.can_create)) {
-            return frappe.boot.user.can_create.includes("Purchase Invoice");
-        }
-        return false;
+        return this.kpis?.can_invoice === true;
     }
 
     can_auto_issue_stock() {
@@ -445,8 +449,8 @@ class MonthlySettlementPicker {
                     ? (3 + 13 + (can_invoice ? 3 : 0))
                     : (3 + 8 + (can_invoice ? 3 : 0));
                 const msg = self.view_mode === "detail"
-                    ? "当前暂无月结入库补录记录，点击上方“新建月结入库补录”即可录入。"
-                    : "当前暂无月结补录单据记录";
+                    ? "未找到匹配的入库明细，请核对供应商和筛选条件。"
+                    : "未找到匹配的补录单据，请核对供应商和筛选条件。";
                 return {
                     key: `${self.view_mode}|${total_cols}`,
                     html: `
@@ -461,6 +465,7 @@ class MonthlySettlementPicker {
             getFooterSpec: (rows) => self.build_footer_spec(rows),
             onAfterRender: () => {
                 self.sync_top_scrollbar_width();
+                self.sync_checkbox_states();
                 self.update_selection_summary();
             },
         });
@@ -484,8 +489,8 @@ class MonthlySettlementPicker {
             </th>
             <th class="picker-col-company col-w-company-badge">所属公司</th>
         `;
-        ths += `<th class="picker-col-docname col-w-docname">单据编号</th>`;
-        ths += `<th class="picker-col-date col-w-date">单据日期</th>`;
+        ths += `<th class="picker-col-docname col-w-docname">入库单号</th>`;
+        ths += `<th class="picker-col-date col-w-date">入库日期</th>`;
         if (can_invoice) {
             ths += `<th class="picker-col-status col-w-status">开票状态</th>`;
         }
@@ -498,10 +503,10 @@ class MonthlySettlementPicker {
                 <th class="picker-col-qty-val col-w-qty">数量</th>
                 <th class="picker-col-uom col-w-uom">单位</th>
                 <th class="picker-col-rate col-w-rate">单价</th>
-                <th class="picker-col-money col-w-money">金额</th>
+                <th class="picker-col-money col-w-money">入库金额</th>
             `;
             if (can_invoice) {
-                ths += `<th class="picker-col-money col-w-money">待付金额</th>`;
+                ths += `<th class="picker-col-money col-w-money">未开票金额</th>`;
             }
             ths += `
                 <th class="picker-col-warehouse">收货仓库</th>
@@ -510,13 +515,13 @@ class MonthlySettlementPicker {
         } else {
             ths += `
                 <th class="picker-col-supplier col-w-supplier">供应商</th>
-                <th class="picker-col-doc-details col-w-fluid">单据明细</th>
                 <th class="picker-col-item-count col-w-item-count">物料项数</th>
-                <th class="picker-col-money col-w-money">单据总额</th>
+                <th class="picker-col-money col-w-money">入库金额</th>
             `;
             if (can_invoice) {
-                ths += `<th class="picker-col-money col-w-money">待付金额</th>`;
+                ths += `<th class="picker-col-money col-w-money">未开票金额</th>`;
             }
+            ths += `<th class="picker-col-doc-details col-w-fluid">单据明细</th>`;
             ths += `<th class="picker-col-linked-doc col-w-linked-doc">关联采购订单</th>`;
         }
         if (can_invoice) {
@@ -542,7 +547,7 @@ class MonthlySettlementPicker {
             <tr class="ashan-row-clickable ${is_checked ? "row-selected" : ""}" data-doctype="Purchase Receipt" data-name="${esc(r.pr_name)}">
                 <td class="picker-col-sticky-1">${idx + 1}</td>
                 <td class="picker-col-sticky-2">
-                    <input type="checkbox" class="picker-row-checkbox" data-key="${esc(r.pri_name)}" ${is_checked} />
+                    <input type="checkbox" class="picker-row-checkbox" data-key="${esc(r.pri_name)}" aria-label="选择 ${esc(r.pr_name)} 第 ${idx + 1} 项" ${is_checked} />
                 </td>
                 <td class="picker-col-company">${compMeta.html}</td>
                 <td class="picker-col-docname">
@@ -596,7 +601,7 @@ class MonthlySettlementPicker {
             <tr class="ashan-row-clickable ${is_checked ? "row-selected" : ""}" data-doctype="Purchase Receipt" data-name="${esc(r.pr_name)}">
                 <td class="picker-col-sticky-1">${idx + 1}</td>
                 <td class="picker-col-sticky-2">
-                    <input type="checkbox" class="picker-row-checkbox" data-key="${esc(r.pr_name)}" ${is_checked} />
+                    <input type="checkbox" class="picker-row-checkbox" data-key="${esc(r.pr_name)}" aria-label="选择 ${esc(r.pr_name)}" ${is_checked} />
                 </td>
                 <td class="picker-col-company">${compMeta.html}</td>
                 <td class="picker-col-docname">
@@ -613,17 +618,17 @@ class MonthlySettlementPicker {
                     </td>
                 ` : ""}
                 <td class="picker-col-supplier">${frappe.utils.escape_html(r.supplier || "-")}</td>
+                <td class="picker-col-item-count picker-qty-cell">${r.item_count || 1}</td>
+                <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.total_amount)}</strong></td>
+                ${can_invoice ? `
+                    <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.unbilled_amount)}</strong></td>
+                ` : ""}
                 ${(() => {
                     const detailCell = (window.AshanUI && AshanUI.formatDocDetailsCell)
                         ? AshanUI.formatDocDetailsCell(r.doc_details || r.items_preview, r.doc_details_full, r.item_count || r.doc_details_count, "单据明细")
                         : { attrs: "", html: frappe.utils.escape_html(r.doc_details || r.items_preview || "-") };
                     return `<td class="picker-col-doc-details col-w-fluid"${detailCell.attrs}>${detailCell.html}</td>`;
                 })()}
-                <td class="picker-col-item-count picker-qty-cell">${r.item_count || 1}</td>
-                <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.total_amount)}</strong></td>
-                ${can_invoice ? `
-                    <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.unbilled_amount)}</strong></td>
-                ` : ""}
                 <td class="picker-col-linked-doc">${r.purchase_order ? `<span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Purchase Order" data-name="${frappe.utils.escape_html(r.purchase_order)}">${frappe.utils.escape_html(r.purchase_order)}</span>` : "-"}</td>
                 ${can_invoice ? (() => {
                     const piSum = window.AshanUI && AshanUI.formatCompactSummary ? AshanUI.formatCompactSummary(r.linked_pi_names, { label: "关联采购发票", unit: "张", mono: true }) : null;
@@ -649,15 +654,17 @@ class MonthlySettlementPicker {
                 sum_amt += flt(r.amount);
                 sum_unbilled += flt(r.unbilled_amount);
             });
+            const units = new Set(list.map((row) => row.uom));
+            const unit = units.size === 1 ? list[0]?.uom : "";
             const middle_empty = can_invoice ? 7 : 6;
             return {
-                key: `detail|${can_invoice ? 1 : 0}|${list.length}|${sum_qty.toFixed(2)}|${sum_amt.toFixed(2)}|${sum_unbilled.toFixed(2)}`,
+                key: `detail|${can_invoice ? 1 : 0}|${unit}|${list.length}|${sum_qty.toFixed(2)}|${sum_amt.toFixed(2)}|${sum_unbilled.toFixed(2)}`,
                 html: `
                     <tr>
                         <td colspan="${prefix_cols}" class="picker-col-sticky-foot">合计 (共 ${list.length} 笔)</td>
                         <td colspan="${middle_empty}"></td>
-                        <td class="picker-qty-cell">${sum_qty.toFixed(2)}</td>
-                        <td></td>
+                        <td class="picker-qty-cell">${unit ? sum_qty.toFixed(2) : "—"}</td>
+                        <td>${frappe.utils.escape_html(unit || "")}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(sum_amt)}</td>
                         ${can_invoice ? `<td class="picker-money-cell">${this.fmt_money(sum_unbilled)}</td>` : ""}
@@ -677,7 +684,7 @@ class MonthlySettlementPicker {
             sum_unbilled += flt(r.unbilled_amount);
             sum_items += (r.item_count || 1);
         });
-        const middle_empty = can_invoice ? 5 : 4;
+        const middle_empty = can_invoice ? 4 : 3;
         return {
             key: `doc|${can_invoice ? 1 : 0}|${list.length}|${sum_items}|${sum_total.toFixed(2)}|${sum_unbilled.toFixed(2)}`,
             html: `
@@ -687,7 +694,7 @@ class MonthlySettlementPicker {
                     <td class="picker-qty-cell">${sum_items}</td>
                     <td class="picker-money-cell">${this.fmt_money(sum_total)}</td>
                     ${can_invoice ? `<td class="picker-money-cell">${this.fmt_money(sum_unbilled)}</td>` : ""}
-                    <td></td>
+                    <td colspan="2"></td>
                     ${can_invoice ? "<td></td>" : ""}
                     <td></td>
                 </tr>
@@ -695,40 +702,38 @@ class MonthlySettlementPicker {
         };
     }
     update_selection_summary() {
-        const count = this.selected_items.size;
-        let amount = 0.0;
-
-        if (this.view_mode === "detail") {
-            this.cached_rows.forEach((r) => {
-                if (this.selected_items.has(r.pri_name)) {
-                    amount += flt(r.unbilled_amount > 0 ? r.unbilled_amount : r.amount);
-                }
-            });
-        } else {
-            this.cached_rows.forEach((r) => {
-                if (this.selected_items.has(r.pr_name)) {
-                    amount += flt(r.unbilled_amount > 0 ? r.unbilled_amount : r.total_amount);
-                }
-            });
+        const detail = this.view_mode === "detail";
+        const can_invoice = this.can_manage_invoicing();
+        let count = 0;
+        let amount = 0;
+        let unbilled = 0;
+        for (const row of this.cached_rows) {
+            if (!this.selected_items.has(detail ? row.pri_name : row.pr_name)) continue;
+            count++;
+            amount += flt(detail ? row.amount : row.total_amount);
+            if (can_invoice) unbilled += flt(row.unbilled_amount);
         }
-
+        const full = count > 0 && count === this.cached_rows.length;
+        $("#monthly-select-all-header").prop({ checked: full, indeterminate: count > 0 && !full, disabled: !this.cached_rows.length });
         $("#monthly-selected-count").text(count);
+        $("#monthly-selected-unit").text(detail ? "项" : "单");
         $("#monthly-selected-amount").text(this.fmt_money(amount));
+        $("#monthly-selected-unbilled").text(can_invoice ? this.fmt_money(unbilled) : "");
+        $("#monthly-unbilled-summary").toggleClass("ashan-hidden", !count || !can_invoice);
+        $(this.page.body).find(".monthly-selection").toggleClass("ashan-hidden", !count);
     }
 
     sync_checkbox_states() {
         const self = this;
         $("#monthly-table-tbody .picker-row-checkbox").each(function () {
-            const key = $(this).data("key");
-            $(this).prop("checked", self.selected_items.has(key));
+            const key = this.dataset.key;
+            const selected = self.selected_items.has(key);
+            $(this).prop("checked", selected).closest("tr").toggleClass("row-selected", selected);
         });
     }
 
     fmt_money(val) {
-        return "¥ " + flt(val || 0, 2).toLocaleString("zh-CN", {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-        });
+        return AshanUI.formatMoney(flt(val, 2));
     }
 
     // =========================================================================
@@ -737,9 +742,13 @@ class MonthlySettlementPicker {
 
     open_create_monthly_receipt_modal() {
         const self = this;
+        if (!self.companies.length) {
+            frappe.msgprint(__("暂无可用公司，请刷新后重试。"));
+            return;
+        }
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
-            title: __("新建月结入库补录"),
+            title: __("补录月结采购"),
             size: "extra-large",
             static: true,
             fields: [
@@ -748,7 +757,7 @@ class MonthlySettlementPicker {
                     fieldname: "form_html",
                 },
             ],
-            primary_action_label: __("生成并过账"),
+            primary_action_label: __("生成订单并入库"),
             primary_action: async function () {
                 await self.submit_create_monthly_receipt(d);
             },
@@ -771,9 +780,10 @@ class MonthlySettlementPicker {
                 <div class="ashan-smart-section">
                     <div class="ashan-smart-section-header">
                         <div class="ashan-smart-section-title">
-                            <span>月结业务信息</span>
+                            <span>已自行采购，未事先申请</span>
                         </div>
                     </div>
+                    <p class="text-muted">先核对是否已入库。确认后，系统将生成并提交采购订单和入库单。</p>
                     <div class="ashan-smart-grid-4">
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">所属公司 <span class="req">*</span></label>
@@ -783,17 +793,18 @@ class MonthlySettlementPicker {
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">月结供应商 <span class="req">*</span></label>
-                            <input type="text" class="ashan-smart-control" id="modal-monthly-supplier" placeholder="搜索或输入供应商名称..." />
+                            <input type="text" class="ashan-smart-control" id="modal-monthly-supplier" placeholder="请输入供应商名称" aria-describedby="monthly-supplier-hint" />
                         </div>
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">入库日期</label>
+                            <label class="ashan-smart-field-label">实际入库日期</label>
                             <input type="date" class="ashan-smart-control" id="modal-monthly-date" value="${window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.nowdate()}" />
                         </div>
                         <div class="ashan-smart-field">
                             <label class="ashan-smart-field-label">收货目标仓库</label>
-                            <input type="text" class="ashan-smart-control" id="modal-monthly-warehouse" placeholder="默认 Goods In Transit / Stores..." />
+                            <input type="text" class="ashan-smart-control" id="modal-monthly-warehouse" placeholder="填写实际收货仓库" />
                         </div>
                     </div>
+                    <p class="text-muted" id="monthly-supplier-hint">供应商名称未匹配时，有建档权限的账号会新建供应商，请核对全称。</p>
                     ${self.can_auto_issue_stock() ? `
                     <label class="ashan-smart-toggle-box" id="modal-monthly-auto-issue-wrap">
                         <input type="checkbox" id="modal-monthly-auto-issue" />
