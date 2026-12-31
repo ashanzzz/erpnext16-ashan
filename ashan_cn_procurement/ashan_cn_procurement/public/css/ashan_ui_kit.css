@@ -10679,12 +10679,26 @@ tr.ashan-xl-h28 { height: 28px; }
     color: var(--ashan-surface) !important;
 }
 
-.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(button, input):focus-visible {
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(button, input, select, a):focus-visible {
     outline: 2px solid var(--ashan-action-hover) !important;
     outline-offset: 2px;
 }
 
 @media (pointer: coarse), (max-width: 760px) {
+    .picker-page-container[data-workbench="request"] #picker-filter-bar .picker-filter-group:first-child {
+        flex-basis: 100%;
+    }
+
+    .picker-page-container[data-workbench="request"] #picker-filter-bar .picker-filter-group:has(#mr-progress) {
+        flex-basis: 100%;
+        flex-wrap: nowrap !important;
+    }
+
+    .picker-page-container[data-workbench="request"] #mr-progress {
+        flex: 1;
+        min-width: 0;
+    }
+
     .picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-view-switch-group, .picker-status-btn-group, .ashan-segmented-control) {
         height: auto !important;
         max-height: none !important;
@@ -10693,7 +10707,7 @@ tr.ashan-xl-h28 { height: 28px; }
         flex-wrap: wrap !important;
     }
 
-    .picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-action-bar, .picker-filter-bar) :is(input, button) {
+    .picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-action-bar, .picker-filter-bar) :is(input, button, select) {
         min-width: 44px !important;
         min-height: 44px !important;
     }
