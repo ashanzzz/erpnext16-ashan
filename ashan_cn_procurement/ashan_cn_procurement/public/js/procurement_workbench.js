@@ -28,6 +28,16 @@ function open_wl_item_quick_entry_for_row($trigger, rows_data, on_updated) {
     });
 }
 
+// Native Material Request.status describes the entire application in both views.
+const REQUEST_PROGRESS = new Map([
+    ["Pending", ["未下单", "ashan-status-amber"]],
+    ["Partially Ordered", ["部分下单", "ashan-status-blue"]],
+    ["Ordered", ["已下单", "ashan-status-blue"]],
+    ["Partially Received", ["部分收货", "ashan-status-blue"]],
+    ["Received", ["已收货", "ashan-status-green"]],
+    ["Stopped", ["已停止", "ashan-status-gray"]],
+]);
+
 const PROCUREMENT_WORKBENCH_PROFILES = {
     request: {
         key: "request",
@@ -80,7 +90,7 @@ class ProcurementOrderPickerCenter {
         this._resizeDebounce = null;
         this._onContextChanged = null;
         this.filters = {
-            item_to_mr: { match_status: "all", mr_name: "", item_code: "", item_group: "", department: "" },
+            item_to_mr: { match_status: "submitted", request_progress: "", mr_name: "", item_code: "", item_group: "", department: "" },
             mr_to_po: { match_status: "pending", linked_doc: "", supplier: "", department: "", item_code: "", from_date: "", to_date: "" },
             po_to_pr: { match_status: "pending", linked_doc: "", supplier: "", warehouse: "", po_name: "", item_code: "" },
             pr_to_pi: { match_status: "pending", source_type: "all", linked_doc: "", supplier: "", pr_name: "", item_code: "" },
@@ -649,7 +659,8 @@ class ProcurementOrderPickerCenter {
             if (!this.filters[st]) return;
             if (st === "item_to_mr") {
                 if (!this.filters[st]._user_selected_match_status) {
-                    this.filters[st].match_status = "all";
+                    this.filters[st].match_status = "submitted";
+                    this.filters[st].request_progress = "";
                 }
                 return;
             }
@@ -771,17 +782,23 @@ class ProcurementOrderPickerCenter {
 
         let filters_html = "";
         if (stage === "item_to_mr") {
-            const ms = this.filters[stage].match_status || "all";
-            const draft_count = (this.kpis["item_to_mr"] && this.kpis["item_to_mr"].count) || 0;
-            const draft_label = draft_count > 0 ? `草稿 (${draft_count})` : "草稿";
+            const ms = this.filters[stage].match_status || "submitted";
+            const progress = this.filters[stage].request_progress;
+            const options = Array.from(REQUEST_PROGRESS, ([status, [label]]) =>
+                `<option value="${status}" ${progress === status ? "selected" : ""}>${label}</option>`
+            ).join("");
             filters_html = `
                 <div class="picker-filter-group">
-                    <label>单据状态:</label>
-                    <div class="picker-status-btn-group" data-filter="match_status">
-                        <button type="button" class="picker-status-btn ${ms === 'all' ? 'active' : ''}" data-value="all">全部</button>
-                        <button type="button" class="picker-status-btn ${ms === 'draft' ? 'active' : ''}" data-value="draft">${draft_label}</button>
-                        <button type="button" class="picker-status-btn ${ms === 'submitted' ? 'active' : ''}" data-value="submitted">正式</button>
+                    <div class="picker-status-btn-group" data-filter="match_status" role="group" aria-label="申请单范围">
+                        ${[["submitted", "已提交"], ["draft", "草稿"], ["all", "全部"]].map(([value, label]) => `
+                            <button type="button" class="picker-status-btn ${ms === value ? "active" : ""}" aria-pressed="${ms === value}" data-value="${value}">${label}</button>`).join("")}
                     </div>
+                </div>
+                <div class="picker-filter-group">
+                    <label for="mr-progress">采购进度</label>
+                    <select id="mr-progress" class="picker-filter-select" ${ms === "submitted" ? "" : "disabled"}>
+                        <option value="">全部进度</option>${options}
+                    </select>
                 </div>
                 <div class="picker-filter-group">
                     <label for="mr-search-number">申请单号</label>
@@ -948,6 +965,15 @@ class ProcurementOrderPickerCenter {
             self.debounce_reload();
         });
 
+        if (stage === "item_to_mr") {
+            $bar.find("#mr-progress").on("change", function () {
+                self.filters[stage].request_progress = this.value;
+                self.filters[stage]._user_selected_match_status = true;
+                clearTimeout(self._debounce_timer);
+                if (self.selected_map.size) self.clear_selection();
+                self.load_table_data();
+            });
+        }
         $bar.find(".picker-status-btn").on("click", function (e) {
             e.preventDefault();
             const $group = $(this).closest(".picker-status-btn-group");
@@ -958,6 +984,16 @@ class ProcurementOrderPickerCenter {
             self.filters[stage][key] = val;
             if (key === "match_status") {
                 self.filters[stage]._user_selected_match_status = true;
+                if (stage === "item_to_mr") {
+                    $group.find(".picker-status-btn").attr("aria-pressed", "false");
+                    $(this).attr("aria-pressed", "true");
+                    self.filters[stage].request_progress = "";
+                    $bar.find("#mr-progress").val("").prop("disabled", val !== "submitted");
+                    clearTimeout(self._debounce_timer);
+                    if (self.selected_map.size) self.clear_selection();
+                    self.load_table_data();
+                    return;
+                }
                 if (stage === "pr_to_pi") {
                     self.render_filter_bar();
                 }
@@ -1105,7 +1141,7 @@ class ProcurementOrderPickerCenter {
                 ths += `
                     <th class="picker-col-docname col-w-docname">申请单号</th>
                     <th class="picker-col-date col-w-date cell-center">申请日期</th>
-                    <th class="picker-col-status col-w-status cell-center">单据状态</th>
+                    <th class="picker-col-status col-w-status cell-center" title="整张申请单的下单与收货状态">申请进度</th>
                     <th class="picker-col-doc-details col-w-fluid">单据明细</th>
                     <th class="picker-col-item-count col-w-item-count cell-center">物料项数</th>
                     <th class="picker-col-qty-val col-w-qty cell-right">总数量</th>
@@ -1116,7 +1152,7 @@ class ProcurementOrderPickerCenter {
                 ths += `
                     <th class="picker-col-docname col-w-docname">申请单号</th>
                     <th class="picker-col-date col-w-date cell-center">申请日期</th>
-                    <th class="picker-col-status col-w-status cell-center">单据状态</th>
+                    <th class="picker-col-status col-w-status cell-center" title="整张申请单的下单与收货状态">申请进度</th>
                     <th class="picker-col-item-code col-w-item-code">物料代码</th>
                     <th class="picker-col-name col-w-fluid">物料名称</th>
                     <th class="picker-col-spec">规格型号</th>
@@ -1619,9 +1655,11 @@ class ProcurementOrderPickerCenter {
 
             if (stage === "item_to_mr") {
                 const status_badge = this.format_doc_status("Material Request", r.status, r.docstatus, r);
+                const name = frappe.utils.escape_html(r.mr_name || "");
+                const requestLink = `<a class="picker-linked-badge picker-doc-clickable-link" href="/desk/material-request/${encodeURIComponent(r.mr_name)}" data-doctype="Material Request" data-name="${name}" title="查看申请和关联单据" aria-label="查看 ${name} 和关联单据">${name}</a>`;
                 if (mode === "doc") {
                     tr_html += `
-                        <td class="picker-col-docname"><span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Material Request" data-name="${r.mr_name}" title="点击弹窗查看单据详情与操作">${frappe.utils.escape_html(r.mr_name)}</span></td>
+                        <td class="picker-col-docname">${requestLink}</td>
                         <td class="picker-col-date">${r.transaction_date || "-"}</td>
                         <td class="picker-col-status">${status_badge}</td>
                         ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
@@ -1633,7 +1671,7 @@ class ProcurementOrderPickerCenter {
                 } else {
                     tr_html += `
                         <td class="picker-col-docname">
-                            <span class="picker-linked-badge picker-doc-clickable-link" data-doctype="Material Request" data-name="${r.mr_name}" title="点击弹窗查看单据详情与操作">${frappe.utils.escape_html(r.mr_name)}</span>
+                            ${requestLink}
                         </td>
                         <td class="picker-col-date">${r.transaction_date || "-"}</td>
                         <td class="picker-col-status">${status_badge}</td>
@@ -2534,7 +2572,7 @@ class ProcurementOrderPickerCenter {
             const html = `
                 <div class="picker-summary-text">
                     ${view_switch_html}
-                    ${sel_count ? `<span role="status">已选 ${sel_count} ${count_unit}</span>` : ""}
+                    ${sel_count ? `<span role="status">已选 ${sel_count} ${count_unit}</span>` : `<span class="text-muted">点击申请单号查看关联单据</span>`}
                 </div>
                 <div class="picker-btn-group">
                     ${sel_count ? `<button type="button" class="picker-btn-secondary" id="picker-clear-sel-btn">清空选择</button>` : ""}
@@ -3031,6 +3069,10 @@ class ProcurementOrderPickerCenter {
                             : __("成功保存采购申请草稿：<b>{0}</b>", [mr_name]),
                         indicator: "green",
                     }, 6);
+                    const filters = self.filters.item_to_mr;
+                    filters.match_status = submit_doc ? "submitted" : "draft";
+                    filters.request_progress = "";
+                    filters._user_selected_match_status = true;
                     self.refresh_all();
                     if (mr_name) {
                         self.show_doc_detail_modal("Material Request", mr_name);
@@ -3047,7 +3089,7 @@ class ProcurementOrderPickerCenter {
         };
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
-            title: __("物料申请明细"),
+            title: __("新建物料申请"),
             size: "extra-large",
             static: true,
             hasCustomFooter: true,
@@ -3239,6 +3281,11 @@ class ProcurementOrderPickerCenter {
         }
         if (docstatus === 2 || status === "Cancelled") {
             return `<span class="ashan-status-badge ashan-status-gray">已作废</span>`;
+        }
+
+        if (doctype === "Material Request" && Number(docstatus) === 1 && REQUEST_PROGRESS.has(status)) {
+            const [label, cls] = REQUEST_PROGRESS.get(status);
+            return `<span class="ashan-status-badge ${cls}">${label}</span>`;
         }
 
         const STATUS_MAP = {

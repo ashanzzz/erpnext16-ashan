@@ -484,6 +484,14 @@ const actions = () => {{
   inst.update_action_summary();
   return ["create", "cancel", "delete"].filter(a => barHtml.includes(`id="picker-${{a}}-mr-btn"`));
 }};
+inst.auto_adapt_default_match_status();
+const initial = inst.filters.item_to_mr.match_status;
+inst.filters.item_to_mr = {{match_status: "draft", _user_selected_match_status: true}};
+inst.auto_adapt_default_match_status();
+const preserved = inst.filters.item_to_mr.match_status;
+const progress = ["Pending", "Partially Ordered", "Ordered", "Partially Received", "Received", "Stopped"].map(
+    status => inst.format_doc_status("Material Request", status, 1, {{}})
+);
 const idle = actions();
 inst.selected_map.set("MR-1", {{ docstatus: 0, status: "Draft" }});
 const draft = actions();
@@ -493,9 +501,13 @@ inst.capabilities.item_to_mr = {{ can_create: true }};
 const limited = actions();
 inst.capabilities.item_to_mr = {{ can_create: false }};
 const readonly = actions();
-console.log(JSON.stringify({{bindCalled, earlyBinds, idle, draft, mixed, limited, readonly}}));
+console.log(JSON.stringify({{bindCalled, earlyBinds, idle, draft, mixed, limited, readonly, initial, preserved, progress}}));
 """
         res = _run_node(node_script)
+        self.assertEqual(res["initial"], "submitted")
+        self.assertEqual(res["preserved"], "draft")
+        for html, label in zip(res["progress"], ("未下单", "部分下单", "已下单", "部分收货", "已收货", "已停止"), strict=True):
+            self.assertIn(f">{label}<", html)
         self.assertEqual(res["earlyBinds"], 0)
         self.assertEqual(res["bindCalled"], 1, "ProcurementOrderPickerCenter.show() must call bind_global_events()")
         self.assertEqual(res["idle"], ["create"])
