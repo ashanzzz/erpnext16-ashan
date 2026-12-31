@@ -602,6 +602,15 @@
         "large-change",
         "large-rewrite"
       ]
+    },
+    {
+      "id": "ARCH-2026-1231-01",
+      "enabled": true,
+      "expires": "2027-01-31",
+      "reason": "R1 审批范围仅限后续从 app_include_css 移除 qifu_billing_workbench.css 和 jizhong_billing_workbench.css 两个纯注释占位引用。保留原文件、共享账单样式、其余加载顺序和业务钩子。实施前重新核对文件无样式规则，在隔离站验证原生页面及两套账单，出现差异恢复两条引用。",
+      "allowed_domains": ["platform"],
+      "allowed_paths": ["ashan_cn_procurement/ashan_cn_procurement/hooks.py"],
+      "capabilities": ["hooks"]
     }
   ]
 }
