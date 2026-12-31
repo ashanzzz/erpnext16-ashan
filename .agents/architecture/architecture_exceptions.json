@@ -611,6 +611,18 @@
       "allowed_domains": ["platform"],
       "allowed_paths": ["ashan_cn_procurement/ashan_cn_procurement/hooks.py"],
       "capabilities": ["hooks"]
+    },
+    {
+      "id": "ARCH-2026-1231-02",
+      "enabled": true,
+      "expires": "2027-01-31",
+      "reason": "仅允许在既有 setup_stock_restricted_custom_fields 中补齐 Purchase Invoice 已被权限和库存逻辑引用的受限标记，并添加安装一致性测试。保留已存在字段、元数据及历史值，遇到冲突停止。不得改权限规则、回填历史单据、重写已执行补丁或部署生产。",
+      "allowed_domains": ["unclassified"],
+      "allowed_paths": [
+        "ashan_cn_procurement/ashan_cn_procurement/setup.py",
+        "ashan_cn_procurement/ashan_cn_procurement/tests/test_permission_center.py"
+      ],
+      "capabilities": ["migration"]
     }
   ]
 }
