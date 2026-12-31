@@ -10617,4 +10617,84 @@ tr.ashan-xl-h28 { height: 28px; }
     font-size: 12px;
 }
 
+/* Procurement review surfaces. Keep native Desk pages and other pickers untouched. */
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) {
+    background: var(--ashan-surface) !important;
+    min-width: 0;
+}
 
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-top-bar, .picker-filter-bar, .picker-action-bar) {
+    height: auto !important;
+    max-height: none !important;
+    padding: var(--ashan-space-2) 0 !important;
+    gap: var(--ashan-space-3) !important;
+    margin: 0 !important;
+    flex-wrap: wrap !important;
+    overflow: visible !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) .picker-filter-bar {
+    border-bottom: 1px solid var(--ashan-border) !important;
+    justify-content: flex-start !important;
+}
+
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-summary-text, .picker-btn-group, .picker-filter-group) {
+    max-width: 100%;
+    height: auto !important;
+    flex-wrap: wrap !important;
+    gap: var(--ashan-space-2) !important;
+}
+
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) .picker-filter-group:has(input) {
+    flex: 1 1 10rem;
+    min-width: 0;
+    max-width: 20rem;
+}
+
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) .picker-filter-input {
+    flex: 1 1 6rem;
+    width: 100%;
+    min-width: 0 !important;
+    max-width: 100%;
+    background: var(--ashan-surface-subtle) !important;
+}
+
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) .picker-table-wrapper {
+    margin-top: var(--ashan-space-1) !important;
+    box-shadow: none !important;
+}
+
+.picker-page-container :is(#picker-create-mr-btn, #monthly-open-create-modal-btn) {
+    background: var(--ashan-text) !important;
+    border-color: var(--ashan-text) !important;
+    color: var(--ashan-surface) !important;
+}
+
+.picker-page-container :is(#picker-create-mr-btn, #monthly-open-create-modal-btn):hover:not(:disabled) {
+    background: var(--ashan-text-secondary) !important;
+    color: var(--ashan-surface) !important;
+}
+
+.picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(button, input):focus-visible {
+    outline: 2px solid var(--ashan-action-hover) !important;
+    outline-offset: 2px;
+}
+
+@media (pointer: coarse), (max-width: 760px) {
+    .picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-view-switch-group, .picker-status-btn-group, .ashan-segmented-control) {
+        height: auto !important;
+        max-height: none !important;
+        max-width: 100%;
+        gap: var(--ashan-space-2) !important;
+        flex-wrap: wrap !important;
+    }
+
+    .picker-page-container:is([data-workbench="request"], [data-workbench="monthly-settlement"]) :is(.picker-action-bar, .picker-filter-bar) :is(input, button) {
+        min-width: 44px !important;
+        min-height: 44px !important;
+    }
+}

@@ -107,6 +107,7 @@ def get_monthly_settlement_overview_kpis(company: str | None = None) -> dict:
     """, (companies,))[0][0] or 0
 
     return {
+        "can_invoice": can_manage_monthly_invoicing(),
         "pending_item_count": pending_item_count,
         "pending_doc_count": pending_doc_count,
         "pending_unbilled_amount": pending_unbilled_amount,
@@ -137,7 +138,8 @@ def get_monthly_settlement_picker_rows(
     filters = dict(filters or {})
 
     match_status = filters.get("match_status") or "all"
-    if not can_manage_monthly_invoicing():
+    can_invoice = can_manage_monthly_invoicing()
+    if not can_invoice:
         match_status = "all"
 
     conditions = [
@@ -256,6 +258,7 @@ def get_monthly_settlement_picker_rows(
         })
 
     return {
+        "can_invoice": can_invoice,
         "rows": rows,
         "total_count": len(rows),
         "total_qty": sum(r["qty"] for r in rows),
@@ -278,7 +281,8 @@ def get_monthly_settlement_doc_summary_rows(
     filters = dict(filters or {})
 
     match_status = filters.get("match_status") or "all"
-    if not can_manage_monthly_invoicing():
+    can_invoice = can_manage_monthly_invoicing()
+    if not can_invoice:
         match_status = "all"
 
     conditions = [
@@ -316,6 +320,17 @@ def get_monthly_settlement_doc_summary_rows(
     if filters.get("owner"):
         conditions.append("pr.owner LIKE %(owner)s")
         params["owner"] = f"%{filters['owner']}%"
+
+    # Match the document without narrowing the lines used to calculate its totals.
+    if filters.get("item_code"):
+        conditions.append("""
+            EXISTS (
+                SELECT 1 FROM `tabPurchase Receipt Item` matching_item
+                WHERE matching_item.parent = pr.name
+                  AND (matching_item.item_code LIKE %(item_code)s OR matching_item.item_name LIKE %(item_code)s)
+            )
+        """)
+        params["item_code"] = f"%{filters['item_code']}%"
 
     where_clause = " AND ".join(conditions)
 
@@ -394,6 +409,7 @@ def get_monthly_settlement_doc_summary_rows(
 
     attach_full_doc_details(rows, "pr_name", "Purchase Receipt Item")
     return {
+        "can_invoice": can_invoice,
         "rows": rows,
         "total_count": len(rows),
         "total_qty": sum(r["total_qty"] for r in rows),

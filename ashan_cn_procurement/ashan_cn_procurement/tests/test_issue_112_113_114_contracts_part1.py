@@ -982,7 +982,7 @@ console.log(JSON.stringify({{ results }}));
         self.assertTrue('<td colspan="19" class="picker-empty-box' in wire_src, "wire_transfer_picker.js must use colspan=19")
         self.assertTrue('<td colspan="14" class="picker-empty-box' in monthly_src, "monthly_settlement_picker.js must use colspan=14")
         self.assertIn("3 + 8 + (can_invoice ? 3 : 0)", monthly_src, "monthly_settlement_picker.js doc empty colspan formula must match 14/11 cols")
-        self.assertIn("const middle_empty = can_invoice ? 5 : 4;", monthly_src, "monthly_settlement_picker.js doc footer middle_empty must match 14/11 cols")
+        self.assertIn("const middle_empty = can_invoice ? 4 : 3;", monthly_src, "monthly_settlement_picker.js doc footer middle_empty must match 14/11 cols")
 
         # Runtime parity check for monthly_settlement_picker.js doc/detail views (can_invoice true & false)
         monthly_node = f"""
@@ -993,7 +993,7 @@ const sandbox = {{
     pages: new Proxy({{}}, {{ get(t, p) {{ if (!t[p]) t[p] = {{}}; return t[p]; }} }}),
     __: (s) => s,
     utils: {{ escape_html: (s) => String(s == null ? "" : s) }},
-    model: {{ can_create: () => Boolean(sandbox.__canInvoice) }},
+    model: {{ can_create: () => true }},
   }},
   $: () => ({{ find: () => ({{}}), html: () => {{}} }}),
   flt: (v) => Number(v || 0),
@@ -1004,7 +1004,6 @@ const sandbox = {{
     formatUser: (u) => u || "-",
   }},
   window: {{}},
-  __canInvoice: true,
 }};
 sandbox.window.AshanUI = sandbox.AshanUI;
 code = code.replace(/class MonthlySettlementPicker/, "globalThis.MonthlySettlementPicker = class MonthlySettlementPicker");
@@ -1015,7 +1014,7 @@ inst.fmt_money = (v) => "¥ " + Number(v || 0).toFixed(2);
 inst.page = {{ body: {{}} }};
 const out = [];
 for (const canInv of [true, false]) {{
-  sandbox.__canInvoice = canInv;
+  inst.kpis = {{ can_invoice: canInv }};
   for (const mode of ["doc", "detail"]) {{
     inst.view_mode = mode;
     const hdr = inst.build_header_html();
@@ -1024,13 +1023,33 @@ for (const canInv of [true, false]) {{
       : inst.build_detail_row_html({{ pr_name: "PR-1", pri_name: "PRI-1", company: "C1", item_code: "I1", qty: 2, rate: 50, amount: 100, unbilled_amount: 50 }}, 0);
     const foot = inst.build_footer_spec([{{ pr_name: "PR-1", pri_name: "PRI-1", qty: 2, amount: 100, total_amount: 100, unbilled_amount: 50, item_count: 2 }}]).html;
     const emptyTotal = mode === "detail" ? (3 + 13 + (canInv ? 3 : 0)) : (3 + 8 + (canInv ? 3 : 0));
-    out.push({{ key: mode + "|" + canInv, hdr, row, foot, emptyTotal }});
+    const text = {{}};
+    sandbox.$ = selector => ({{
+      text: value => {{ text[selector] = value; }},
+      find: sandbox.$, toggleClass: () => {{}}, prop: () => {{}},
+    }});
+    inst.cached_rows = [0, 25.50, 100].map((due, i) => ({{
+      pr_name: "PR-" + i, pri_name: "PRI-" + i, unbilled_amount: due, amount: 65, total_amount: 100,
+    }}));
+    const prefix = mode === "doc" ? "PR-" : "PRI-";
+    inst.selected_items = new Set([prefix + 0, prefix + 1, "stale"]);
+    inst.update_selection_summary();
+    out.push({{ key: mode + "|" + canInv, hdr, row, foot, emptyTotal, text, canInv, mode }});
   }}
 }}
 console.log(JSON.stringify({{ out }}));
 """
         mres = _run_node(monthly_node)
-        for item in mres.get("out", []):
+        for item in mres["out"]:
+            self.assertEqual(item["canInv"], "未开票金额" in item["hdr"])
+            self.assertNotIn("待付金额", item["hdr"])
+            if item["mode"] == "doc":
+                self.assertLess(item["hdr"].index("入库金额"), item["hdr"].index("单据明细"))
+                self.assertLess(item["row"].index("¥ 100.00"), item["row"].index("明细"))
+            self.assertEqual(item["text"]["#monthly-selected-count"], 2)
+            self.assertEqual(item["text"]["#monthly-selected-amount"],
+                             "¥ 200.00" if item["mode"] == "doc" else "¥ 130.00")
+            self.assertEqual(item["text"]["#monthly-selected-unbilled"], "¥ 25.50" if item["canInv"] else "")
             h_cols = _count_html_table_cells(item["hdr"], "th")
             r_cols = _count_html_table_cells(item["row"], "td")
             f_cols = _count_html_table_cells(item["foot"], "td")

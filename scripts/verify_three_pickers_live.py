@@ -69,7 +69,7 @@ with sync_playwright() as p:
     # Verify doc view headers (default view)
     doc_headers = [h.strip() for h in page.locator("#monthly-table-thead th").all_text_contents() if h.strip()]
     print(f"Monthly Doc Headers (default): {doc_headers}")
-    assert "入库总额" in doc_headers and "待开票金额" in doc_headers, "Missing standard headers in monthly doc view"
+    assert "入库金额" in doc_headers and "未开票金额" in doc_headers, "Missing standard headers in monthly doc view"
 
     shot_m_doc = out_dir / "monthly_settlement_doc_view.png"
     page.screenshot(path=str(shot_m_doc), full_page=True)
@@ -79,7 +79,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(1500)
     detail_headers = [h.strip() for h in page.locator("#monthly-table-thead th").all_text_contents() if h.strip()]
     print(f"Monthly Detail Headers: {detail_headers}")
-    assert "入库单号" in detail_headers and "开票状态" in detail_headers and "物料代码" in detail_headers, "Missing standard headers in monthly detail view"
+    assert "入库单号" in detail_headers and "开票状态" in detail_headers and "物料代码" in detail_headers and "未开票金额" in detail_headers, "Missing standard headers in monthly detail view"
 
     shot_m_detail = out_dir / "monthly_settlement_detail_view.png"
     page.screenshot(path=str(shot_m_detail), full_page=True)

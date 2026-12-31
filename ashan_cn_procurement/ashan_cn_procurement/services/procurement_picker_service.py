@@ -173,7 +173,10 @@ def _resolve_mr_provenance_for_pi_item(old_it: Any) -> tuple[str | None, str | N
 
 def _get_default_company_warehouse(company: str) -> str:
     """Return one deterministic active warehouse for a company."""
-    configured_warehouse = frappe.db.get_single_value("Stock Settings", "default_warehouse")
+    configured_warehouse = (
+        frappe.db.get_single_value("Stock Settings", "default_warehouse")
+        if frappe.get_meta("Stock Settings").has_field("default_warehouse") else None
+    )
     if configured_warehouse:
         warehouse = frappe.db.get_value(
             "Warehouse",
@@ -343,6 +346,22 @@ def _meta_has(doctype: str, fieldname: str) -> bool:
         return bool(frappe.get_meta(doctype).has_field(fieldname))
     except Exception:
         return False
+
+
+def _line_spec_sql(line: str, item: str) -> str:
+    """Use the original line specification where installed, otherwise retain the Item fallback."""
+    doctypes = {
+        "mri": "Material Request Item",
+        "poi": "Purchase Order Item",
+        "pri": "Purchase Receipt Item",
+        "pii": "Purchase Invoice Item",
+    }
+    if line not in doctypes or item not in ("item", "i"):
+        raise ValueError("Unsupported procurement table alias")
+    fallback = f"NULLIF({item}.custom_guige_xinghao, '')"
+    if frappe.get_meta(doctypes[line]).has_field("custom_spec_model"):
+        return f"COALESCE(NULLIF({line}.custom_spec_model, ''), {fallback}, '')"
+    return f"COALESCE({fallback}, '')"
 
 
 def _apply_subcent_rate_precision(doc) -> None:
@@ -584,7 +603,7 @@ def get_material_request_picker_rows(
             mri.item_code,
             mri.item_name,
             mri.description,
-            COALESCE(NULLIF(mri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('mri', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             mri.item_group,
             COALESCE(mri.uom, mri.stock_uom, '') AS uom,
@@ -710,6 +729,17 @@ def get_material_request_doc_rows(
         conditions.append("mr.department = %(department)s")
         params["department"] = filters["department"]
 
+    # Match the document without narrowing the lines used to calculate its totals.
+    if filters.get("item_code"):
+        conditions.append("""
+            EXISTS (
+                SELECT 1 FROM `tabMaterial Request Item` matching_item
+                WHERE matching_item.parent = mr.name
+                  AND (matching_item.item_code LIKE %(item_code)s OR matching_item.item_name LIKE %(item_code)s)
+            )
+        """)
+        params["item_code"] = f"%{filters['item_code']}%"
+
     where_clause = " AND ".join(conditions)
 
     having_clause = ""
@@ -726,6 +756,8 @@ def get_material_request_doc_rows(
             mr.docstatus,
             mr.status,
             mr.owner,
+            CASE WHEN COUNT(DISTINCT COALESCE(NULLIF(mri.uom, ''), mri.stock_uom, '')) = 1
+                THEN MAX(COALESCE(NULLIF(mri.uom, ''), mri.stock_uom, '')) ELSE '' END AS uom,
             COUNT(mri.name) AS item_count,
             COALESCE(SUM(mri.qty), 0) AS total_qty,
             COALESCE(SUM(mri.ordered_qty / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0)), 0) AS total_ordered_qty,
@@ -1434,7 +1466,7 @@ def get_pending_material_request_items(
             mri.item_code,
             mri.item_name,
             mri.description,
-            COALESCE(NULLIF(mri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('mri', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(mri.custom_line_remark, '') AS custom_line_remark,
             mri.item_group,
@@ -1882,14 +1914,14 @@ def make_purchase_orders_from_mr_items(
 
     _assert_not_invoice_covered(mri_names)
     _lock_source_rows("Material Request Item", mri_names)
-    db_items = frappe.db.sql("""
+    db_items = frappe.db.sql(f"""
         SELECT
             mri.name,
             mri.parent AS mr_name,
             mri.item_code,
             mri.item_name,
             mri.description,
-            COALESCE(NULLIF(mri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('mri', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(mri.custom_line_remark, '') AS custom_line_remark,
             mri.item_group,
@@ -2503,7 +2535,7 @@ def get_pending_purchase_order_items(
             poi.item_code,
             poi.item_name,
             poi.description,
-            COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('poi', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(poi.custom_line_remark, '') AS custom_line_remark,
             poi.item_group,
@@ -2953,14 +2985,14 @@ def make_purchase_receipts_from_po_items(
         frappe.throw(_("未提供有效的订单明细行。"))
 
     _lock_source_rows("Purchase Order Item", poi_names)
-    db_items = frappe.db.sql("""
+    db_items = frappe.db.sql(f"""
         SELECT
             poi.name,
             poi.parent AS po_name,
             poi.item_code,
             poi.item_name,
             poi.description,
-            COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('poi', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(poi.custom_line_remark, '') AS custom_line_remark,
             poi.item_group,
@@ -3243,7 +3275,7 @@ def get_pending_purchase_receipt_items(
             pri.item_code,
             pri.item_name,
             pri.description,
-            COALESCE(NULLIF(pri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('pri', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(pri.custom_line_remark, '') AS custom_line_remark,
             pri.item_group,
@@ -3546,7 +3578,7 @@ def _query_unreceived_po_billing_items(companies: list[str], filters: dict[str, 
             poi.item_code,
             poi.item_name,
             poi.description,
-            COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('poi', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(poi.custom_line_remark, '') AS custom_line_remark,
             poi.item_group,
@@ -3865,14 +3897,14 @@ def make_purchase_invoices_from_pr_items(
     pr_db_map: dict[str, Any] = {}
     if pri_names:
         _lock_source_rows("Purchase Receipt Item", pri_names)
-        pr_db_items = frappe.db.sql("""
+        pr_db_items = frappe.db.sql(f"""
             SELECT
                 pri.name,
                 pri.parent AS pr_name,
                 pri.item_code,
                 pri.item_name,
                 pri.description,
-                COALESCE(NULLIF(pri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+                {_line_spec_sql('pri', 'item')} AS custom_spec_model,
                 COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
                 COALESCE(pri.custom_line_remark, '') AS custom_line_remark,
                 pri.item_group,
@@ -3910,7 +3942,7 @@ def make_purchase_invoices_from_pr_items(
                 poi.item_code,
                 poi.item_name,
                 poi.description,
-                COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+                {_line_spec_sql('poi', 'item')} AS custom_spec_model,
                 COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
                 COALESCE(poi.custom_line_remark, '') AS custom_line_remark,
                 poi.item_group,
@@ -4450,7 +4482,7 @@ def get_pending_reimbursement_invoice_items(
             pii.item_code,
             pii.item_name,
             pii.description,
-            COALESCE(NULLIF(pii.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('pii', 'item')} AS custom_spec_model,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
             COALESCE(pii.custom_line_remark, '') AS custom_line_remark,
             COALESCE(pii.uom, pii.stock_uom, '') AS uom,
@@ -5885,7 +5917,7 @@ def get_all_purchase_order_items(
             po.owner,
             poi.item_code,
             poi.item_name,
-            COALESCE(NULLIF(poi.custom_spec_model, ''), NULLIF(i.custom_guige_xinghao, ''), '') AS spec,
+            {_line_spec_sql('poi', 'i')} AS spec,
             COALESCE(poi.custom_line_remark, '') AS remarks,
             COALESCE(poi.uom, poi.stock_uom, '') AS uom,
             COALESCE(poi.qty, 0) AS qty,
@@ -6069,9 +6101,9 @@ def get_all_purchase_receipt_items(
             pr.posting_date,
             pri.item_code,
             pri.item_name,
-            COALESCE(NULLIF(pri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS spec,
+            {_line_spec_sql('pri', 'item')} AS spec,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
-            COALESCE(NULLIF(pri.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('pri', 'item')} AS custom_spec_model,
             COALESCE(pri.custom_line_remark, '') AS remarks,
             COALESCE(pri.uom, pri.stock_uom, '') AS uom,
             COALESCE(pri.qty, 0) AS qty,
@@ -6234,9 +6266,9 @@ def get_all_purchase_invoice_items(
             pi.posting_date,
             pii.item_code,
             pii.item_name,
-            COALESCE(NULLIF(pii.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS spec,
+            {_line_spec_sql('pii', 'item')} AS spec,
             COALESCE(item.custom_guige_xinghao, '') AS custom_guige_xinghao,
-            COALESCE(NULLIF(pii.custom_spec_model, ''), NULLIF(item.custom_guige_xinghao, ''), '') AS custom_spec_model,
+            {_line_spec_sql('pii', 'item')} AS custom_spec_model,
             COALESCE(pii.custom_line_remark, '') AS remarks,
             COALESCE(pii.uom, pii.stock_uom, '') AS uom,
             COALESCE(pii.qty, 0) AS qty,
