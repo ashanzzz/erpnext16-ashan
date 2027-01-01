@@ -27,7 +27,7 @@ frappe.pages['meal-settlement-workbench'].on_page_show = function(wrapper) {
         wb._skipInitialShow = false;
         return;
     }
-    wb.load_data(wb.current_month);
+    if (!wb.hasPendingChanges && !wb.is_saving) wb.load_data(wb.current_month);
 };
 
 frappe.pages['meal-settlement-workbench'].on_page_hide = function(wrapper) {
@@ -37,6 +37,7 @@ frappe.pages['meal-settlement-workbench'].on_page_hide = function(wrapper) {
         if (wb.save_timeout) {
             clearTimeout(wb.save_timeout);
             wb.save_timeout = null;
+            if (wb.hasPendingChanges && !wb.is_saving) wb.execute_save(false);
         }
         if (wb.periodSelector && typeof wb.periodSelector.destroy === 'function') {
             wb.periodSelector.destroy();
@@ -70,6 +71,8 @@ class MealSettlementWorkbench {
         this.workbench_data = null;
         this.save_timeout = null;
         this.is_saving = false;
+        this.hasPendingChanges = false;
+        this.editVersion = 0;
         this._isLoading = false;
         this._initialLoadDone = false;
         this.saveIndicator = null;
@@ -243,6 +246,11 @@ class MealSettlementWorkbench {
                         currentYear: self.current_year,
                         currentMonth: self.current_month_num,
                         onChange: function(year, month) {
+                            if (self.hasPendingChanges || self.is_saving) {
+                                self.periodSelector.setPeriod(self.current_year, self.current_month_num, false);
+                                frappe.msgprint(__('请先保存当前月份的餐费明细，再切换月份。'));
+                                return;
+                            }
                             self.current_year = year;
                             self.current_month_num = month;
                             self.current_month = `${year}-${String(month).padStart(2, '0')}`;
@@ -319,7 +327,8 @@ class MealSettlementWorkbench {
     }
 
     apply_base_price_to_all() {
-        const newPrice = flt(this.$wrapper.find('#inp-base-price').val()) || 15.0;
+        if (this._isLoading || this.is_saving || this.workbench_data?.settlement_month !== this.current_month) return;
+        const newPrice = flt(this.$wrapper.find('#inp-base-price').val());
         if (newPrice <= 0) {
             frappe.msgprint(__('基准单价必须大于 0 元/份！'));
             return;
@@ -333,18 +342,22 @@ class MealSettlementWorkbench {
         if (this.workbench_data && this.workbench_data.daily_records) {
             this.workbench_data.daily_records.forEach(r => {
                 r.meal_price = newPrice;
+                r.qifu_amount = flt(flt(r.qifu_count) * newPrice, 2);
+                r.jizhong_amount = flt(flt(r.jizhong_count) * newPrice, 2);
+                r.total_amount = flt(r.qifu_amount + r.jizhong_amount, 2);
             });
+            this.recalculate_totals_only();
             this.workbench_data.default_meal_price = newPrice;
             this.recalculate_and_render_all();
-            this.execute_save(false);
-            frappe.show_alert({
-                message: `基准单价已更新为 ${newPrice.toFixed(2)} 元/份，并已成功同步全月明细！`,
-                indicator: 'green'
-            }, 4);
+            this.editVersion = (this.editVersion || 0) + 1;
+            this.hasPendingChanges = true;
+            clearTimeout(this.save_timeout);
+            this.execute_save(true);
         }
     }
 
     clear_month_data() {
+        if (!this.month_ready()) return;
         const self = this;
         if (this.workbench_data && this.workbench_data.status === '已核定') {
             frappe.msgprint(__('当前月份已核定锁定，无法清空数据！'));
@@ -385,21 +398,26 @@ class MealSettlementWorkbench {
 
     load_data(month) {
         const self = this;
-        if (this._isLoading) return;
+        if (this._isLoading || this.hasPendingChanges || this.is_saving) return;
         this._isLoading = true;
+        this.$wrapper.find('.meal-input-count, .meal-input-remark').prop('disabled', true);
         frappe.call({
             method: 'ashan_cn_procurement.services.meal_settlement.get_meal_workbench_data',
             args: { settlement_month: month },
             callback: (r) => {
                 self._isLoading = false;
+                if (month !== self.current_month) return self.load_data(self.current_month);
                 self._initialLoadDone = true;
-                if (r.message) {
+                if (r.message?.settlement_month === month) {
                     self.workbench_data = r.message;
                     self.render_data();
+                } else {
+                    frappe.msgprint(__('返回的餐费账期不一致，请刷新后重试。'));
                 }
             },
             error: () => {
                 self._isLoading = false;
+                if (month !== self.current_month) return self.load_data(self.current_month);
                 frappe.show_alert({ message: __('加载餐费月结数据失败，请刷新重试'), indicator: 'red' });
             }
         });
@@ -410,7 +428,7 @@ class MealSettlementWorkbench {
         if (!data) return;
 
         const defaultPrice = flt(data.default_meal_price || 15.0);
-        this.$wrapper.find('#inp-base-price').val(defaultPrice.toFixed(1));
+        this.$wrapper.find('#inp-base-price').val(defaultPrice.toFixed(2));
         this.$wrapper.find('#kpi-qifu-price-tag, #kpi-jizhong-price-tag').text(`¥${defaultPrice.toFixed(2)}/份`);
 
         const isFinalized = data.status === '已核定';
@@ -550,10 +568,10 @@ class MealSettlementWorkbench {
     recalculate_row(r, $tr) {
         const fmt = window.AshanUI ? window.AshanUI.formatMoney : (v) => `¥ ${format_currency(v)}`;
         const price = flt(r.meal_price || 15.0);
-        r.qifu_amount = flt(round(flt(r.qifu_count || 0) * price, 2));
-        r.jizhong_amount = flt(round(flt(r.jizhong_count || 0) * price, 2));
+        r.qifu_amount = flt(flt(r.qifu_count || 0) * price, 2);
+        r.jizhong_amount = flt(flt(r.jizhong_count || 0) * price, 2);
         r.total_count = cint(r.qifu_count || 0) + cint(r.jizhong_count || 0);
-        r.total_amount = flt(round(r.qifu_amount + r.jizhong_amount, 2));
+        r.total_amount = flt(r.qifu_amount + r.jizhong_amount, 2);
 
         $tr.find('.cell-qifu-amt').text(fmt(r.qifu_amount));
         $tr.find('.cell-jizhong-amt').text(fmt(r.jizhong_amount));
@@ -578,12 +596,12 @@ class MealSettlementWorkbench {
         });
         const kpis = {
             qifu_total_count: q_cnt,
-            qifu_total_amount: flt(round(q_amt, 2)),
+            qifu_total_amount: flt(q_amt, 2),
             jizhong_total_count: j_cnt,
-            jizhong_total_amount: flt(round(j_amt, 2)),
+            jizhong_total_amount: flt(j_amt, 2),
             grand_total_count: q_cnt + j_cnt,
-            grand_total_amount: flt(round(q_amt + j_amt, 2)),
-            average_daily_amount: flt(round((q_amt + j_amt) / Math.max(1, records.length), 2))
+            grand_total_amount: flt(q_amt + j_amt, 2),
+            average_daily_amount: flt((q_amt + j_amt) / Math.max(1, records.length), 2)
         };
         this.workbench_data.kpis = kpis;
         this.render_kpis(kpis);
@@ -591,6 +609,8 @@ class MealSettlementWorkbench {
 
     trigger_auto_save() {
         const self = this;
+        this.hasPendingChanges = true;
+        this.editVersion = (this.editVersion || 0) + 1;
         clearTimeout(this.save_timeout);
         if (this.saveIndicator) {
             this.saveIndicator.setSaving('正在自动保存...');
@@ -608,7 +628,14 @@ class MealSettlementWorkbench {
 
     execute_save(show_alert = true) {
         const self = this;
-        if (!this.workbench_data || this.is_saving) return;
+        if (!this.workbench_data || this.workbench_data.status === '已核定' || this.is_saving || this._isLoading) return;
+        const month = this.current_month;
+        if (this.workbench_data.settlement_month !== month) {
+            frappe.msgprint(__('明细与当前账期不一致，已停止保存。请刷新后核对。'));
+            return;
+        }
+        const version = this.editVersion;
+        this.hasPendingChanges = true;
         this.is_saving = true;
         const $saveBtn = this.$wrapper.find('#btn-save-draft');
         $saveBtn.prop('disabled', true);
@@ -626,8 +653,29 @@ class MealSettlementWorkbench {
             callback: (r) => {
                 self.is_saving = false;
                 $saveBtn.prop('disabled', false);
+                if (month !== self.current_month || r.message?.settlement_month !== month) {
+                    self.saveIndicator?.setError('未确认保存账期');
+                    return;
+                }
+                if (version !== self.editVersion) {
+                    clearTimeout(self.save_timeout);
+                    self.execute_save(false);
+                    return;
+                }
                 if (r.message) {
-                    self.workbench_data = r.message;
+                    self.hasPendingChanges = false;
+                    // Keep the objects referenced by each input handler until a full redraw is necessary.
+                    const current = self.workbench_data.daily_records;
+                    const saved = r.message.daily_records;
+                    if (Array.isArray(saved) && current.length === saved.length && current.every((row, i) =>
+                        ['dining_date', 'qifu_count', 'jizhong_count', 'meal_price', 'remark', 'qifu_amount', 'jizhong_amount', 'total_count', 'total_amount'].every(key => row[key] === saved[i][key]))) {
+                        current.forEach((row, index) => Object.assign(row, saved[index]));
+                        self.workbench_data = { ...r.message, daily_records: current };
+                        self.render_kpis(r.message.kpis);
+                    } else {
+                        self.workbench_data = r.message;
+                        self.render_data();
+                    }
                     if (self.saveIndicator) {
                         self.saveIndicator.setSaved();
                     }
@@ -648,6 +696,7 @@ class MealSettlementWorkbench {
     }
 
     finalize_settlement() {
+        if (!this.month_ready()) return;
         const self = this;
         frappe.confirm(__('确定完成本月餐费核定锁定？<br><br><span class="text-warning">核定后本月用餐数据将进入只读保护状态。</span>'), () => {
             const $btn = self.$wrapper.find('#btn-finalize-settlement');
@@ -672,6 +721,7 @@ class MealSettlementWorkbench {
     }
 
     revert_settlement() {
+        if (!this.month_ready()) return;
         const self = this;
         frappe.confirm(__('确定要取消当月餐费核定，恢复重新编辑吗？'), () => {
             const $btn = self.$wrapper.find('#btn-finalize-settlement');
@@ -696,6 +746,7 @@ class MealSettlementWorkbench {
     }
 
     open_upload_dialog() {
+        if (!this.month_ready()) return;
         const self = this;
         let selectedFile = null;
 
@@ -813,6 +864,7 @@ class MealSettlementWorkbench {
     }
 
     export_excel() {
+        if (!this.month_ready()) return;
         const $btn = this.$wrapper.find('#btn-export-excel');
         const url = `/api/method/ashan_cn_procurement.services.meal_settlement.export_meal_settlement_excel?settlement_month=${encodeURIComponent(this.current_month)}`;
         if (window.AshanUI && typeof window.AshanUI.runActionWithLock === 'function') {
@@ -825,107 +877,73 @@ class MealSettlementWorkbench {
         }
     }
 
+    month_ready() {
+        if (this._isLoading || this.is_saving || this.hasPendingChanges ||
+            this.workbench_data?.settlement_month !== this.current_month) {
+            frappe.msgprint(__('请等待当前月份加载或保存完成，核对账期后再操作。'));
+            return false;
+        }
+        return true;
+    }
+
     print_summary() {
-        const data = this.workbench_data;
-        if (!data) return;
-
-        const kpis = data.kpis || {};
-        const records = data.daily_records || [];
-
-        let rowsHtml = '';
-        records.forEach(r => {
-            rowsHtml += `
-                <tr>
-                    <td class="cell-c">${mealEsc(r.dining_date)}</td>
-                    <td class="cell-c">${mealEsc(r.day_of_week)}</td>
-                    <td class="cell-c">${r.is_holiday ? mealEsc(r.holiday_name || '休') : '班'}</td>
-                    <td class="cell-r">${r.qifu_count}</td>
-                    <td class="cell-r">${r.jizhong_count}</td>
-                    <td class="cell-r">${flt(r.meal_price).toFixed(2)}</td>
-                    <td class="cell-r">¥ ${flt(r.qifu_amount).toFixed(2)}</td>
-                    <td class="cell-r">¥ ${flt(r.jizhong_amount).toFixed(2)}</td>
-                    <td class="cell-r cell-b">${r.total_count}</td>
-                    <td class="cell-r cell-b">¥ ${flt(r.total_amount).toFixed(2)}</td>
-                    <td>${mealEsc(r.remark || '')}</td>
-                </tr>
-            `;
-        });
-
-        const printHtml = `
-            <html>
-            <head>
-                <title>员工订餐月度结算单 - ${mealEsc(this.current_month)}</title>
-                <style>
-                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "SimSun", sans-serif; padding: 20px; color: #000; }
-                    h2 { text-align: center; margin-bottom: 4px; }
-                    .sub-header { text-align: center; font-size: 13px; margin-bottom: 16px; color: #475569; }
-                    .kpi-box { display: flex; justify-content: space-around; border: 1px solid #cbd5e1; padding: 10px; margin-bottom: 16px; border-radius: 6px; font-size: 13px; }
-                    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-                    th { border: 1px solid #cbd5e1; background: #f1f5f9; padding: 6px; text-align: center; }
-                    td { border: 1px solid #cbd5e1; padding: 4px 6px; }
-                    td.cell-c { text-align: center; }
-                    td.cell-r { text-align: right; }
-                    td.cell-b { font-weight: bold; }
-                    .footer-sign { display: flex; justify-content: space-between; margin-top: 24px; font-size: 13px; }
-                </style>
-            </head>
-            <body>
-                <h2>吉众机电 & 祺富机械 员工工作餐月度结算单</h2>
-                <div class="sub-header">结算月份：<b>${mealEsc(this.current_month)}</b> ｜ 基准单价：<b>¥${flt(data.default_meal_price || 15).toFixed(2)}/份</b> ｜ 打印时间：${mealEsc(frappe.datetime.now_datetime())}</div>
-                <div class="kpi-box">
-                    <div>祺富总用餐: <b>${kpis.qifu_total_count || 0} 份</b> (¥ ${(kpis.qifu_total_amount || 0).toFixed(2)})</div>
-                    <div>吉众总用餐: <b>${kpis.jizhong_total_count || 0} 份</b> (¥ ${(kpis.jizhong_total_amount || 0).toFixed(2)})</div>
-                    <div>全月总用餐: <b>${kpis.grand_total_count || 0} 份</b></div>
-                    <div>全月餐费总额: <b style="color:#b91c1c;">¥ ${(kpis.grand_total_amount || 0).toFixed(2)}</b></div>
-                </div>
-                <table>
-                    <thead>
-                        <tr>
-                            <th>日期</th>
-                            <th>星期</th>
-                            <th>属性</th>
-                            <th>祺富(份)</th>
-                            <th>吉众(份)</th>
-                            <th>单价(元)</th>
-                            <th>祺富金额</th>
-                            <th>吉众金额</th>
-                            <th>合计份数</th>
-                            <th>合计金额</th>
-                            <th>备注</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${rowsHtml}
-                    </tbody>
-                    <tfoot>
-                        <tr style="font-weight: bold; background: #f8fafc;">
-                            <td colspan="3" style="border:1px solid #cbd5e1; text-align:center; padding:6px;">全月合计</td>
-                            <td style="border:1px solid #cbd5e1; text-align:right; padding:6px;">${kpis.qifu_total_count || 0}</td>
-                            <td style="border:1px solid #cbd5e1; text-align:right; padding:6px;">${kpis.jizhong_total_count || 0}</td>
-                            <td style="border:1px solid #cbd5e1; text-align:center; padding:6px;">—</td>
-                            <td style="border:1px solid #cbd5e1; text-align:right; padding:6px;">¥ ${(kpis.qifu_total_amount || 0).toFixed(2)}</td>
-                            <td style="border:1px solid #cbd5e1; text-align:right; padding:6px;">¥ ${(kpis.jizhong_total_amount || 0).toFixed(2)}</td>
-                            <td style="border:1px solid #cbd5e1; text-align:right; padding:6px;">${kpis.grand_total_count || 0}</td>
-                            <td style="border:1px solid #cbd5e1; text-align:right; padding:6px; color:#b91c1c;">¥ ${(kpis.grand_total_amount || 0).toFixed(2)}</td>
-                            <td style="border:1px solid #cbd5e1; padding:6px;"></td>
-                        </tr>
-                    </tfoot>
+        if (!this.month_ready()) return;
+        const { daily_records: rows, kpis, settlement_month: month, default_meal_price: price, status } = this.workbench_data;
+        const fields = ['qifu_count', 'jizhong_count', 'total_count', 'qifu_amount', 'jizhong_amount', 'total_amount'];
+        const totals = ['qifu_total_count', 'jizhong_total_count', 'grand_total_count', 'qifu_total_amount', 'jizhong_total_amount', 'grand_total_amount'];
+        const valid = value => value != null && String(value).trim() !== '' && Number.isFinite(Number(value));
+        const [year, number] = month.split('-').map(Number);
+        const days = new Date(Date.UTC(year, number, 0)).getUTCDate();
+        const invalid = !Array.isArray(rows) || rows.length !== days || !valid(price) ||
+            rows.some((row, index) => row.dining_date !== `${month}-${String(index + 1).padStart(2, '0')}` ||
+                !valid(row.meal_price) || fields.some(key => !valid(row[key])) ||
+                Number(row.qifu_count) + Number(row.jizhong_count) !== Number(row.total_count) ||
+                Math.abs(Number(row.qifu_amount) + Number(row.jizhong_amount) - Number(row.total_amount)) >= 0.005) ||
+            fields.some((field, index) => {
+                const factor = index < 3 ? 1 : 100;
+                const expected = kpis?.[totals[index]];
+                return !valid(expected) || rows.reduce((sum, row) => sum + Math.round(Number(row[field]) * factor), 0) !== Math.round(Number(expected) * factor);
+            });
+        if (invalid) {
+            frappe.msgprint(__('餐费明细、日期或合计与账期不符，请重新加载并核对。'));
+            return;
+        }
+        const money = AshanUI.formatMoney;
+        AshanUI.printExcelPayload({
+            css: `
+                @page { size: A4 portrait; margin: 10mm; }
+                h2 { text-align: center; margin: 0 0 0.5em; }
+                .meal-meta, .meal-sign { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1em; }
+                .meal-sign { margin-top: 2em; break-inside: avoid; }
+                table { width: 100%; border-collapse: collapse; font-size: 8pt; margin-top: 1em; }
+                th, td { border: 1px solid; padding: 0.38em; text-align: center; }
+                tr { break-inside: avoid; }
+                td:nth-child(n+4):nth-child(-n+10), .meal-total td { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+                td:first-child { white-space: nowrap; }
+                td:last-child { overflow-wrap: anywhere; }
+                .meal-total { font-weight: bold; }
+            `,
+            html: `
+                <header><h2>员工工作餐月度结算单</h2>
+                    <div class="meal-meta"><strong>${mealEsc(month)} · ${mealEsc(status)}</strong>
+                    <span>基准单价 ${money(price)}/份</span><span>打印时间 ${mealEsc(frappe.datetime.now_datetime())}</span></div>
+                </header>
+                <table><thead><tr><th>日期</th><th>星期</th><th>属性</th><th>祺富（份）</th><th>吉众（份）</th>
+                    <th>单价</th><th>祺富金额</th><th>吉众金额</th><th>合计份数</th><th>合计金额</th><th>备注</th></tr></thead>
+                    <tbody>${rows.map(row => `<tr>
+                        <td>${mealEsc(row.dining_date)}</td><td>${mealEsc(row.day_of_week)}</td>
+                        <td>${row.is_holiday ? mealEsc(row.holiday_name || '休') : '班'}</td>
+                        <td>${mealEsc(row.qifu_count)}</td><td>${mealEsc(row.jizhong_count)}</td><td>${money(row.meal_price)}</td>
+                        <td>${money(row.qifu_amount)}</td><td>${money(row.jizhong_amount)}</td>
+                        <td>${mealEsc(row.total_count)}</td><td>${money(row.total_amount)}</td><td>${mealEsc(row.remark || '')}</td>
+                    </tr>`).join('')}
+                    <tr class="meal-total"><th colspan="3">全月合计</th>
+                        <td>${mealEsc(kpis.qifu_total_count)}</td><td>${mealEsc(kpis.jizhong_total_count)}</td><td>—</td>
+                        <td>${money(kpis.qifu_total_amount)}</td><td>${money(kpis.jizhong_total_amount)}</td>
+                        <td>${mealEsc(kpis.grand_total_count)}</td><td>${money(kpis.grand_total_amount)}</td><td></td>
+                    </tr></tbody>
                 </table>
-                <div class="footer-sign">
-                    <div>制表经办人：___________________</div>
-                    <div>审核人：___________________</div>
-                    <div>审批人：___________________</div>
-                </div>
-            </body>
-            </html>
-        `;
-
-        const printWin = window.open('', '_blank');
-        printWin.document.write(printHtml);
-        printWin.document.close();
-        printWin.focus();
-        setTimeout(() => {
-            printWin.print();
-        }, 300);
+                <div class="meal-sign"><span>制表经办人 ______________</span><span>审核人 ______________</span><span>审批人 ______________</span></div>`,
+        }, `${month} 员工工作餐月度结算单`);
     }
 }
