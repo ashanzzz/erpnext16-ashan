@@ -17,6 +17,10 @@ frappe.pages["print-template-studio"].on_page_show = function (wrapper) {
     }
 };
 
+frappe.pages["print-template-studio"].on_page_hide = function (wrapper) {
+    wrapper.print_studio?.leaveStudio();
+};
+
 const PTS_API = {
     bootstrap: "ashan_cn_procurement.services.print_template_service.get_print_studio_bootstrap",
     samples: "ashan_cn_procurement.services.print_template_service.list_sample_documents",
@@ -99,7 +103,10 @@ class PrintTemplateStudio {
         this.redoStack = [];
         this.formatPainter = null;
         this.cellClipboard = null;
-        this.studioTab = "designer";
+        this.studioTab = "console";
+        this.consoleStatus = "";
+        this.catalogTruncated = false;
+        this._canvasReady = false;
         this.consoleFilterDt = "";
         this.consoleQuery = "";
         this._ctxPos = { x: 0, y: 0 };
@@ -142,11 +149,52 @@ class PrintTemplateStudio {
             return;
         }
         this._hasLoadedOnce = true;
-        if (params.doc) {
-            this.activePreviewDoc = params.doc;
+        this._switchStudioMode(hasExplicitParams ? "designer" : "console");
+        this.loadBootstrap(params.template, params.doctype, { requestedDoc: params.doc });
+    }
+
+    leaveStudio() {
+        this._resetPreviewSource();
+        this._closeContextMenu();
+        this._el("details.pts-row-menu, #pts-management-actions").prop("open", false);
+        this.isDraggingSel = false;
+        $(window).off(".ptsResize");
+    }
+
+    _resetPreviewSource() {
+        this._previewLoading = false;
+        this._sampleLoadRequestId += 1;
+        this._previewRequestId += 1;
+        this._directPrintRequestId += 1;
+        this.sampleDocs = [];
+        this.activePreviewDoc = "";
+        this.previewMode = false;
+        this.lastPreviewPayload = null;
+        this._el("#pts-preview-stage").empty().addClass("pts-hidden");
+        this._el("#pts-desk-scroll").removeClass("pts-hidden");
+        this._el("#pts-btn-test-print, #pts-load-docs").prop("disabled", false);
+        this._el("#pts-load-docs").text("选择单据");
+        this._populateSampleDocs();
+        this._syncActionStates();
+    }
+
+    async _loadSourceDocuments() {
+        const id = ++this._sampleLoadRequestId;
+        const dt = this.activeTemplate?.target_doctype;
+        const company = this._getSelectedCompanyScope();
+        if (!dt) return;
+        const button = this._el("#pts-load-docs").prop("disabled", true).text("加载中…");
+        try {
+            const { message } = await frappe.call({ method: PTS_API.samples, args: { target_doctype: dt, company } });
+            if (id !== this._sampleLoadRequestId || company !== this._getSelectedCompanyScope()) return;
+            this.sampleDocs = message?.has_access && Array.isArray(message.docs)
+                ? message.docs.filter((row) => !company || row.company === company) : [];
+            this._populateSampleDocs();
+            if (this.sampleDocs.length) this._el("#pts-sample-doc-select")[0]?.focus();
+            else frappe.show_alert({ message: __("当前范围没有可用于打印的单据，仍使用示例数据。"), indicator: "orange" });
+        } finally {
+            if (id === this._sampleLoadRequestId) button.prop("disabled", false).text("选择单据");
         }
-        this._switchStudioMode("designer");
-        this.loadBootstrap(params.template, params.doctype);
     }
 
     _confirmDiscardChanges(actionLabel) {
@@ -201,11 +249,12 @@ class PrintTemplateStudio {
                         <div class="pts-title-box">
                             <h2>打印模板中心</h2>
                             <div class="pts-mode-switch" role="group" aria-label="打印模板区域">
-                                <button type="button" class="pts-mode-btn is-active" id="pts-mode-designer" aria-pressed="true">设计画布</button>
-                                <button type="button" class="pts-mode-btn" id="pts-mode-console" aria-pressed="false">模板控制台</button>
+                                <button type="button" class="pts-mode-btn is-active" id="pts-mode-console" aria-pressed="true">模板列表</button>
+                                <button type="button" class="pts-mode-btn" id="pts-mode-designer" aria-pressed="false">设计画布</button>
                             </div>
                         </div>
                         <div class="pts-meta-controls" id="pts-meta-context">
+                            <span id="pts-current-template"></span>
                                 <select class="pts-select" id="pts-doctype-select" aria-label="单据类型"></select>
                                 <select class="pts-select pts-select-title" id="pts-template-select" aria-label="打印模板"></select>
                                 <input type="text" class="pts-input" id="pts-title-input" placeholder="模板名称" aria-label="模板名称">
@@ -217,8 +266,11 @@ class PrintTemplateStudio {
                         </div>
                     </div>
                     <div class="pts-topbar-actions">
+                        <button type="button" class="pts-btn pts-hidden" id="pts-con-import-json-btn">导入备份</button>
+                        <button type="button" class="pts-btn is-primary pts-hidden" id="pts-con-new-btn">新建模板</button>
+                        <input type="file" id="pts-json-import-input" class="pts-hidden" accept=".json" aria-label="选择模板备份">
                         <div class="pts-primary-actions" role="group" aria-label="预览和保存">
-                            <button type="button" class="pts-btn" id="pts-btn-toggle-preview">真单据预览</button>
+                            <button type="button" class="pts-btn" id="pts-btn-toggle-preview">打印预览</button>
                             <button type="button" class="pts-btn" id="pts-btn-test-print">测试打印</button>
                             <button type="button" class="pts-btn is-primary" id="pts-btn-save">保存模板</button>
                         </div>
@@ -241,6 +293,7 @@ class PrintTemplateStudio {
                     </div>
                 </div>
 
+                <div id="pts-layout-note" role="status" class="pts-hidden"></div>
                 <details class="pts-tools-disclosure" id="pts-format-ribbon">
                     <summary aria-label="展开版式和表格格式工具">格式与表格工具</summary>
                     <div class="pts-ribbon">
@@ -353,7 +406,7 @@ class PrintTemplateStudio {
 
                 <div class="pts-workspace" id="pts-workspace">
                     <details class="pts-modules-pane" id="pts-field-palette-disclosure">
-                        <summary>单据字段组件 <span class="pts-field-summary-count" id="pts-field-summary-count"></span></summary>
+                        <summary>单据字段 <span class="pts-field-summary-count" id="pts-field-summary-count"></span></summary>
                         <div id="pts-field-palette"></div>
                     </details>
 
@@ -364,7 +417,7 @@ class PrintTemplateStudio {
                                 <span class="pts-paper-occupancy-pill" id="pts-paper-occupancy-pill">-</span>
                             </div>
                             <div class="pts-meta-controls">
-                                <span class="pts-group-lbl">缩放</span>
+                                <label for="pts-zoom-select" class="pts-group-lbl">缩放</label>
                                 <select class="pts-select" id="pts-zoom-select">
                                     <option value="auto" selected>适配</option>
                                     <option value="0.65">65%</option>
@@ -372,10 +425,10 @@ class PrintTemplateStudio {
                                     <option value="0.85">85%</option>
                                     <option value="1">100%</option>
                                 </select>
-                                <button type="button" class="pts-tool-btn" id="pts-btn-fit-paper-width">适配纸宽</button>
-                                <span class="pts-group-lbl">预览数据</span>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-fit-paper-width">调整列宽至纸宽</button>
+                                <label for="pts-sample-doc-select" class="pts-group-lbl">预览数据</label>
                                 <select class="pts-select" id="pts-sample-doc-select" aria-label="选择用于预览的示例或单据"></select>
-                                <span class="pts-preview-safety-note">默认示例数据；选择单据仅用于读取预览</span>
+                                <button type="button" id="pts-load-docs" class="pts-btn">选择单据</button>
                             </div>
                         </div>
                         <div class="pts-desk-scroll" id="pts-desk-scroll">
@@ -387,7 +440,7 @@ class PrintTemplateStudio {
                     </div>
 
                     <details class="pts-inspector-pane" id="pts-inspector-disclosure" open>
-                        <summary>纸张、选中单元格与页眉页脚</summary>
+                        <summary>版式与单元格</summary>
                         <div class="pts-card-sec">
                             <h4 class="pts-sec-title">纸张与边距</h4>
                             <div class="pts-kv-row">
@@ -593,7 +646,10 @@ class PrintTemplateStudio {
             this.fieldCatalog = payload.field_catalog || {};
             this.bandFields = payload.band_fields || [];
             this.paperPresets = payload.paper_presets || {};
-            this.sampleDocs = payload.sample_docs || [];
+            this._resetPreviewSource();
+            this.activePreviewDoc = options.requestedDoc || "";
+            this.catalogTruncated = Boolean(payload.catalog_truncated);
+            this._canvasReady = false;
             this.allowedCompanies = payload.allowed_companies || [];
             this.capabilities = payload.capabilities || { can_edit: false, can_create: false, can_delete: false };
             this.activeTemplate = payload.active_template || null;
@@ -611,12 +667,9 @@ class PrintTemplateStudio {
 
             this._populateHeaderControls();
             this._populateSampleDocs();
-            this._renderFieldPalette();
-            this._syncPageSettingsInputs();
-            this._renderEditorCanvas();
-            if (this.studioTab === "console") {
-                this._renderConsoleView();
-            }
+            this._el("#pts-editor-stage, #pts-field-palette").empty();
+            if (this.studioTab === "console") this._renderConsoleView();
+            else this._ensureCanvas();
             this._markDirty(false);
 
             $(window).off("resize.ptsAutoZoom").on("resize.ptsAutoZoom", () => {
@@ -644,6 +697,14 @@ class PrintTemplateStudio {
         }
     }
 
+    _ensureCanvas() {
+        if (!this.schema || this._canvasReady) return;
+        this._renderFieldPalette();
+        this._syncPageSettingsInputs();
+        this._renderEditorCanvas();
+        this._canvasReady = true;
+    }
+
     _populateHeaderControls() {
         const esc = frappe.utils.escape_html;
         const activeDt = this.activeTemplate?.target_doctype || "Reimbursement Request";
@@ -654,7 +715,9 @@ class PrintTemplateStudio {
         this._el("#pts-doctype-select").html(dtOptions);
 
         const activeName = this.activeTemplate?.name || "";
-        const tplOptions = this.templates.map((tpl) => {
+        const choices = this.templates.filter((tpl) => tpl.target_doctype === activeDt);
+        if (activeName && !choices.some((row) => row.name === activeName)) choices.unshift(this.activeTemplate);
+        const tplOptions = choices.map((tpl) => {
             const defTag = tpl.is_default ? " [默认]" : "";
             return `<option value="${esc(tpl.name)}" ${tpl.name === activeName ? "selected" : ""}>${esc(tpl.template_title || tpl.name)}${defTag}</option>`;
         }).join("");
@@ -662,7 +725,8 @@ class PrintTemplateStudio {
         this._el("#pts-title-input").val(this.activeTemplate?.template_title || "");
 
         const activeComp = this.activeTemplate?.company || "";
-        const compOpts = ['<option value="">全部公司</option>'].concat(
+        const companyPrompt = activeDt.startsWith("Payroll ") ? "请选择所属公司" : "全部公司";
+        const compOpts = [`<option value="">${companyPrompt}</option>`].concat(
             this.allowedCompanies.map((c) => `<option value="${esc(c)}" ${c === activeComp ? "selected" : ""}>${esc(c)}</option>`)
         );
         this._el("#pts-company-select").html(compOpts.join(""));
@@ -745,9 +809,19 @@ class PrintTemplateStudio {
         const isConsole = this.studioTab === "console";
         const isNewTemplate = !hasSaved && canCreate;
 
-        this._el("#pts-mode-designer").toggleClass("is-active", !isConsole).prop("aria-pressed", String(!isConsole));
-        this._el("#pts-mode-console").toggleClass("is-active", isConsole).prop("aria-pressed", String(isConsole));
-        this._el("#pts-format-ribbon").toggleClass("pts-hidden", isConsole);
+        this._el("#ashan-print-studio-root").toggleClass("is-catalog", isConsole).toggleClass("is-preview", this.previewMode);
+        this._el("#pts-mode-designer").toggleClass("is-active", !isConsole).attr("aria-pressed", String(!isConsole));
+        this._el("#pts-mode-console").toggleClass("is-active", isConsole).attr("aria-pressed", String(isConsole));
+        const payroll = Boolean(this.activeTemplate?.target_doctype?.startsWith("Payroll "));
+        const unbound = payroll && !this._getSelectedCompanyScope();
+        const note = unbound ? "薪资模板须先选择所属公司，才能预览或测试打印。"
+            : this.activeTemplate?.factory_preview ? "当前显示出厂版式，原空白模板尚未修改。" : "";
+        this._el("#pts-layout-note").text(note).toggleClass("pts-hidden", isConsole || !note);
+        this._el("#pts-current-template").text(this.activeTemplate?.template_title || "");
+        this._el("#pts-con-new-btn, #pts-con-import-json-btn").toggleClass("pts-hidden", !isConsole || !canCreate);
+        this._el("#pts-format-ribbon").toggleClass("pts-hidden", isConsole || this.previewMode);
+        this._el("#pts-load-docs, #pts-btn-test-print").prop("disabled", unbound || !this.schema);
+        this._el("#pts-btn-fit-paper-width").prop("disabled", !(canEdit || canCreate) || this.previewMode);
         this._el(".pts-workspace").toggleClass("pts-hidden", isConsole);
         this._el("#pts-console-view").toggleClass("pts-hidden", !isConsole);
         this._el("#pts-meta-context").toggleClass("pts-hidden", false);
@@ -774,9 +848,9 @@ class PrintTemplateStudio {
         this._el("#pts-format-ribbon button, #pts-format-ribbon select").prop("disabled", !(canEdit || canCreate) || this.previewMode);
         this._el("#pts-btn-upload-img").prop("disabled", !(canEdit || canCreate) || this.previewMode);
         this._el("#pts-btn-toggle-preview")
-            .prop("disabled", isConsole)
+            .prop("disabled", isConsole || unbound || !this.schema)
             .toggleClass("is-active", this.previewMode)
-            .text(this.previewMode ? "返回编辑画布" : "真单据预览");
+            .text(this.previewMode ? "返回编辑" : "打印预览");
     }
 
     _cellCovers(cell, r, c) {
@@ -1733,6 +1807,7 @@ class PrintTemplateStudio {
     }
 
     _switchStudioMode(tab) {
+        if (tab === "console" && this.studioTab !== "console") this._resetPreviewSource();
         this.studioTab = tab === "console" ? "console" : "designer";
         this._closeContextMenu();
         this._syncActionStates();
@@ -1740,6 +1815,7 @@ class PrintTemplateStudio {
         if (this.studioTab === "console") {
             this._renderConsoleView();
         } else if (this.schema) {
+            this._ensureCanvas();
             this._updateDynamicEditorCss();
         }
     }
@@ -1749,22 +1825,20 @@ class PrintTemplateStudio {
         const rows = this.consoleTemplates || this.templates || [];
         const dtOrder = Object.keys(this.fieldCatalog || {});
         const query = String(this.consoleQuery || "").trim().toLowerCase();
+        const needsCompany = (row) => row.target_doctype.startsWith("Payroll ") && !row.company;
         const filtered = rows.filter((tpl) => {
+            if (this.consoleStatus === "check" && !needsCompany(tpl)) return false;
+            if (this.consoleStatus === "default" && !Number(tpl.is_default)) return false;
+            if (this.consoleStatus === "off" && Number(tpl.is_active)) return false;
             if (this.consoleFilterDt && tpl.target_doctype !== this.consoleFilterDt) return false;
             if (!query) return true;
-            const hay = `${tpl.template_title || ""} ${tpl.name || ""} ${tpl.template_code || ""} ${tpl.company || ""} ${tpl.target_doctype || ""}`.toLowerCase();
+            const hay = `${tpl.template_title || ""} ${tpl.name || ""} ${tpl.template_code || ""} ${tpl.company || ""} ${tpl.target_doctype || ""} ${this.fieldCatalog[tpl.target_doctype]?.label || ""}`.toLowerCase();
             return hay.includes(query);
         });
 
-        const chips = [
-            `<button type="button" class="pts-console-chip ${!this.consoleFilterDt ? "is-active" : ""}" data-dt="">全部单据 (${rows.length})</button>`,
-        ].concat(
-            dtOrder.map((dt) => {
-                const lbl = (this.fieldCatalog[dt] && this.fieldCatalog[dt].label) || dt;
-                const cnt = rows.filter((r) => r.target_doctype === dt).length;
-                return `<button type="button" class="pts-console-chip ${this.consoleFilterDt === dt ? "is-active" : ""}" data-dt="${esc(dt)}">${esc(lbl)} (${cnt})</button>`;
-            })
-        ).join("");
+        const typeOptions = dtOrder.map((dt) => `<option value="${esc(dt)}" ${this.consoleFilterDt === dt ? "selected" : ""}>${esc(this.fieldCatalog[dt].label || dt)}</option>`).join("");
+        const statuses = [["", "全部"], ["default", "默认模板"], ["check", "待绑定公司"], ["off", "已停用"]];
+        const statusOptions = statuses.map(([value, label]) => `<option value="${value}" ${value === this.consoleStatus ? "selected" : ""}>${label}</option>`).join("");
 
         const modeMap = { fixed_page: "固定行数", expand: "顺延扩行", card_per_page: "每页1人卡片" };
         const oriMap = { landscape: "横版", portrait: "竖版" };
@@ -1778,71 +1852,60 @@ class PrintTemplateStudio {
             const isDef = Number(tpl.is_default || 0) === 1;
             const isActive = Number(tpl.is_active ?? 1) === 1;
             const isFactory = factorySet.has(tpl.name);
-            const statusHtml = isDef
+            const statusHtml = needsCompany(tpl) ? '<span class="pts-status-dot is-review">待绑定公司</span>'
+                : !isActive ? '<span class="pts-status-dot is-inactive">已停用</span>' : isDef
                 ? `<span class="pts-status-dot is-default">默认使用中</span>`
-                : (isActive
-                    ? `<span class="pts-status-dot">已启用</span>`
-                    : `<span class="pts-status-dot is-inactive">已停用</span>`);
+                : '<span class="pts-status-dot">已启用</span>';
             const verNo = Math.max(1, Number(tpl.current_version || 1));
             const toggleLbl = isActive ? "停用" : "启用";
+            const attrs = `data-name="${esc(tpl.name)}" data-dt="${esc(tpl.target_doctype)}"`;
+            const title = esc(tpl.template_title || tpl.name);
             const actBtns = [
-                `<button type="button" class="pts-tool-btn pts-con-design-btn" data-name="${esc(tpl.name)}" data-dt="${esc(tpl.target_doctype)}">设计</button>`,
-                `<button type="button" class="pts-tool-btn pts-con-preview-btn" data-name="${esc(tpl.name)}" data-dt="${esc(tpl.target_doctype)}">预览</button>`,
-                (!isDef && canEdit) ? `<button type="button" class="pts-tool-btn pts-con-default-btn" data-name="${esc(tpl.name)}" data-dt="${esc(tpl.target_doctype)}">设为默认</button>` : "",
+                (!isDef && canEdit && !needsCompany(tpl)) ? `<button type="button" class="pts-tool-btn pts-con-default-btn" data-name="${esc(tpl.name)}" data-dt="${esc(tpl.target_doctype)}">设为默认</button>` : "",
                 (canEdit && !isDef) ? `<button type="button" class="pts-tool-btn pts-con-toggle-btn" data-name="${esc(tpl.name)}" data-active="${isActive ? 0 : 1}">${toggleLbl}</button>` : "",
-                `<button type="button" class="pts-tool-btn pts-con-export-btn" data-name="${esc(tpl.name)}">导出JSON</button>`,
+                `<button type="button" class="pts-tool-btn pts-con-export-btn" data-name="${esc(tpl.name)}">导出备份</button>`,
                 canCreate ? `<button type="button" class="pts-tool-btn pts-con-dup-btn" data-name="${esc(tpl.name)}" data-title="${esc(tpl.template_title || tpl.name)}">复制</button>` : "",
                 (canDelete && !isFactory) ? `<button type="button" class="pts-tool-btn pts-con-del-btn" data-name="${esc(tpl.name)}" data-title="${esc(tpl.template_title || tpl.name)}">删除</button>` : "",
             ].filter(Boolean).join("");
             return `
                 <tr>
-                    <td>
-                        <div class="pts-console-name-main">${esc(tpl.template_title || tpl.name)}</div>
-                        <div class="pts-console-name-sub">${esc(tpl.name)}</div>
-                    </td>
-                    <td>${esc(dtLbl)}</td>
-                    <td>${esc(tpl.company || "全公司通用")}</td>
-                    <td>${esc(tpl.paper_size || "A4")} · ${oriMap[tpl.orientation] || "横版"} · ${modeMap[tpl.pagination_mode] || "顺延扩行"}</td>
-                    <td>
-                        <div>v${verNo} · ${esc(tpl.modified_by_name || "-")}</div>
-                        <div class="pts-console-name-sub">${esc(tpl.modified_str || "-")}</div>
-                    </td>
+                    <td><button type="button" class="pts-console-name-main pts-con-design-btn" ${attrs}>${title}</button>
+                        <div class="pts-console-name-sub">${esc(dtLbl)} · ${esc(tpl.template_code || tpl.name)}</div></td>
+                    <td>${esc(tpl.company || (needsCompany(tpl) ? "未指定" : "全部公司"))}</td>
+                    <td>${esc(tpl.paper_size || "A4")} · ${oriMap[tpl.orientation] || "横版"}
+                        <div class="pts-console-name-sub">${modeMap[tpl.pagination_mode] || "顺延扩行"}</div></td>
                     <td>${statusHtml}</td>
-                    <td><div class="pts-console-actions">${actBtns}</div></td>
-                </tr>
-            `;
+                    <td>v${verNo}<div class="pts-console-name-sub">${esc((tpl.modified_str || "").slice(0, 10) || "—")}</div></td>
+                    <td><div class="pts-console-actions">
+                        <button type="button" class="pts-btn ${needsCompany(tpl) ? "pts-con-design-btn" : "pts-con-preview-btn"}" ${attrs}>${needsCompany(tpl) ? "设置" : "预览"}</button>
+                        <details class="pts-row-menu"><summary aria-label="${title}的更多操作">更多</summary>
+                            <div class="pts-row-tools">${actBtns}</div></details>
+                    </div></td>
+                </tr>`;
         }).join("");
-
-        const html = `
+        const count = `${filtered.length} 个模板${this.catalogTruncated ? " · 仅筛选前 200 个" : ""}`;
+        const content = bodyHtml || '<tr><td colspan="6" class="pts-ver-empty">没有符合条件的模板，请调整筛选条件。</td></tr>';
+        if (this._el("#pts-console-search").length) {
+            this._el("#pts-console-rows").html(content);
+            this._el("#pts-catalog-count").text(count);
+            this._el("#pts-console-type").html(`<option value="">全部单据类型</option>${typeOptions}`);
+            return;
+        }
+        this._el("#pts-console-view").html(`
             <div class="pts-console-header">
-                <div class="pts-console-filters">${chips}</div>
-                <div class="pts-console-tools">
-                    <input type="text" class="pts-console-search" id="pts-console-search" placeholder="搜索模板名称、编码或公司" value="${esc(this.consoleQuery || "")}">
-                    ${canCreate ? '<button type="button" class="pts-btn" id="pts-con-import-json-btn">导入JSON备份</button>' : ""}
-                    ${canCreate ? '<button type="button" class="pts-btn is-primary" id="pts-con-new-btn">新建模板</button>' : ""}
-                    <input type="file" id="pts-json-import-input" class="pts-hidden" accept=".json">
-                </div>
+                <input type="search" class="pts-console-search" id="pts-console-search" aria-label="搜索打印模板" placeholder="搜索模板名称、编码或公司" value="${esc(this.consoleQuery || "")}">
+                <select id="pts-console-type" class="pts-select" aria-label="筛选单据类型"><option value="">全部单据类型</option>${typeOptions}</select>
+                <select id="pts-console-status" class="pts-select" aria-label="筛选模板状态">${statusOptions}</select>
+                <button type="button" class="pts-btn" id="pts-reset">重置</button>
+                <span id="pts-catalog-count" role="status">${count}</span>
             </div>
             <div class="pts-console-table-wrap">
-                <table class="pts-console-table">
-                    <thead>
-                        <tr>
-                            <th>模板名称 / 编码</th>
-                            <th>适用单据</th>
-                            <th>适用公司</th>
-                            <th>纸张与分页策略</th>
-                            <th>版本与最近更新</th>
-                            <th>状态</th>
-                            <th>控制台操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${bodyHtml || '<tr><td colspan="7" class="pts-ver-empty">没有符合筛选条件的打印模板</td></tr>'}
-                    </tbody>
+                <table class="pts-console-table ashan-layout-managed" aria-label="打印模板列表">
+                    <thead><tr><th scope="col">模板名称</th><th scope="col">适用公司</th><th scope="col">纸张与分页</th>
+                    <th scope="col">状态</th><th scope="col">版本与更新日期</th><th scope="col">操作</th></tr></thead>
+                    <tbody id="pts-console-rows">${content}</tbody>
                 </table>
-            </div>
-        `;
-        this._el("#pts-console-view").html(html);
+            </div>`);
     }
 
     _openContextMenu(clientX, clientY) {
@@ -2176,6 +2239,7 @@ class PrintTemplateStudio {
         const editRevision = this._editRevision;
         const bootstrapRequestId = this._bootstrapRequestId;
         const templateName = this.activeTemplate?.name || "";
+        this._previewLoading = true;
         const $btn = this._el("#pts-btn-toggle-preview").prop("disabled", true);
         // Never leave the previous document visible while a different preview is loading.
         this._el("#pts-preview-stage").empty().addClass("pts-hidden");
@@ -2194,7 +2258,7 @@ class PrintTemplateStudio {
                 },
             });
             if (requestId !== this._previewRequestId) return;
-            if (this._editRevision !== editRevision
+            if (this.activePreviewDoc !== docName || this._editRevision !== editRevision
                 || this._bootstrapRequestId !== bootstrapRequestId
                 || (this.activeTemplate?.name || "") !== templateName
                 || (this.activeTemplate?.target_doctype || "") !== dt) {
@@ -2229,7 +2293,10 @@ class PrintTemplateStudio {
                 frappe.msgprint((err && err.message) || __("生成真实单据预览失败"));
             }
         } finally {
-            if (requestId === this._previewRequestId) $btn.prop("disabled", false);
+            if (requestId === this._previewRequestId) {
+                this._previewLoading = false;
+                $btn.prop("disabled", false);
+            }
         }
     }
 
@@ -2631,6 +2698,9 @@ class PrintTemplateStudio {
     bindEvents() {
         const root = this.$body;
 
+        this._el("#pts-field-palette-disclosure, #pts-inspector-disclosure, #pts-format-ribbon").on("toggle", () => {
+            if (this.studioTab === "designer" && this._canvasReady && !this.previewMode) this._updateDynamicEditorCss();
+        });
         // Top meta switches
         root.on("change", "#pts-template-select", (e) => {
             const nextName = $(e.currentTarget).val();
@@ -2650,13 +2720,17 @@ class PrintTemplateStudio {
             }
         });
 
-        root.on("input change", "#pts-title-input, #pts-company-select", () => {
+        root.on("change", "#pts-company-select", () => {
+            this._resetPreviewSource();
+            this._markDirty(true);
+        });
+        root.on("input", "#pts-title-input", () => {
             this._markDirty(true);
         });
 
         root.on("change", "#pts-sample-doc-select", (e) => {
             this.activePreviewDoc = $(e.currentTarget).val() || "";
-            if (this.previewMode) {
+            if (this.previewMode || this._previewLoading) {
                 this._loadRealPreviewIntoStage();
             }
         });
@@ -2811,11 +2885,12 @@ class PrintTemplateStudio {
 
         root.on("click", "#pts-btn-new-blank", async () => {
             if (!(await this._confirmDiscardChanges("新建模板"))) return;
-            const dt = this._el("#pts-doctype-select").val() || "Purchase Order";
+            const dt = this.consoleFilterDt && this.studioTab === "console" ? this.consoleFilterDt : this._el("#pts-doctype-select").val() || "Purchase Order";
             frappe.prompt(
                 [
                     { fieldname: "template_title", label: "新模板名称", fieldtype: "Data", reqd: 1, default: `${dt} 打印单` },
                     { fieldname: "target_doctype", label: "适用单据类型", fieldtype: "Select", options: Object.keys(this.fieldCatalog).join("\n"), default: dt, reqd: 1 },
+                    { fieldname: "company", label: "适用公司（薪资模板必选）", fieldtype: "Select", options: ["", ...this.allowedCompanies].join("\n") },
                 ],
                 async (vals) => {
                     const actionContext = this._captureEditorContext();
@@ -2833,6 +2908,7 @@ class PrintTemplateStudio {
                             type: "POST",
                             args: {
                                 target_doctype: vals.target_doctype,
+                                company: vals.company || "",
                                 new_title: vals.template_title,
                                 schema_json: JSON.stringify(draftSchema),
                             },
@@ -2842,7 +2918,7 @@ class PrintTemplateStudio {
                                 frappe.show_alert({ message: __("新模板已创建，但当前画布已变化，未自动切换。"), indicator: "orange" });
                                 return;
                             }
-                            await this.loadBootstrap(res.message.template.name, vals.target_doctype, { confirmed: true });
+                            if (await this.loadBootstrap(res.message.template.name, vals.target_doctype, { confirmed: true })) this._switchStudioMode("designer");
                         }
                     } catch (err) {
                         frappe.msgprint((err && err.message) || __("新建打印模板失败"));
@@ -3350,21 +3426,32 @@ class PrintTemplateStudio {
         });
 
         // Console management events
-        root.on("click", ".pts-console-chip", (e) => {
-            this.consoleFilterDt = $(e.currentTarget).attr("data-dt") || "";
+        root.on("change", "#pts-console-type, #pts-console-status", () => {
+            this.consoleFilterDt = this._el("#pts-console-type").val() || "";
+            this.consoleStatus = this._el("#pts-console-status").val() || "";
             this._renderConsoleView();
         });
         root.on("input", "#pts-console-search", (e) => {
-            this.consoleQuery = String($(e.currentTarget).val() || "");
-            const $inp = $(e.currentTarget);
-            const pos = $inp[0]?.selectionStart ?? this.consoleQuery.length;
+            if (e.originalEvent?.isComposing) return;
+            this.consoleQuery = String(e.currentTarget.value || "");
             this._renderConsoleView();
-            const nextInp = this._el("#pts-console-search")[0];
-            if (nextInp) {
-                nextInp.focus();
-                nextInp.setSelectionRange(pos, pos);
-            }
         });
+        root.on("click", "#pts-reset", () => {
+            this.consoleQuery = this.consoleFilterDt = this.consoleStatus = "";
+            this._el("#pts-console-type, #pts-console-status, #pts-console-search").val("");
+            this._renderConsoleView();
+            this._el("#pts-console-search")[0]?.focus();
+        });
+        root.on("click", ".pts-row-menu > summary", (e) => {
+            this._el(".pts-row-menu").not(e.currentTarget.parentElement).prop("open", false);
+        });
+        root.on("keydown", "details", (e) => {
+            if (e.key !== "Escape" || !e.currentTarget.open) return;
+            e.stopPropagation();
+            e.currentTarget.open = false;
+            e.currentTarget.querySelector("summary")?.focus();
+        });
+        root.on("click", "#pts-load-docs", () => this._loadSourceDocuments());
         root.on("click", ".pts-con-design-btn", async (e) => {
             const name = $(e.currentTarget).attr("data-name");
             const dt = $(e.currentTarget).attr("data-dt");
@@ -3691,6 +3778,7 @@ class PrintTemplateStudio {
         });
 
         $(document).off("click.ptsCtx").on("click.ptsCtx", (e) => {
+            if (!$(e.target).closest(".pts-row-menu > summary").length) this._el(".pts-row-menu[open]").prop("open", false);
             if (!$(e.target).closest("#pts-ctx-menu").length) {
                 this._closeContextMenu();
             }
@@ -3698,7 +3786,8 @@ class PrintTemplateStudio {
 
         $(document).off("keydown.ptsUndo").on("keydown.ptsUndo", (e) => {
             const $root = $("#ashan-print-studio-root");
-            if (!$root.length || !$root.is(":visible") || this.studioTab === "console") return;
+            if (!$root.length || !$root.is(":visible") || this.studioTab === "console" || this.previewMode) return;
+            if (!$(e.target).closest("#pts-editor-stage").length) return;
             if (this._isEditableCanvasTarget(e.target) || this._inlineInputActive) return;
             const k = String(e.key || "").toLowerCase();
             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === "z" && this.undoStack.length) {
