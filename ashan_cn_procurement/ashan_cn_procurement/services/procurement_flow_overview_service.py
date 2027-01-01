@@ -1352,8 +1352,10 @@ def get_procurement_flow_node_records(
             })
 
     elif node_key == "pe":
+        # Some installations use native Payment Entry without the optional business mode.
+        mode_column = "pe.custom_biz_mode" if frappe.db.has_column("Payment Entry", "custom_biz_mode") else "NULL"
         raw = frappe.db.sql(
-            """
+            f"""
             SELECT DISTINCT
                 pe.name AS docname,
                 pe.company,
@@ -1362,7 +1364,7 @@ def get_procurement_flow_node_records(
                 pe.paid_amount,
                 pe.mode_of_payment,
                 pe.owner,
-                COALESCE(pe.custom_biz_mode, '对公付款') AS biz_mode
+                {mode_column} AS biz_mode
             FROM `tabPayment Entry` pe
             LEFT JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
             LEFT JOIN `tabPurchase Invoice Item` pii
@@ -1388,9 +1390,9 @@ def get_procurement_flow_node_records(
                 "company": r.company,
                 "posting_date": str(r.posting_date or ""),
                 "status_label": "已付款",
-                "biz_mode": r.biz_mode or "对公付款",
+                "biz_mode": r.biz_mode or "",
                 "item_summary": f"结算方式: {r.mode_of_payment or '-'}",
-                "progress_text": f"渠道: {r.biz_mode or '对公付款'}",
+                "progress_text": f"渠道: {r.biz_mode}" if r.biz_mode else "已付款",
                 "supplier": r.supplier or "-",
                 "amount": flt(r.paid_amount, 2),
                 "owner": r.owner,

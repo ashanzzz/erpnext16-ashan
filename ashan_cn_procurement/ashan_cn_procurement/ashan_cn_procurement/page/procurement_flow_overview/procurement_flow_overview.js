@@ -75,7 +75,6 @@ class ProcurementFlowOverview {
     init() {
         this.render_skeleton();
         this.bind_events();
-        this.refresh_all();
     }
 
     render_skeleton() {
@@ -152,19 +151,20 @@ class ProcurementFlowOverview {
             const nextCompany = event.detail?.company || "All";
             if (nextCompany === self.active_company) return;
             self.active_company = nextCompany;
-            self.refresh_all();
+            if (self.$body.is(":visible")) self.refresh_all();
+            else self.clear_overview();
         });
 
         this.$body.on("click", "#pfo-scope-control .ashan-segment-btn", function () {
             const nextScope = $(this).data("scope");
             if (!nextScope || nextScope === self.scope) return;
             self.scope = nextScope;
-            $("#pfo-scope-control .ashan-segment-btn").removeClass("active");
+            self.$body.find("#pfo-scope-control .ashan-segment-btn").removeClass("active");
             $(this).addClass("active");
             self.refresh_all();
         });
 
-        this.$body.on("click", "#pfo-refresh-btn", () => {
+        this.$body.on("click", "#pfo-refresh-btn, #pfo-retry", () => {
             self.refresh_all();
         });
 
@@ -210,13 +210,32 @@ class ProcurementFlowOverview {
         frappe.set_route(...routeParts);
     }
 
-    async refresh_all() {
-        await this.load_overview();
-        await this.load_node_records();
+    clear_records() {
+        ++this._node_seq;
+        this.node_data = null;
+        this.$body.find("#pfo-table-scroll").scrollTop(0).scrollLeft(0);
+        this.$body.find("#pfo-table-thead, #pfo-table-tbody, #pfo-detail-mode-badge, #pfo-detail-actions").empty();
+        this.$body.find("#pfo-detail-title").text("加载中…");
+        this.$body.find("#pfo-detail-panel").attr("aria-busy", "true");
     }
 
-    async load_overview() {
-        const seq = ++this._overview_seq;
+    clear_overview() {
+        ++this._overview_seq;
+        this.overview = null;
+        this.clear_records();
+        this.$body.find("#pfo-swimlanes-wrap, #pfo-company-indicator").empty();
+    }
+
+    show_error() {
+        this.clear_records();
+        this.$body.find("#pfo-detail-title").text("加载失败");
+        this.$body.find("#pfo-detail-panel").attr("aria-busy", "false");
+        this.$body.find("#pfo-detail-actions").html('<button type="button" class="btn btn-default" id="pfo-retry">重试</button>');
+    }
+
+    async refresh_all() {
+        this.clear_overview();
+        const seq = this._overview_seq;
         try {
             const r = await frappe.call({
                 method: PFO_API.overview,
@@ -226,7 +245,8 @@ class ProcurementFlowOverview {
                 },
             });
             if (seq !== this._overview_seq) return;
-            const data = r.message || {};
+            const data = r.message;
+            if (!data?.nodes || !data.scope) return this.show_error();
             this.overview = data;
             this.scope = data.scope || "mine";
             this.can_view_company_scope = Boolean(data.can_view_company_scope);
@@ -234,9 +254,10 @@ class ProcurementFlowOverview {
             this.render_company_indicator();
             this.render_swimlanes();
         } catch (e) {
-            if (seq !== this._overview_seq) return;
-            console.error("Failed to load procurement flow overview:", e);
+            if (seq === this._overview_seq) this.show_error();
+            return;
         }
+        await this.load_node_records();
     }
 
     render_scope_control() {
@@ -272,14 +293,14 @@ class ProcurementFlowOverview {
             rightBadge = `<span class="pfo-node-access-pill is-muted">专岗处理</span>`;
         }
 
-        const metrics = (node.metrics || []).map((m) => {
+        const metrics = (mode === "restricted_muted" ? [] : node.metrics || []).map((m) => {
             const val = Number(m.value || 0);
             const pendingCls = val > 0 ? "has-pending" : "";
             return `<span class="pfo-metric-chip ${pendingCls}">${frappe.utils.escape_html(m.label)} <strong>${val}</strong></span>`;
         }).join("");
 
         let extraHtml = "";
-        if (cfg.key === "pi" && node.origins) {
+        if (mode !== "restricted_muted" && cfg.key === "pi" && node.origins) {
             const o = node.origins;
             extraHtml = `
                 <div class="pfo-origins-bar">
@@ -421,7 +442,8 @@ class ProcurementFlowOverview {
     }
 
     async load_node_records() {
-        const seq = ++this._node_seq;
+        this.clear_records();
+        const seq = this._node_seq;
         const nodeKey = this.selected_node || "mr";
         const $title = this.$body.find("#pfo-detail-title");
         const $badge = this.$body.find("#pfo-detail-mode-badge");
@@ -441,25 +463,22 @@ class ProcurementFlowOverview {
                 },
             });
             if (seq !== this._node_seq) return;
-            const res = r.message || {};
-            this.node_data = res;
-
-            if (res.access_mode === "operable") {
-                $badge.html(`<span class="pfo-full-banner">完整视图（拥有该环节读取权限）</span>`);
-                const routeKey = nodeKey;
-                if (PFO_WORKBENCH_ROUTE[routeKey]) {
-                    $actions.html(`<button type="button" class="ashan-btn-primary pfo-node-jump-btn" data-route-key="${routeKey}">进入对应工作台 ↗</button>`);
-                }
-            } else if (res.access_mode === "tracked_readonly") {
-                $badge.html(`<span class="pfo-redacted-banner">本人申请脱敏追踪（已隐藏采购单价、金额与供应商）</span>`);
-            } else {
-                $badge.html(`<span class="pfo-redacted-banner">专岗处理环节（当前账号无权限且无本人关联记录）</span>`);
+            const res = r.message;
+            if (res?.node_key !== nodeKey || !Array.isArray(res.rows)) return this.show_error();
+            if (!["operable", "tracked_readonly", "restricted_muted"].includes(res.access_mode)) return this.show_error();
+            if (res.access_mode === "restricted_muted" && res.rows.length) return this.show_error();
+            const node = this.overview.nodes[nodeKey];
+            const limited = res.access_mode !== "operable" || res.redacted !== false || res.rows.some(row => row.redacted);
+            this.node_data = { ...res, redacted: limited };
+            this.$body.find("#pfo-detail-panel").attr("aria-busy", "false");
+            if (limited && res.rows.length) $badge.text("脱敏");
+            if (res.access_mode === "operable" && node?.access_mode === "operable") {
+                $actions.html(`<button type="button" class="ashan-btn-primary pfo-node-jump-btn" data-route-key="${nodeKey}">进入对应工作台</button>`);
             }
-
-            this.render_detail_table(res);
+            this.render_detail_table(this.node_data);
         } catch (e) {
             if (seq !== this._node_seq) return;
-            console.error("Failed to load node records:", e);
+            this.show_error();
         }
     }
 
@@ -532,7 +551,7 @@ class ProcurementFlowOverview {
                 ? AshanUI.formatMoney(row.amount)
                 : "-";
             const userHtml = (!redacted && row.owner)
-                ? (window.AshanUI?.formatUser ? AshanUI.formatUser(row.owner) : frappe.utils.escape_html(row.owner))
+                ? (window.AshanUI?.formatUser ? frappe.utils.escape_html(AshanUI.formatUser(row.owner)) : frappe.utils.escape_html(row.owner))
                 : "-";
 
             const compCellHtml = window.AshanUI?.formatCompanyShort
