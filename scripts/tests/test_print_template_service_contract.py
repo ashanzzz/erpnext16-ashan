@@ -101,13 +101,23 @@ class TestPrintTemplateServiceContract(unittest.TestCase):
         self.assertIn('frappe.has_permission("Reimbursement Request", "read", rr)', body)
         self.assertLess(body.index('frappe.has_permission("Reimbursement Request", "read", rr)'), body.index('_assemble_reimbursement_detail_dict(rr)'))
 
-    def test_company_scoped_template_bootstrap_filters_preview_samples_to_template_company(self):
+    def test_studio_load_is_synthetic_until_an_explicit_scoped_request(self):
         body, _ = _function_body(SERVICE_PATH, 'get_print_studio_bootstrap')
-        self.assertIn('samples = list_sample_documents(effective_dt).get("docs", [])', body)
-        self.assertIn('if active_doc and active_doc.company:', body)
-        self.assertIn('row.get("company") == active_doc.company', body)
+        self.assertNotIn('list_sample_documents(', body)
+        self.assertIn('"sample_docs": samples', body)
+        catalog, _ = _function_body(SERVICE_PATH, 'list_sample_documents')
+        self.assertIn('assert_company_access(scope)', catalog)
+        self.assertIn('allowed = {scope}', catalog)
+        self.assertIn('"company": comp_txt', catalog)
+        self.assertIn('_assert_payroll_doctype_company(dt, scope)', catalog)
 
-
+    def test_real_previews_require_print_in_addition_to_read(self):
+        for fn in ('_build_standard_doctype_context', '_build_payroll_context', 'render_doctype_voucher'):
+            source, _ = _function_body(SERVICE_PATH, fn)
+            self.assertIn('"print",', source)
+        for fn in ('preview_print_template_version', 'rollback_print_template_version'):
+            source, _ = _function_body(SERVICE_PATH, fn)
+            self.assertIn('_check_version_scope(doc,', source)
 
     def test_print_doctype_allowlist_excludes_unsupported_doctypes(self):
         service = Path(__file__).resolve().parents[2] / 'ashan_cn_procurement' / 'ashan_cn_procurement' / 'print_engine' / 'schema_renderer.py'
