@@ -1,13 +1,14 @@
 /* 采购业务流程总览 (Procurement Flow Overview) - 对齐 Ashan UI Kit 轻量高密度标准 */
 
 .pfo-page {
-    padding: 16px 20px 36px;
-    background: #f8fafc;
-    min-height: 100vh;
+    padding: var(--ashan-space-3) clamp(var(--ashan-space-2), 1.5vw, 1.5rem);
+    background: var(--ashan-surface);
+    --ashan-button-height: 2.75rem;
+    --ashan-control-height: 2.75rem;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--ashan-space-2);
 }
 
 .pfo-header-bar {
@@ -25,55 +26,57 @@
     flex-wrap: wrap;
 }
 
-.pfo-legend-strip {
+.pfo-page .pfo-stage-select { display: none; }
+.pfo-page #pfo-search { width: min(100%, 16rem); min-height: 2.75rem; margin-inline-start: auto; }
+.pfo-page #pfo-search[hidden] { display: none; }
+.pfo-page .pfo-switcher {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
     flex-wrap: wrap;
-    gap: 10px;
-    padding: 8px 14px;
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    font-size: 12px;
-    color: #475569;
+    gap: var(--ashan-space-2);
+    border-bottom: 1px solid var(--ashan-border);
 }
 
-.pfo-legend-items {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
+.pfo-page .pfo-switcher button,
+.pfo-page button.pfo-doc-link {
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    padding: 0;
+    min-height: 2.75rem;
+    color: var(--ashan-text);
+    font-size: var(--ashan-font-size-table-body);
+    cursor: pointer;
 }
 
-.pfo-legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+.pfo-page .pfo-switcher button { flex: 1 0 5em; }
+.pfo-page .pfo-switcher button[aria-pressed="true"] {
     font-weight: 600;
+    border-bottom-color: currentColor;
 }
-
-.pfo-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    display: inline-block;
+.pfo-page .pfo-switcher button:hover { background: var(--ashan-surface-muted); }
+.pfo-page :is(button, summary, [role="button"]):focus-visible {
+    outline: 2px solid var(--ashan-action);
+    outline-offset: -2px;
 }
-
-.pfo-dot-operable {
-    background: #2563eb;
+.pfo-page .pfo-overview summary {
+    cursor: pointer;
+    min-height: 2.75rem;
+    line-height: 2.75rem;
+    color: var(--ashan-text-secondary);
+    font-size: var(--ashan-font-size-table-body);
 }
+.pfo-page .pfo-overview summary:hover { text-decoration: underline; }
+.pfo-page .pfo-detail-panel, .pfo-page .ashan-table-card { min-width: 0; }
+.pfo-page .pfo-detail-title { overflow-wrap: anywhere; font-weight: 500; font-size: var(--ashan-font-size-table-body); }
+.pfo-page .pfo-detail-header .pfo-node-jump-btn { min-height: 2.75rem; }
+.pfo-page .pfo-header-controls button { min-width: 2.75rem; }
+.pfo-page #pfo-scope-control { display: flex; gap: var(--ashan-space-2); }
+.pfo-page #pfo-scope-control [aria-pressed="false"] { background: transparent; }
+.pfo-page #pfo-scope-control [aria-pressed="true"] { font-weight: 600; box-shadow: none; }
+.pfo-page .pfo-header-controls #pfo-refresh-btn { border-radius: var(--ashan-radius-sm); }
 
-.pfo-dot-tracked {
-    background: #d97706;
-}
-
-.pfo-dot-muted {
-    background: #94a3b8;
-}
-
-/* Swimlanes */
 .pfo-swimlanes-wrap {
+    overflow-x: auto;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -422,15 +425,14 @@
 }
 
 .pfo-detail-header {
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px;
-    padding: 10px 14px;
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
+    padding-block: var(--ashan-space-1);
+    background: var(--ashan-surface);
 }
 
 .pfo-detail-title-group {
@@ -446,25 +448,28 @@
     color: #0f172a;
 }
 
-.pfo-redacted-banner {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 4px;
-    background: #fef3c7;
-    color: #92400e;
-    border: 1px solid #fde68a;
+.pfo-page #pfo-detail-table td { white-space: normal; overflow-wrap: anywhere; }
+.pfo-page #pfo-detail-table td.ashan-money-cell { white-space: nowrap; }
+.pfo-page #pfo-detail-table .pfo-doc small {
+    display: block;
+    font-size: var(--ashan-font-size-meta);
+    color: var(--ashan-text-secondary);
+    font-weight: 400;
 }
-
-.pfo-full-banner {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 4px;
-    background: #eff6ff;
-    color: #1d4ed8;
-    border: 1px solid #bfdbfe;
+.pfo-page #pfo-detail-table .pfo-doc-link { text-align: start; line-height: var(--ashan-line-height-table-body); }
+.pfo-page #pfo-detail-table td:first-child { padding-inline: 0; }
+.pfo-page .pfo-expand {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    cursor: pointer;
 }
+.pfo-page .pfo-expand:hover { background: var(--ashan-surface-muted); }
+.pfo-page .pfo-expand[aria-expanded="true"] svg { transform: rotate(90deg); }
+.pfo-page #pfo-detail-table .pfo-more td { white-space: normal; overflow-wrap: anywhere; }
+.pfo-page .pfo-more td > span { margin-inline-start: var(--ashan-space-3); }
 
 .pfo-pipeline {
     display: inline-flex;
@@ -513,7 +518,7 @@
 }
 
 .pfo-table-scroll {
-    max-height: 440px;
+    max-height: 65vh;
 }
 
 @media (max-width: 1280px) {
@@ -527,4 +532,42 @@
     .pfo-bypass-grid {
         grid-template-columns: 1fr;
     }
+}
+
+@media (max-width: 64rem) {
+    .pfo-page #pfo-detail-table.ashan-layout-managed,
+    .pfo-page #pfo-detail-table tbody { display: block; width: 100%; min-width: 0; }
+    .pfo-page #pfo-detail-table thead { display: none; }
+    .pfo-page #pfo-detail-table tr:has(> .pfo-doc) {
+        display: grid;
+        grid-template-columns: 2.75rem minmax(0, 1fr) minmax(0, 38%);
+        gap: var(--ashan-space-1);
+        align-items: center;
+        padding: var(--ashan-space-2);
+        border-top: 1px solid var(--ashan-border);
+    }
+    .pfo-page #pfo-detail-table tbody tr td {
+        display: block;
+        min-width: 0;
+        width: auto;
+        height: auto;
+        padding: 0;
+        border: none;
+    }
+    .pfo-page #pfo-detail-table td.pfo-doc { grid-column: 2 / -1; grid-row: 1; }
+    .pfo-page #pfo-detail-table .pfo-doc + td { grid-column: 3; grid-row: 2; text-align: end; }
+    .pfo-page #pfo-detail-table td:has(.ashan-status-badge) { grid-column: 2; grid-row: 2; text-align: start; }
+    .pfo-page #pfo-detail-table .pfo-doc ~ td:nth-child(n+4):not(:has(.ashan-status-badge)) { grid-column: 2 / -1; }
+    .pfo-page #pfo-detail-table td.font-mono::before { content: "预计交期　"; }
+    .pfo-page #pfo-detail-table .pfo-more:not([hidden]) { display: block; }
+    .pfo-page #pfo-detail-table .pfo-more td { padding: var(--ashan-space-2); }
+    .pfo-page #pfo-detail-table .pfo-more td > span { display: block; margin-inline-start: 0; }
+    .pfo-page .pfo-switcher { display: none; }
+    .pfo-page .pfo-stage-select { display: block; min-height: 2.75rem; }
+    .pfo-page .pfo-detail-header { padding: var(--ashan-space-2); gap: var(--ashan-space-2); }
+    .pfo-page .pfo-detail-title-group { flex-basis: 100%; }
+    .pfo-page #pfo-search { flex: 1 1 8rem; min-width: 0; margin: 0; }
+    .pfo-page #pfo-detail-actions { margin-inline-start: auto; }
+    .pfo-page .pfo-header-bar { gap: var(--ashan-space-2); }
+    .pfo-page .pfo-header-controls { justify-content: space-between; width: 100%; }
 }
