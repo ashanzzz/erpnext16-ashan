@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from collections.abc import Iterable
+from decimal import Decimal
 from typing import Any
 
 import frappe
@@ -37,6 +38,7 @@ from ashan_cn_procurement.reimbursement.service import (
 from ashan_cn_procurement.services.authorization_service import (
     apply_bill_folding_if_requested,
     assert_company_access,
+    assert_invoice_sources_readable,
     assert_module_access,
     can_view_all_mr,
     can_view_all_rr,
@@ -45,11 +47,13 @@ from ashan_cn_procurement.services.authorization_service import (
     ensure_p2p_baseline_permissions,
     get_allowed_companies,
     is_p2p_owner_only,
+    monthly_purchase_access,
 )
 from ashan_cn_procurement.services.permission_query_service import (
     assert_doctype_permission,
     assert_standard_lifecycle_permissions,
     filter_rows_by_doctype_permission,
+    permitted_document_names,
 )
 from ashan_cn_procurement.overrides.document_details import (
     attach_full_doc_details,
@@ -2304,6 +2308,9 @@ def update_quick_purchase_receipt(
     pr = frappe.get_doc("Purchase Receipt", name)
     assert_company_access(pr.company)
 
+    if pr.get("custom_biz_mode") == "月结补录" and cint(no_invoice_supplier) and not monthly_purchase_access()["can_invoice"]:
+        frappe.throw(_("月结采购发票由财务人员处理。"), frappe.PermissionError)
+
     # 快捷勾选「无票供应商」触发补生无票发票（不修改已有明细时无需撤单重提）
     if (
         no_invoice_supplier is not None
@@ -3244,6 +3251,8 @@ def get_pending_purchase_receipt_items(
         "pr.company IN %(companies)s",
         "pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')",
     ]
+    if not monthly_purchase_access()["can_invoice"]:
+        conditions.append("COALESCE(pr.custom_biz_mode, '') != '月结补录'")
     params: dict[str, Any] = {"companies": companies}
 
     if match_status == "pending":
@@ -3416,6 +3425,8 @@ def get_pending_purchase_receipt_docs(
         "pr.company IN %(companies)s",
         "pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')",
     ]
+    if not monthly_purchase_access()["can_invoice"]:
+        conditions.append("COALESCE(pr.custom_biz_mode, '') != '月结补录'")
     params: dict[str, Any] = {"companies": companies}
 
     if match_status == "pending":
@@ -3540,6 +3551,8 @@ def _build_unreceived_po_billing_where(companies: list[str], filters: dict[str, 
         "COALESCE(poi.is_free_item, 0) = 0",
         f"{avail_expr} > 0.0001",
     ]
+    if not monthly_purchase_access()["can_invoice"]:
+        conditions.append("COALESCE(po.custom_biz_mode, '') != '月结补录'")
     params: dict[str, Any] = {
         "companies": companies,
         "no_invoice_supplier": NO_INVOICE_SUPPLIER,
@@ -3766,6 +3779,8 @@ def on_purchase_receipt_no_invoice_trigger(doc, method=None):
         return
     if not doc.company:
         return
+    if doc.get("custom_biz_mode") == "月结补录" and not monthly_purchase_access()["can_invoice"]:
+        frappe.throw(_("月结采购发票由财务人员处理。"), frappe.PermissionError)
 
     draft_pi = frappe.db.sql(
         """
@@ -3858,9 +3873,6 @@ def make_purchase_invoices_from_pr_items(
     if is_no_invoice:
         invoice_type = "无发票"
         bill_no = ""
-        forced_supplier = ensure_no_invoice_supplier()
-    else:
-        forced_supplier = None
 
     avail_po_expr = _unreceived_po_available_qty_expr()
     expanded_items = []
@@ -3936,6 +3948,7 @@ def make_purchase_invoices_from_pr_items(
                 COALESCE(NULLIF(pri.material_request_item, ''), NULLIF(poi.material_request_item, ''), '') AS material_request_item,
                 pr.company,
                 pr.supplier,
+                pr.custom_biz_mode AS source_biz_mode,
                 pr.posting_date AS pr_posting_date
             FROM `tabPurchase Receipt Item` pri
             INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
@@ -3978,6 +3991,7 @@ def make_purchase_invoices_from_pr_items(
                 po.supplier,
                 po.docstatus AS po_docstatus,
                 po.status AS po_status,
+                po.custom_biz_mode AS source_biz_mode,
                 po.transaction_date AS po_date
             FROM `tabPurchase Order Item` poi
             INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
@@ -3986,6 +4000,17 @@ def make_purchase_invoices_from_pr_items(
         """
         po_db_items = frappe.db.sql(sql_po_rows, (poi_names,), as_dict=True)
         po_db_map = {r.name: r for r in po_db_items}
+
+    monthly_sources = [row for source in (pr_db_map, po_db_map) for row in source.values()
+                       if row.get("source_biz_mode") == "月结补录"]
+    if monthly_sources:
+        if not monthly_purchase_access()["can_invoice"]:
+            frappe.throw(_("月结采购发票由财务人员处理。"), frappe.PermissionError)
+        for row in monthly_sources:
+            assert_company_access(row.company)
+            source_type, source_name = ("Purchase Receipt", row.pr_name) if row.get("pr_name") else ("Purchase Order", row.po_name)
+            assert_doctype_permission(source_type, "read", source_name)
+    forced_supplier = ensure_no_invoice_supplier() if is_no_invoice else None
 
     def _build_validated_item_entry(src_kind: str, db_row, user_row: dict) -> tuple[tuple, dict] | None:
         row_company = db_row.company
@@ -4140,6 +4165,8 @@ def make_purchase_invoices_from_pr_items(
         pi.company = comp
         pi.supplier = sup
         pi.update_stock = 0
+        if all(entry["db_row"].source_biz_mode == "月结补录" for entry in items_to_invoice):
+            pi.custom_biz_mode = "月结补录"
         if is_no_invoice:
             if group_kind == "pr":
                 src_date = str(items_to_invoice[0]["db_row"].pr_posting_date or get_effective_work_date())
@@ -4726,6 +4753,7 @@ def make_reimbursement_from_invoices(
 ) -> dict:
     """Create one submitted settlement request from selected invoice sources."""
     _assert_stage_access("pi_to_rr", "create")
+    assert_standard_lifecycle_permissions("Reimbursement Request", create=True, submit=True)
     invoice_names = normalize_names(selected_invoices)
     item_names = normalize_names(selected_invoice_items)
     if not invoice_names and not item_names:
@@ -4739,6 +4767,7 @@ def make_reimbursement_from_invoices(
             order_by="parent ASC, idx ASC",
         )
     invoice_names = list(dict.fromkeys(invoice_names))
+    assert_invoice_sources_readable(invoice_names)
 
     invoices = frappe.get_all(
         "Purchase Invoice",
@@ -5303,6 +5332,8 @@ def make_wire_transfer_payment_from_invoices(
             frappe.throw(_("原付款凭证【{0}】不存在。").format(old_pe_name))
         old_pe = frappe.get_doc("Payment Entry", old_pe_name)
         assert_company_access(old_pe.company)
+        assert_invoice_sources_readable(ref.reference_name for ref in old_pe.references
+                                        if ref.reference_doctype == "Purchase Invoice")
         assert_doctype_permission("Payment Entry", "create")
         assert_doctype_permission("Payment Entry", "submit")
         if int(old_pe.docstatus or 0) == 1:
@@ -5406,6 +5437,7 @@ def make_wire_transfer_payment_from_invoices(
     if not invoice_names:
         frappe.throw(_("请选择至少一张待付款发票。"))
 
+    assert_invoice_sources_readable(invoice_names)
     if isinstance(invoices_payload, str):
         invoices_payload = frappe.parse_json(invoices_payload) or {}
     invoices_payload = dict(invoices_payload or {})
@@ -5641,6 +5673,9 @@ def get_procurement_picker_overview_kpis(
         kpis["po_to_pr"] = {"count": count, "label": "待入库"}
 
     if "pr_to_pi" in allowed_stages:
+        if not monthly_purchase_access()["can_invoice"]:
+            pr_rest += " AND COALESCE(pr.custom_biz_mode, '') != '月结补录'"
+            po_rest += " AND COALESCE(po.custom_biz_mode, '') != '月结补录'"
         pr_count = frappe.db.sql(
             "SELECT COUNT(DISTINCT pr.name) FROM `tabPurchase Receipt Item` pri "
             "INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent "
@@ -5663,6 +5698,13 @@ def get_procurement_picker_overview_kpis(
             po_count = frappe.db.sql(po_sql, {"companies": companies, "no_invoice_supplier": NO_INVOICE_SUPPLIER})[0][0] or 0
         kpis["pr_to_pi"] = {"count": int(pr_count) + int(po_count), "label": "待开票"}
 
+    if allowed_stages & {"pi_to_rr", "pi_to_pay"}:
+        raw_invoices = frappe.get_list(
+            "Purchase Invoice",
+            filters={"docstatus": 1, "company": ["in", companies], "outstanding_amount": [">", 0.0001]},
+            fields=["name", "outstanding_amount"], order_by="name asc", limit_page_length=0,
+        )
+
     if "pi_to_rr" in allowed_stages:
         reserved_by_pi = defaultdict(float)
         if frappe.db.exists("DocType", "Reimbursement Source Reservation"):
@@ -5674,13 +5716,6 @@ def get_procurement_picker_overview_kpis(
             for reservation in active_reservations:
                 reserved_by_pi[reservation.source_purchase_invoice] += flt(reservation.reserved_amount)
 
-        raw_invoices = frappe.db.sql("""
-            SELECT name, outstanding_amount
-            FROM `tabPurchase Invoice`
-            WHERE docstatus = 1
-              AND company IN %s
-              AND outstanding_amount > 0.0001
-        """, (companies,), as_dict=True)
         count = 0
         amount = 0.0
         for invoice in raw_invoices:
@@ -5694,15 +5729,8 @@ def get_procurement_picker_overview_kpis(
         kpis["pi_to_rr"] = {"count": count, "amount": amount, "label": "待整算"}
 
     if "pi_to_pay" in allowed_stages:
-        raw_invoices = frappe.db.sql("""
-            SELECT COUNT(name) AS cnt, COALESCE(SUM(outstanding_amount), 0.0) AS amt
-            FROM `tabPurchase Invoice`
-            WHERE docstatus = 1
-              AND company IN %s
-              AND outstanding_amount > 0.0001
-        """, (companies,), as_dict=True)
-        count = raw_invoices[0].cnt if raw_invoices else 0
-        amount = flt(raw_invoices[0].amt if raw_invoices else 0.0)
+        count = len(raw_invoices)
+        amount = sum((Decimal(str(invoice.outstanding_amount)) for invoice in raw_invoices), Decimal(0))
         kpis["pi_to_pay"] = {"count": count, "amount": amount, "label": "待付款"}
 
     return {"companies": companies, "kpis": kpis}
@@ -6084,6 +6112,8 @@ def get_all_purchase_receipt_items(
         "pr.company IN %(companies)s",
         "pr.docstatus < 2",
     ]
+    if not monthly_purchase_access()["can_invoice"]:
+        conditions.append("COALESCE(pr.custom_biz_mode, '') != '月结补录'")
     params: dict[str, Any] = {"companies": companies}
 
     if filters.get("supplier"):
@@ -6172,6 +6202,8 @@ def get_all_purchase_receipt_docs(
         "pr.company IN %(companies)s",
         "pr.docstatus < 2",
     ]
+    if not monthly_purchase_access()["can_invoice"]:
+        conditions.append("COALESCE(pr.custom_biz_mode, '') != '月结补录'")
     params: dict[str, Any] = {"companies": companies}
 
     if filters.get("supplier"):
@@ -6918,6 +6950,10 @@ def _fetch_trace_node_meta(doctype: str, name: str, company: str | None = None) 
     else:
         return None
 
+    if (biz_mode == "月结补录" and doctype in ("Purchase Order", "Purchase Receipt")
+            and status_str in ("To Bill", "Completed", "To Receive and Bill")
+            and not monthly_purchase_access()["can_invoice"]):
+        status_str = "Submitted"
     return {
         "doctype": doctype,
         "doctype_label": dt_label,
@@ -7241,6 +7277,9 @@ def build_document_traceability(doctype: str, name: str, root_doc=None) -> dict:
                 """,
                 (rr_name,),
             )
+            visible = (permitted_document_names("Purchase Invoice", rr_pi_names)
+                       if frappe.has_permission("Purchase Invoice", "read") else set())
+            rr_pi_names = [name for name in rr_pi_names if name in visible]
             total_inv_cnt = len(rr_pi_names)
             rr_node = nodes_map.get(("Reimbursement Request", rr_name))
             if rr_node and total_inv_cnt > 1:
@@ -7760,7 +7799,12 @@ def get_document_details(doctype: str, name: str) -> dict:
         }
 
     company_abbr = (frappe.db.get_value("Company", doc.company, "abbr") or "").strip() if doc.get("company") else ""
-    return {
+    monthly_source = doctype in ("Purchase Order", "Purchase Receipt") and doc.get("custom_biz_mode") == "月结补录"
+    can_invoice = bool(doctype in ("Purchase Order", "Purchase Receipt") and (
+        monthly_purchase_access()["can_invoice"] if monthly_source else
+        all(frappe.has_permission("Purchase Invoice", op) for op in ("create", "submit"))
+    ))
+    payload = {
         "doctype": doctype,
         "name": name,
         "company": doc.company,
@@ -7804,11 +7848,19 @@ def get_document_details(doctype: str, name: str) -> dict:
         "linked_downstream": linked_downstream,
         "flow_trace": trace["flow_trace"],
         "can_write": can_write,
+        "can_invoice_source": can_invoice,
+        "can_quick_no_invoice": bool(doctype == "Purchase Receipt" and can_write and can_invoice),
         "can_delete": can_delete,
         "can_cancel": can_cancel,
         "can_quick_edit": can_quick_edit,
         **pe_extra,
     }
+    if monthly_source and not can_invoice:
+        for field in ("per_billed", "custom_no_invoice_supplier", "custom_invoice_type", "bill_no", "bill_date"):
+            payload.pop(field, None)
+        if payload["docstatus"] == 1 and payload["status"] in ("To Bill", "Completed", "To Receive and Bill"):
+            payload["status"] = "Submitted"
+    return payload
 
 
 @frappe.whitelist()

@@ -12,7 +12,11 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, nowdate
 
-from ashan_cn_procurement.services.authorization_service import assert_company_access
+from ashan_cn_procurement.services.authorization_service import (
+    assert_company_access,
+    monthly_purchase_access,
+    monthly_receipt_names,
+)
 from ashan_cn_procurement.services.procurement_picker_service import (
     create_material_issue_from_receipt_items,
     get_user_procurement_companies,
@@ -21,6 +25,7 @@ from ashan_cn_procurement.services.permission_query_service import (
     assert_doctype_permission,
     assert_standard_lifecycle_permissions,
     filter_rows_by_doctype_permission,
+    permitted_document_names,
 )
 from ashan_cn_procurement.services.work_context_service import get_effective_work_date
 from ashan_cn_procurement.overrides.document_details import attach_full_doc_details
@@ -49,76 +54,59 @@ def _meta_has(doctype: str, fieldname: str) -> bool:
 
 
 
-def can_manage_monthly_invoicing() -> bool:
-    """Check if current user has standard DocPerm to manage and view monthly invoicing."""
-    return bool(frappe.has_permission("Purchase Invoice", "create") and frappe.has_permission("Purchase Invoice", "write"))
+def _require_monthly_access() -> dict[str, bool]:
+    """Require the same Page and receipt permissions for all four endpoints."""
+    access = monthly_purchase_access()
+    if not access["can_read"]:
+        frappe.throw(_("没有查看月结收货信息的权限。"), frappe.PermissionError)
+    return access
 
 
-def check_monthly_invoicing_permission() -> dict:
-    """Return boolean flag whether current user can view and execute monthly invoicing."""
-    return {"can_invoice": can_manage_monthly_invoicing()}
+def _filter_related(rows: list[dict], field: str, doctype: str) -> None:
+    """Only expose linked names independently visible to this user."""
+    names = {name for row in rows for name in (row.get(field) or "").split("、") if name and name != "-"}
+    allowed = permitted_document_names(doctype, names) if names and frappe.has_permission(doctype, "read") else set()
+    for row in rows:
+        row[field] = "、".join(name for name in (row.get(field) or "").split("、") if name in allowed)
 
-# =========================================================================
-# 1. KPI Aggregation for 月结补录
-# =========================================================================
+
+def _receiving_rows(raw: list, access: dict, *, detail: bool) -> dict:
+    """Pick receiving fields only. Do not include descriptions, invoice state, hyperlinks or monetary totals."""
+    allowed = monthly_receipt_names(r.pr_name for r in raw)
+    rows = []
+    for row in raw:
+        if row.pr_name not in allowed:
+            continue
+        entry = {"pr_name": row.pr_name, "company": row.company, "posting_date": str(row.posting_date or "")}
+        if detail:
+            entry.update(pri_name=row.pri_name, item_code=row.item_code, item_name=row.item_name,
+                         uom=row.uom, qty=flt(row.qty, 4), warehouse=row.warehouse)
+        else:
+            entry["item_count"] = int(row.item_count or 0)
+        rows.append(entry)
+    return {**access, "rows": rows, "total_count": len(rows)}
+
 
 @frappe.whitelist()
 def get_monthly_settlement_overview_kpis(company: str | None = None) -> dict:
-    """Return aggregated KPI counts for 月结补录 workflow."""
-    assert_doctype_permission("Purchase Receipt", "read")
+    """Choose the initial invoice filter from permitted receipts only, without an unrestricted sum."""
+    access = _require_monthly_access()
     companies = _resolve_companies(company)
-
-    # 1. 月结待开票 (Purchase Receipt Item with custom_biz_mode = '月结补录' and billed_amt < amount)
-    pr_stats = frappe.db.sql("""
-        SELECT
-            COUNT(DISTINCT pr.name),
-            COUNT(pri.name),
-            COALESCE(SUM(pri.amount - COALESCE(pri.billed_amt, 0)), 0),
-            COALESCE(SUM(pri.amount), 0)
-        FROM `tabPurchase Receipt Item` pri
-        INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
-        WHERE pr.docstatus = 1
-          AND pr.company IN %s
-          AND pr.custom_biz_mode = '月结补录'
-          AND (pri.amount - COALESCE(pri.billed_amt, 0)) > 0.0001
-    """, (companies,))[0]
-
-    pending_doc_count = pr_stats[0] or 0
-    pending_item_count = pr_stats[1] or 0
-    pending_unbilled_amount = flt(pr_stats[2] or 0)
-    total_receipt_amount = flt(pr_stats[3] or 0)
-
-    # 2. 关联采购订单数 (Purchase Order with custom_biz_mode = '月结补录')
-    po_count = frappe.db.sql("""
-        SELECT COUNT(name)
-        FROM `tabPurchase Order`
-        WHERE docstatus = 1
-          AND company IN %s
-          AND custom_biz_mode = '月结补录'
-    """, (companies,))[0][0] or 0
-
-    # 3. 月结入库单总数 (Purchase Receipt with custom_biz_mode = '月结补录')
-    pr_total_count = frappe.db.sql("""
-        SELECT COUNT(name)
-        FROM `tabPurchase Receipt`
-        WHERE docstatus = 1
-          AND company IN %s
-          AND custom_biz_mode = '月结补录'
-    """, (companies,))[0][0] or 0
-
-    return {
-        "can_invoice": can_manage_monthly_invoicing(),
-        "pending_item_count": pending_item_count,
-        "pending_doc_count": pending_doc_count,
-        "pending_unbilled_amount": pending_unbilled_amount,
-        "po_count": po_count,
-        "pr_total_count": pr_total_count,
-        "total_receipt_amount": total_receipt_amount,
-        "can_auto_issue_stock": bool(
-            frappe.has_permission("Stock Entry", "create")
-            and frappe.has_permission("Stock Entry", "submit")
-        ),
-    }
+    if not access["can_invoice"]:
+        return access
+    # The client only uses presence to choose the initial tab. Do not sum hidden documents.
+    pending = frappe.db.sql("""
+        SELECT pr.name AS pr_name
+        FROM `tabPurchase Receipt` pr
+        WHERE pr.docstatus = 1 AND pr.custom_biz_mode = '月结补录'
+          AND pr.company IN %(companies)s
+          AND (%(owner_only)s = 0 OR pr.owner = %(user)s)
+          AND EXISTS (SELECT 1 FROM `tabPurchase Receipt Item` pri
+                      WHERE pri.parent = pr.name AND pri.amount - COALESCE(pri.billed_amt, 0) > 0.0001)
+        ORDER BY pr.posting_date DESC, pr.name DESC LIMIT 500
+    """, {"companies": companies, "owner_only": int(access["owner_only"]), "user": frappe.session.user}, as_dict=True)
+    visible = filter_rows_by_doctype_permission(pending, "Purchase Receipt", "pr_name")
+    return {**access, "has_pending_receipts": bool(visible)}
 
 
 # =========================================================================
@@ -131,14 +119,14 @@ def get_monthly_settlement_picker_rows(
     filters: dict | str | None = None,
 ) -> dict:
     """Query item detail rows for 月结补录."""
-    assert_doctype_permission("Purchase Receipt", "read")
+    access = _require_monthly_access()
     companies = _resolve_companies(company)
     if isinstance(filters, str):
         filters = frappe.parse_json(filters) or {}
     filters = dict(filters or {})
 
     match_status = filters.get("match_status") or "all"
-    can_invoice = can_manage_monthly_invoicing()
+    can_invoice = access["can_invoice"]
     if not can_invoice:
         match_status = "all"
 
@@ -148,6 +136,12 @@ def get_monthly_settlement_picker_rows(
         "pr.custom_biz_mode = '月结补录'",
     ]
     params: dict[str, Any] = {"companies": companies}
+    if access["owner_only"]:
+        conditions.append("pr.owner = %(current_user)s")
+        params["current_user"] = frappe.session.user
+    if access["receipt_only"]:
+        filters.pop("supplier", None)
+        filters.pop("owner", None)
 
     if match_status == "pending":
         conditions.append("(pri.amount - COALESCE(pri.billed_amt, 0)) > 0.0001")
@@ -171,6 +165,18 @@ def get_monthly_settlement_picker_rows(
         params["owner"] = f"%{filters['owner']}%"
 
     where_clause = " AND ".join(conditions)
+
+    if access["receipt_only"]:
+        receipts = frappe.db.sql(f"""
+            SELECT pri.name AS pri_name, pr.name AS pr_name, pr.company, pr.posting_date,
+                   pri.item_code, pri.item_name, COALESCE(pri.uom, pri.stock_uom, '') AS uom,
+                   pri.qty, pri.warehouse
+            FROM `tabPurchase Receipt Item` pri
+            INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
+            WHERE {where_clause}
+            ORDER BY pr.posting_date DESC, pr.name DESC, pri.idx ASC LIMIT 1000
+        """, params, as_dict=True)
+        return _receiving_rows(receipts, access, detail=True)
 
     has_spec = _meta_has("Purchase Receipt Item", "custom_spec_model")
     spec_col = "COALESCE(pri.custom_spec_model, '')" if has_spec else "''"
@@ -257,14 +263,21 @@ def get_monthly_settlement_picker_rows(
             "linked_pi_names": it.linked_pi_names or "-",
         })
 
+    _filter_related(rows, "purchase_order", "Purchase Order")
+    if can_invoice:
+        _filter_related(rows, "linked_pi_names", "Purchase Invoice")
+    else:
+        for row in rows:
+            for key in ("unbilled_amount", "billed_amt", "status_label", "linked_pi_names"):
+                row.pop(key, None)
     return {
-        "can_invoice": can_invoice,
+        **access,
         "rows": rows,
         "total_count": len(rows),
         "total_qty": sum(r["qty"] for r in rows),
         "total_amount": sum(r["amount"] for r in rows),
         "total_tax": sum(r["tax_amount"] for r in rows),
-        "total_unbilled": sum(r["unbilled_amount"] for r in rows),
+        **({"total_unbilled": sum(r["unbilled_amount"] for r in rows)} if can_invoice else {}),
     }
 
 
@@ -274,14 +287,14 @@ def get_monthly_settlement_doc_summary_rows(
     filters: dict | str | None = None,
 ) -> dict:
     """Query document level summary rows for 月结补录."""
-    assert_doctype_permission("Purchase Receipt", "read")
+    access = _require_monthly_access()
     companies = _resolve_companies(company)
     if isinstance(filters, str):
         filters = frappe.parse_json(filters) or {}
     filters = dict(filters or {})
 
     match_status = filters.get("match_status") or "all"
-    can_invoice = can_manage_monthly_invoicing()
+    can_invoice = access["can_invoice"]
     if not can_invoice:
         match_status = "all"
 
@@ -291,6 +304,12 @@ def get_monthly_settlement_doc_summary_rows(
         "pr.custom_biz_mode = '月结补录'",
     ]
     params: dict[str, Any] = {"companies": companies}
+    if access["owner_only"]:
+        conditions.append("pr.owner = %(current_user)s")
+        params["current_user"] = frappe.session.user
+    if access["receipt_only"]:
+        filters.pop("supplier", None)
+        filters.pop("owner", None)
 
     if match_status == "pending":
         conditions.append("""
@@ -333,6 +352,16 @@ def get_monthly_settlement_doc_summary_rows(
         params["item_code"] = f"%{filters['item_code']}%"
 
     where_clause = " AND ".join(conditions)
+
+    if access["receipt_only"]:
+        receipts = frappe.db.sql(f"""
+            SELECT pr.name AS pr_name, pr.company, pr.posting_date,
+                   (SELECT COUNT(*) FROM `tabPurchase Receipt Item` pri WHERE pri.parent = pr.name) AS item_count
+            FROM `tabPurchase Receipt` pr
+            WHERE {where_clause}
+            ORDER BY pr.posting_date DESC, pr.name DESC LIMIT 500
+        """, params, as_dict=True)
+        return _receiving_rows(receipts, access, detail=False)
 
     sql = f"""
         SELECT
@@ -408,13 +437,20 @@ def get_monthly_settlement_doc_summary_rows(
         })
 
     attach_full_doc_details(rows, "pr_name", "Purchase Receipt Item")
+    _filter_related(rows, "linked_pos", "Purchase Order")
+    if can_invoice:
+        _filter_related(rows, "linked_pis", "Purchase Invoice")
+    else:
+        for row in rows:
+            for key in ("unbilled_amount", "status_label", "linked_pis"):
+                row.pop(key, None)
     return {
-        "can_invoice": can_invoice,
+        **access,
         "rows": rows,
         "total_count": len(rows),
         "total_qty": sum(r["total_qty"] for r in rows),
         "total_amount": sum(r["total_amount"] for r in rows),
-        "total_unbilled": sum(r["unbilled_amount"] for r in rows),
+        **({"total_unbilled": sum(r["unbilled_amount"] for r in rows)} if can_invoice else {}),
     }
 
 
@@ -449,17 +485,24 @@ def create_monthly_settlement_receipt_bundle(
     no_invoice_supplier: int | bool = 0,
 ) -> dict:
     """Receipt-driven fast creation of PO + PR (submitted) with custom_biz_mode='月结补录'."""
+    access = _require_monthly_access()
+    assert_company_access(company)
+    if not access["can_create_receipt"]:
+        frappe.throw(_("仅有采购补录权限的人员可生成订单并入库。"), frappe.PermissionError)
+    if cint(no_invoice_supplier) and not access["can_auto_invoice"]:
+        frappe.throw(_("无票发票须由具备开票权限的财务人员处理。"), frappe.PermissionError)
+    if cint(auto_issue_stock) and not access["can_auto_issue_stock"]:
+        frappe.throw(_("没有月结自动出库权限。"), frappe.PermissionError)
     assert_standard_lifecycle_permissions("Purchase Order", create=True, submit=True)
     assert_standard_lifecycle_permissions("Purchase Receipt", create=True, submit=True)
     assert_doctype_permission("Item", "read")
-    assert_company_access(company)
 
     mark_no_invoice = bool(cint(no_invoice_supplier))
     if mark_no_invoice:
         assert_standard_lifecycle_permissions("Purchase Invoice", create=True, submit=True)
         ensure_no_invoice_supplier()
 
-    auto_issue_stock = bool(int(auto_issue_stock))
+    auto_issue_stock = bool(cint(auto_issue_stock))
     if auto_issue_stock:
         assert_standard_lifecycle_permissions("Stock Entry", create=True, submit=True)
 
@@ -481,9 +524,19 @@ def create_monthly_settlement_receipt_bundle(
         elif frappe.db.exists("Warehouse", f"Stores - {company}"):
             warehouse = f"Stores - {company}"
         else:
-            wh_list = frappe.get_all("Warehouse", filters={"company": company, "is_group": 0}, limit=1)
+            wh_list = frappe.get_list("Warehouse", filters={"company": company, "is_group": 0, "disabled": 0}, order_by="name asc", limit_page_length=1)
             warehouse = wh_list[0].name if wh_list else ""
 
+    warehouses = {str(row.get("warehouse") or "").strip() or warehouse for row in items} - {"", None}
+    if warehouses and set(frappe.get_list(
+        "Warehouse", filters={"name": ["in", sorted(warehouses)], "company": company, "is_group": 0, "disabled": 0},
+        pluck="name", order_by="name asc", limit_page_length=len(warehouses),
+    )) != warehouses:
+        frappe.throw(_("收货仓库必须属于当前公司且可用。"), frappe.PermissionError)
+
+    item_names = {str(row.get("item_code") or "").strip() for row in items} - {""}
+    if item_names != permitted_document_names("Item", item_names):
+        frappe.throw(_("存在无权使用的物料。"), frappe.PermissionError)
     # Validate items
     validated_items = []
     for idx, row in enumerate(items, 1):

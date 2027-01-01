@@ -29,6 +29,9 @@ from ashan_cn_procurement.services.authorization_service import (
     can_view_procurement_commercial_info,
     get_allowed_companies,
     is_p2p_owner_only,
+    monthly_purchase_access,
+    monthly_receipt_names,
+    restricted_doc_permission_query_conditions,
 )
 from ashan_cn_procurement.services.permission_query_service import (
     filter_rows_by_doctype_permission,
@@ -316,6 +319,7 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
         """
         SELECT DISTINCT
             pr.name,
+            pr.owner,
             pr.docstatus,
             pr.status,
             COALESCE(pr.custom_biz_mode, '') AS biz_mode,
@@ -332,18 +336,27 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
         LEFT JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
         WHERE pr.company IN %(companies)s
           AND pr.docstatus = 1
-          AND (mr.owner = %(user)s OR rr.owner = %(user)s OR pr.owner = %(user)s)
+          AND (mr.owner = %(user)s OR pr.owner = %(user)s
+               OR (rr.owner = %(user)s AND COALESCE(pr.custom_biz_mode, '') != '月结补录'))
         ORDER BY pr.modified DESC
         """,
         {"companies": companies, "user": user},
         as_dict=True,
     )
+    access = monthly_purchase_access()
+    warehouse_monthly = set()
+    if caps["pr_read"] and access["can_read"] and access["receipt_only"]:
+        warehouse_monthly = monthly_receipt_names(
+            r.name for r in pr_rows if r.biz_mode == "月结补录" and (not access["owner_only"] or r.owner == user)
+        )
+    pr_rows = filter_rows_by_doctype_permission(pr_rows, "Purchase Receipt", "name") if caps["pr_read"] else []
     pr_pending_invoice = sum(
         1 for r in pr_rows
-        if r.has_unbilled and r.status not in ("Closed", "Cancelled", "Return Issued")
+        if (r.biz_mode != "月结补录" or access["can_invoice"]) and r.has_unbilled and r.status not in ("Closed", "Cancelled", "Return Issued")
     )
-    pr_monthly_rows = [r for r in pr_rows if r.biz_mode == "月结补录"]
-    pr_monthly_pending = sum(1 for r in pr_monthly_rows if r.has_unbilled)
+    pr_monthly_rows = [r for r in pr_rows if r.biz_mode == "月结补录" and (not access["owner_only"] or r.owner == user)]
+    pr_monthly_count = len(warehouse_monthly) if access["receipt_only"] else len(pr_monthly_rows)
+    pr_monthly_pending = sum(1 for r in pr_monthly_rows if r.has_unbilled) if access["can_invoice"] else 0
 
     # 4. Purchase Invoices linked to user's MRs, user's Reimbursements, or owned by user
     pi_rows = frappe.db.sql(
@@ -366,6 +379,7 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
         {"companies": companies, "user": user},
         as_dict=True,
     )
+    pi_rows = filter_rows_by_doctype_permission(pi_rows, "Purchase Invoice", "name") if caps["pi_read"] else []
     pi_unpaid = sum(1 for p in pi_rows if flt(p.outstanding_amount) > 0.01)
     pi_from_monthly = sum(1 for p in pi_rows if p.biz_mode == "月结补录")
     pi_from_reim = sum(1 for p in pi_rows if p.biz_mode == "现金报销")
@@ -524,12 +538,12 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
             ],
         },
         "monthly": {
-            "access_mode": _node_access_mode(caps["pr_read"] and caps["po_create"], len(pr_monthly_rows)),
+            "access_mode": _node_access_mode(caps["pr_read"] and caps["po_create"], pr_monthly_count),
             "primary_count": pr_monthly_pending,
-            "total_count": len(pr_monthly_rows),
+            "total_count": pr_monthly_count,
             "metrics": [
                 {"label": "待开票入库", "value": pr_monthly_pending},
-                {"label": "月结入库单", "value": len(pr_monthly_rows)},
+                {"label": "月结入库单", "value": pr_monthly_count},
             ],
         },
         "reim": {
@@ -563,7 +577,9 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
     mr_rest = _restricted_sql("mr", "Material Request")
     po_rest = _restricted_sql("po", "Purchase Order")
     pr_rest = _restricted_sql("pr", "Purchase Receipt")
-    pi_rest = _restricted_sql("pi", "Purchase Invoice")
+    pi_condition = restricted_doc_permission_query_conditions(user, "Purchase Invoice")
+    pi_rest = " AND " + pi_condition.replace("`tabPurchase Invoice`.", "pi.").replace("%", "%%") if pi_condition else ""
+    monthly_pending_filter = "" if monthly_purchase_access()["can_invoice"] else "AND COALESCE(pr.custom_biz_mode, '') != '月结补录'"
     rr_rest = _restricted_sql("rr", "Reimbursement Request")
     pe_rest = _pe_restricted_sql("pe")
 
@@ -637,6 +653,7 @@ def _query_company_overview(companies: tuple[str, ...], caps: dict[str, bool]) -
             SELECT
                 COUNT(pr.name) AS total_cnt,
                 SUM(CASE WHEN pr.status NOT IN ('Closed', 'Cancelled', 'Return Issued')
+                              {monthly_pending_filter}
                               AND EXISTS (
                                   SELECT 1 FROM `tabPurchase Receipt Item` pri
                                   WHERE pri.parent = pr.name
@@ -882,6 +899,16 @@ def get_procurement_flow_overview(company: str | None = None, scope: str = "mine
         else _query_mine_overview(comp_tuple, frappe.session.user, caps)
     )
 
+    access = monthly_purchase_access()
+    if "monthly" in nodes:
+        monthly = nodes["monthly"]
+        if not access["can_read"]:
+            nodes["monthly"] = {"access_mode": "restricted_muted", "metrics": [], "primary_count": 0, "total_count": 0}
+        elif not access["can_invoice"]:
+            monthly["access_mode"] = "operable" if access["can_create_receipt"] else "tracked_readonly"
+            monthly["primary_count"] = monthly["total_count"]
+            monthly["metrics"] = [{"label": "月结入库单", "value": monthly["total_count"]}]
+
     return {
         "companies": accessible,
         "active_company": active_company,
@@ -1021,7 +1048,7 @@ def get_procurement_flow_node_records(
         "pi": caps["pi_read"],
         "rr": caps["rr_read"],
         "pe": caps["pe_read"],
-        "monthly": caps["pr_read"],
+        "monthly": caps["pr_read"] and monthly_purchase_access()["can_read"],
         "reim": caps["rr_read"],
         "wire": caps["pi_read"],
     }
@@ -1122,6 +1149,7 @@ def get_procurement_flow_node_records(
                 po.transaction_date,
                 po.schedule_date,
                 po.docstatus,
+                po.custom_biz_mode AS biz_mode,
                 po.status,
                 po.supplier,
                 po.grand_total,
@@ -1142,7 +1170,14 @@ def get_procurement_flow_node_records(
             as_dict=True,
         )
         raw = filter_rows_by_doctype_permission(raw, "Purchase Order", "docname")
+        access = monthly_purchase_access()
         for r in raw:
+            if r.biz_mode == "月结补录" and not access["can_invoice"]:
+                if access["can_read"] and not access["receipt_only"]:
+                    rows.append({"docname": r.docname, "doctype": "Purchase Order", "company": r.company,
+                                 "posting_date": str(r.transaction_date or ""), "status_label": "月结补录",
+                                 "progress_text": f"入库 {flt(r.per_received):.0f}%", "steps": [], "redacted": True})
+                continue
             per_rec = flt(r.per_received)
             per_bill = flt(r.per_billed)
             if r.docstatus == 0:
@@ -1211,8 +1246,23 @@ def get_procurement_flow_node_records(
             },
             as_dict=True,
         )
+        access = monthly_purchase_access()
+        if node_key == "monthly" and access["receipt_only"]:
+            allowed = monthly_receipt_names(r.docname for r in raw)
+            return {
+                "node_key": node_key, "redacted": True, "access_mode": "tracked_readonly",
+                "rows": [{"docname": r.docname, "company": r.company, "posting_date": str(r.posting_date),
+                          "status_label": "已入库", "steps": [], "redacted": True}
+                         for r in raw if r.docname in allowed and (not access["owner_only"] or r.owner == user)],
+            }
         raw = filter_rows_by_doctype_permission(raw, "Purchase Receipt", "docname")
         for r in raw:
+            if r.biz_mode == "月结补录" and not access["can_invoice"]:
+                if access["can_read"] and not access["receipt_only"]:
+                    rows.append({"docname": r.docname, "doctype": "Purchase Receipt", "company": r.company,
+                                 "posting_date": str(r.posting_date or ""), "status_label": "已入库",
+                                 "biz_mode": r.biz_mode, "progress_text": "已入库", "steps": [], "redacted": True})
+                continue
             billed = flt(r.per_billed) >= 99.9
             rows.append({
                 "docname": r.docname,

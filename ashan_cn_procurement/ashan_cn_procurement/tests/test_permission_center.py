@@ -1164,7 +1164,15 @@ class TestPermissionCenterRuntime(FrappeTestCase):
                     authorization_service.has_restricted_doc_permission(pe_via_pi, ptype="read", user="boss@example.invalid")
                 )
 
-            authorization_service.inherit_restricted_doc_flag(pe_via_pi)
+            # The synthetic source is absent from the site. Verify denial before testing propagation.
+            with patch("ashan_cn_procurement.services.permission_query_service.permitted_document_names",
+                       return_value=set()) as visible:
+                with self.assertRaises(frappe.PermissionError):
+                    authorization_service.inherit_restricted_doc_flag(pe_via_pi)
+                visible.assert_called_once_with("Purchase Invoice", {"PI-SECRET-001"})
+                self.assertEqual(pe_via_pi.custom_is_restricted_doc, 0)
+                visible.return_value = {"PI-SECRET-001"}
+                authorization_service.inherit_restricted_doc_flag(pe_via_pi)
             authorization_service.inherit_restricted_doc_flag(pe_via_rr)
             self.assertEqual(pe_via_pi.custom_is_restricted_doc, 1)
             self.assertEqual(pe_via_rr.custom_is_restricted_doc, 1)

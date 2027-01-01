@@ -738,7 +738,7 @@ class TestP2PTimelineAndIsolationBackend(FrappeTestCase):
                 return [_FakeDict(
                     docname="PO-1", company="TestCo", transaction_date="2026-12-02", schedule_date="2026-12-10",
                     docstatus=1, status="To Receive", supplier="SECRET-SUPPLIER-CO", grand_total=500.0,
-                    owner="buyer@example.com", doc_details="轴承 (500.00元)", per_received=0, per_billed=0,
+                    owner="buyer@example.com", doc_details="轴承 (500.00元)", per_received=0, per_billed=0, biz_mode="标准采购",
                 )]
             if "FROM `tabPurchase Receipt` pr" in q:
                 return [_FakeDict(

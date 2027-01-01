@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextvars import ContextVar
 from typing import Any, Iterable
 
 import frappe
@@ -158,10 +159,10 @@ PERMISSION_PAGE_CATALOG: dict[str, dict[str, Any]] = {
         "full_note": "含电汇复核与删单",
     },
     "monthly-settlement-picker": {
-        "domain": "财务账单",
-        "doctypes": ("Purchase Order", "Purchase Receipt", "Purchase Invoice"),
+        "domain": "采购与报销",
+        "doctypes": ("Purchase Receipt",),
         "module": None,
-        "full_note": "含月结锁账与反审核",
+        "full_note": "采购补录，财务核票结算，仓库仅查看收货明细。还需相应原生单据权限。",
     },
     "purchase-invoice-center": {
         "domain": "财务账单",
@@ -305,7 +306,6 @@ RESTRICTED_FINANCE_PAGES = {
     "wire-transfer-picker",
 }
 FINANCE_WORKSPACE_PAGES = RESTRICTED_FINANCE_PAGES | {
-    "monthly-settlement-picker",
     "purchase-invoice-center",
     "payment-entry-workbench",
 }
@@ -376,7 +376,6 @@ _ACTION_TO_NATIVE_FLAG: dict[str, str] = {
 _LOCKABLE_PAGES: set[str] = {
     "qifu-billing-workbench",
     "jizhong-billing-workbench",
-    "monthly-settlement-picker",
     "tax-invoice-center",
     "payroll-settlement-workbench",
     "qifu-hr-salary-workbench",
@@ -993,6 +992,13 @@ def _get_baseline_page_tier(page_name: str, user: str) -> int:
             return 2
         return 0
 
+    if page_name == _MONTHLY_PAGE:
+        if not roles.intersection(_get_page_baseline_roles(page_name)):
+            return 0
+        if roles & _MONTHLY_BUYERS:
+            return 2
+        return 1 if roles & (_MONTHLY_FINANCE | {"Stock User", "Stock Manager"}) else 0
+
     # 2. The 4 restricted financial workbenches + split payment page strictly exclude Purchase/Stock roles.
     if page_name in RESTRICTED_FINANCE_PAGES or page_name == "payment-entry-workbench":
         if "Accounts Manager" in roles:
@@ -1038,12 +1044,113 @@ def _get_baseline_page_tier(page_name: str, user: str) -> int:
     return 0
 
 
+_MONTHLY_PAGE = "monthly-settlement-picker"
+_MONTHLY_BUYERS = {"Purchase User", "Purchase Manager"}
+_MONTHLY_FINANCE = {"Accounts User", "Accounts Manager"}
+# Only the bounded name lookup for the quantity-only receipt projection may select these IDs.
+_receipt_name_lookup = ContextVar("ashan_monthly_receipt_name_lookup", default=None)
+
+
+def _monthly_duties(user: str) -> tuple[bool, bool]:
+    """Distinguish business duties from generic page tiers and broad DocPerm grants."""
+    if _has_system_access(user):
+        return True, True
+    roles = set(frappe.get_roles(user))
+    return bool(roles & _MONTHLY_BUYERS), bool(roles & _MONTHLY_FINANCE)
+
+
+def _monthly_page_flags(user: str, granted: dict[str, int]) -> dict[str, int]:
+    """Limit the existing page grant to actual receipt actions, including in the sandbox."""
+    if not granted.get("read") or not frappe.has_permission("Purchase Receipt", "read", user=user):
+        return _empty_flags()
+    buyer, finance = _monthly_duties(user)
+    if not buyer and not finance and not set(frappe.get_roles(user)) & {"Stock User", "Stock Manager"}:
+        return _empty_flags()
+    flags = _tier_int_to_flags(1)
+    flags["if_owner"] = cint(granted.get("if_owner"))
+    if (buyer and granted.get("create") and granted.get("submit")
+            and frappe.has_permission("Item", "read", user=user)
+            and all(frappe.has_permission(dt, op, user=user)
+                    for dt in ("Purchase Order", "Purchase Receipt") for op in ("create", "submit"))):
+        flags.update(create=1, write=1, submit=1)
+    return flags
+
+
+def monthly_purchase_access() -> dict[str, bool]:
+    """Resolve the current caller's monthly purchasing capabilities without granting roles."""
+    user = _current_user()
+    flags = get_user_page_flags(_MONTHLY_PAGE, user)
+    buyer, finance = _monthly_duties(user)
+    read = bool(flags["read"] and frappe.has_permission("Purchase Receipt", "read"))
+    create = bool(read and buyer and flags["create"] and flags["submit"])
+    invoice = bool(read and finance and all(frappe.has_permission("Purchase Invoice", op)
+                                          for op in ("read", "create", "write", "submit")))
+    return {
+        "can_read": read,
+        "receipt_only": not (read and (buyer or finance)),
+        "can_create_receipt": create,
+        "can_invoice": invoice,
+        "can_auto_invoice": bool(create and invoice),
+        "can_auto_issue_stock": bool(create and all(frappe.has_permission("Stock Entry", op)
+                                                   for op in ("create", "submit"))),
+        "owner_only": bool(flags.get("if_owner")),
+    }
+
+
+def monthly_receipt_names(names: Iterable[str]) -> set[str]:
+    """Return only IDs for the read-only receipt view with all normal row restrictions applied."""
+    from ashan_cn_procurement.services.permission_query_service import permitted_document_names
+
+    assert_page_access(_MONTHLY_PAGE, "read")
+    candidates = tuple(dict.fromkeys(str(name) for name in names if name))
+    if not candidates:
+        return set()
+    token = _receipt_name_lookup.set((_current_user(), candidates))
+    try:
+        return permitted_document_names("Purchase Receipt", candidates)
+    finally:
+        _receipt_name_lookup.reset(token)
+
+
+_MONTHLY_SOURCES = (("purchase_receipt", "Purchase Receipt"), ("purchase_order", "Purchase Order"))
+
+
+def _has_monthly_invoice_source(doc: Any) -> bool:
+    """Check source documents even for historical invoices tagged as ordinary purchases."""
+    for field, parent in _MONTHLY_SOURCES:
+        names = {row.get(field) for row in (doc.get("items") or []) if row.get(field)}
+        if names and _has_column_safe(parent, "custom_biz_mode") and frappe.db.exists(
+            parent, {"name": ["in", sorted(names)], "custom_biz_mode": "月结补录"}
+        ):
+            return True
+    return False
+
+
+def assert_invoice_sources_readable(names: Iterable[str]) -> None:
+    """Require the whole selection to be visible, including mixed and historical sources."""
+    from ashan_cn_procurement.services.permission_query_service import permitted_document_names
+
+    requested = {str(name).strip() for name in names if name}
+    if requested and permitted_document_names("Purchase Invoice", requested) != requested:
+        frappe.throw("所选发票中有不可用的来源，请重新选择。", frappe.PermissionError)
+
+
+def _monthly_full_document_allowed(doctype: str, user: str) -> bool:
+    """The warehouse view receives quantities, never the full commercial document."""
+    buyer, finance = _monthly_duties(user)
+    if doctype == "Purchase Invoice":
+        return finance
+    return buyer or finance
+
+
 def get_user_page_flags(page_name: str, user: str | None = None) -> dict[str, int]:
     """Return effective 14 native permission flags for a user on one workbench page."""
     user = _current_user(user)
     if not user or user == "Guest":
         return _empty_flags()
     if _has_system_access(user):
+        if page_name == _MONTHLY_PAGE:
+            return _monthly_page_flags(user, _tier_int_to_flags(3))
         return _tier_int_to_flags(3)
 
     page_name = str(page_name or "").strip()
@@ -1073,6 +1180,8 @@ def get_user_page_flags(page_name: str, user: str | None = None) -> dict[str, in
         merged["if_owner"] = 1
     else:
         merged["if_owner"] = 0
+    if page_name == _MONTHLY_PAGE:
+        return _monthly_page_flags(user, merged)
     return merged
 
 
@@ -1484,6 +1593,22 @@ def restricted_doc_permission_query_conditions(user: str | None = None, doctype:
     elif dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES and is_p2p_owner_only(dt, user):
         conditions.append(f"`tab{dt}`.owner = {frappe.db.escape(user)}")
 
+    if dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES and not _monthly_full_document_allowed(dt, user):
+        if _has_column_safe(dt, "custom_biz_mode"):
+            mode_filter = f"COALESCE(`tab{dt}`.custom_biz_mode, '') != '月结补录'"
+            lookup = _receipt_name_lookup.get() if dt == "Purchase Receipt" else None
+            if lookup and lookup[0] == user:
+                permitted = ", ".join(frappe.db.escape(name) for name in lookup[1])
+                mode_filter = f"({mode_filter} OR `tabPurchase Receipt`.name IN ({permitted}))"
+            conditions.append(mode_filter)
+        if dt == "Purchase Invoice":
+            for field, parent in _MONTHLY_SOURCES:
+                if _has_column_safe(parent, "custom_biz_mode"):
+                    conditions.append(
+                        "NOT EXISTS (SELECT 1 FROM `tabPurchase Invoice Item` mi "
+                        f"INNER JOIN `tab{parent}` ms ON ms.name = mi.{field} "
+                        "WHERE mi.parent = `tabPurchase Invoice`.name AND ms.custom_biz_mode = '月结补录')"
+                    )
     return " AND ".join(conditions)
 
 
@@ -1494,6 +1619,15 @@ def has_restricted_doc_permission(doc: Any, ptype: str | None = None, user: str 
     if not dt and isinstance(doc, str):
         dt = doc.strip()
         doc = None
+
+    if dt == "Purchase Invoice" and doc and not _monthly_duties(user)[1] and _has_monthly_invoice_source(doc):
+        return False
+    if dt in P2P_CONFIGURABLE_IF_OWNER_DOCTYPES and doc and doc.get("custom_biz_mode") == "月结补录":
+        if not _monthly_full_document_allowed(dt, user):
+            return False
+        if dt != "Purchase Invoice" and ptype in {"create", "write", "submit", "cancel", "delete", "amend"}:
+            if not _monthly_duties(user)[0] and not _has_system_access(user):
+                return False
 
     if not can_view_confidential_expenses(user) and doc:
         is_restricted = cint(doc.get("custom_is_restricted_doc") or 0) == 1
@@ -1540,6 +1674,21 @@ def inherit_restricted_doc_flag(doc: Any, method: str | None = None) -> None:
     """Propagate custom_is_restricted_doc downstream and guard against unauthorized clearing."""
     if not doc:
         return
+    if doc.doctype == "Payment Entry":
+        assert_invoice_sources_readable(
+            ref.get("reference_name") for ref in doc.get("references") or []
+            if ref.get("reference_doctype") == "Purchase Invoice"
+        )
+    if doc.doctype == "Reimbursement Request":
+        sources = {row.get("source_pi") for row in doc.get("invoice_items") or [] if row.get("source_pi")}
+        if doc.get("source_purchase_invoice"):
+            sources.add(doc.get("source_purchase_invoice"))
+        if sources and cint(doc.get("docstatus")) == 1 and not frappe.has_permission("Reimbursement Request", "submit"):
+            frappe.throw("当前账号没有提交整算单的权限。", frappe.PermissionError)
+        assert_invoice_sources_readable(sources)
+    if doc.doctype == "Purchase Invoice" and not _monthly_duties(_current_user())[1]:
+        if doc.get("custom_biz_mode") == "月结补录" or _has_monthly_invoice_source(doc):
+            frappe.throw("月结采购发票由财务人员处理。", frappe.PermissionError)
     meta = frappe.get_meta(doc.doctype) if getattr(doc, "doctype", None) else None
     if not meta or not meta.has_field("custom_is_restricted_doc"):
         return
@@ -1892,7 +2041,7 @@ def can_manage_bill_folding(user: str | None = None) -> bool:
         return True
     return any(
         get_user_page_tier(pname, user=user) >= 3
-        for pname in ("qifu-billing-workbench", "jizhong-billing-workbench", "reimbursement-picker", "monthly-settlement-picker")
+        for pname in ("qifu-billing-workbench", "jizhong-billing-workbench", "reimbursement-picker")
     )
 
 
@@ -2104,6 +2253,9 @@ def _sync_page_roles_and_docperms(managed_tier_roles: set[str]) -> None:
                     continue
                 rname = _tier_role_name(g["group_name"], tier_key)
                 tier_roles_for_page.add(rname)
+                # A workbench grant must never create native purchasing or invoice rights.
+                if pname == _MONTHLY_PAGE:
+                    continue
                 for dt in page_meta["doctypes"]:
                     dt_map = desired_doctype_tier_flags.setdefault(dt, {})
                     acc = dt_map.setdefault(

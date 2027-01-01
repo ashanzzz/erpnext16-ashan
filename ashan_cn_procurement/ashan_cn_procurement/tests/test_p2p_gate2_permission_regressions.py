@@ -249,3 +249,90 @@ class TestGate2PermissionRegressions(unittest.TestCase):
         ):
             self.assertTrue(authorization_service.is_p2p_owner_only("Purchase Order", "wh.mgr@example.invalid"))
             self.assertTrue(authorization_service.is_p2p_owner_only("Purchase Invoice", "wh.mgr@example.invalid"))
+
+    def test_monthly_duties_require_native_permissions_even_with_full_group_grant(self):
+        """A page grant alone never confers a buying, billing or warehouse duty."""
+        auth = authorization_service
+        uid = "monthly@example.invalid"
+        cases = [
+            (["Purchase User"], None, (True, False, True, False)),
+            (["Accounts User"], None, (True, False, False, True)),
+            (["Stock Manager"], None, (True, True, False, False)),
+            (["Payroll Operator"], None, (False, True, False, False)),
+            (["Purchase User", "Accounts User"], None, (True, False, True, True)),
+            (["Purchase Manager"], ("Purchase Receipt", "read"), (False, True, False, False)),
+            (["Purchase User"], ("Purchase Order", "submit"), (True, False, False, False)),
+            (["Accounts User"], ("Purchase Invoice", "submit"), (True, False, False, False)),
+        ]
+        for roles, missing, expected in cases:
+            with (
+                self.subTest(roles=roles, missing=missing),
+                patch.object(auth, "_current_user", return_value=uid),
+                patch.object(frappe, "get_roles", return_value=roles),
+                patch.object(frappe, "has_permission", side_effect=lambda dt, op, **kw: (dt, op) != missing),
+            ):
+                flags = auth._monthly_page_flags(uid, {**auth._tier_int_to_flags(3), "if_owner": 1})
+                with patch.object(auth, "get_user_page_flags", return_value=flags):
+                    access = auth.monthly_purchase_access()
+                self.assertEqual(tuple(access[k] for k in (
+                    "can_read", "receipt_only", "can_create_receipt", "can_invoice"
+                )), expected)
+                self.assertEqual(access["owner_only"], expected[0])
+                self.assertEqual(access["can_auto_invoice"], expected[2] and expected[3])
+                self.assertFalse(flags["lock"] or flags["cancel"] or flags["delete"])
+
+    def test_monthly_receiving_projection_omits_commercial_fields_and_unreadable_rows(self):
+        """Only a receipt identity and its quantities can reach the warehouse screen."""
+        from ashan_cn_procurement.services import monthly_settlement_service as monthly
+
+        raw = [frappe._dict(pr_name=name, company="A", posting_date="2026-12-31", pri_name="L1",
+                            item_code="I1", item_name="Item", qty=1.25, uom="Kg", warehouse="W1",
+                            supplier="vendor", amount=12, billed_amt=5, item_count=1) for name in ("R1", "R2")]
+        with patch.object(monthly, "monthly_receipt_names", return_value={"R1"}):
+            detail = monthly._receiving_rows(raw, {"receipt_only": True}, detail=True)
+            summary = monthly._receiving_rows(raw, {"receipt_only": True}, detail=False)
+        self.assertEqual(detail["total_count"], 1)
+        self.assertEqual(detail["rows"][0]["qty"], 1.25)
+        self.assertEqual(set(summary["rows"][0]), {"pr_name", "company", "posting_date", "item_count"})
+        self.assertEqual(set(detail["rows"][0]), {
+            "pr_name", "company", "posting_date", "pri_name", "item_code", "item_name", "uom", "qty", "warehouse",
+        })
+
+    def test_monthly_name_lookup_restores_native_list_policy_on_failure(self):
+        """Even a failed lookup must not change the next native receipt query."""
+        auth = authorization_service
+        with (patch.object(auth, "assert_page_access"), patch.object(frappe, "has_permission", return_value=True),
+              patch.object(frappe, "get_list", side_effect=RuntimeError("read failed"))):
+            with self.assertRaises(RuntimeError):
+                auth.monthly_receipt_names(["R1"])
+        self.assertIsNone(auth._receipt_name_lookup.get())
+
+    def test_monthly_historical_invoice_and_mixed_settlement_sources(self):
+        """A missing invoice tag does not remove the purchase source restriction."""
+        auth = authorization_service
+        with (patch.object(auth, "_monthly_duties", return_value=(True, False)),
+              patch.object(auth, "_has_column_safe", return_value=True),
+              patch.object(frappe.db, "exists", return_value=True)):
+            for field in ("purchase_order", "purchase_receipt"):
+                doc = frappe._dict(doctype="Purchase Invoice", custom_biz_mode="常规采购", items=[{field: "R1"}])
+                self.assertFalse(auth.has_restricted_doc_permission(doc, "read", "buyer@example.invalid"))
+                with self.assertRaises(frappe.PermissionError):
+                    auth.inherit_restricted_doc_flag(doc)
+        with (patch.object(frappe, "has_permission", return_value=True),
+              patch.object(frappe, "get_list", return_value=["PI-1"])):
+            auth.assert_invoice_sources_readable(["PI-1"])
+            with self.assertRaises(frappe.PermissionError):
+                auth.assert_invoice_sources_readable(["PI-1", "PI-2"])
+
+    def test_settlement_from_invoices_checks_submit_before_creating_a_draft(self):
+        """The combined create-and-submit action requires both grants."""
+        with (patch.object(procurement_picker_service, "_assert_stage_access"),
+              patch.object(frappe, "has_permission", side_effect=lambda dt, op, **kw: op != "submit"),
+              patch.object(frappe, "get_all") as lookup):
+            with self.assertRaises(frappe.PermissionError):
+                procurement_picker_service.make_reimbursement_from_invoices("A", ["PI1"])
+            lookup.assert_not_called()
+            with self.assertRaises(frappe.PermissionError):
+                authorization_service.inherit_restricted_doc_flag(frappe._dict(
+                    doctype="Reimbursement Request", docstatus=1, invoice_items=[{"source_pi": "PI1"}]
+                ))
