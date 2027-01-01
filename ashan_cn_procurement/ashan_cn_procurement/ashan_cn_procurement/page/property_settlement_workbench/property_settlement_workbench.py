@@ -2,10 +2,12 @@
 # For license information, please see license.txt
 
 import json
+from decimal import Decimal
 import frappe
 from frappe.utils import flt, cint
 
 from ashan_cn_procurement.services.property_settlement import (
+	_adjustment_label,
 	get_month_settlement_data,
 	save_draft_settlement,
 	finalize_monthly_settlement,
@@ -76,18 +78,20 @@ def get_company_bill_data(settlement_name, company):
 		eq_u = adj.get("equivalent_usage") if isinstance(adj, dict) else adj.equivalent_usage
 		reason = adj.get("reason") if isinstance(adj, dict) else adj.reason
 
-		if adj_scope == "单公司" and adj_comp == company:
+		if adj_scope in ("单公司", "减免") and adj_comp == company:
 			company_adjustments.append({
-				"title": f"{u_type}调整",
+				"utility_type": u_type,
+				"title": _adjustment_label(adj, adj.get("meter_no")),
 				"type": adj_type,
-				"scope": "本公司单项调整",
-				"usage": u_adj,
+				"scope": "减免" if adj_scope == "减免" else "本公司单项调整",
+				"usage": eq_u if eq_u is not None else u_adj,
 				"amount": amt_adj,
 				"reason": reason
 			})
 		elif adj_scope == "公司间转移":
 			if adj_from == company:
 				company_adjustments.append({
+					"utility_type": u_type,
 					"title": f"公司间{u_type}调出 (转至 {adj_to})",
 					"type": adj_type,
 					"scope": "公司间转出",
@@ -97,6 +101,7 @@ def get_company_bill_data(settlement_name, company):
 				})
 			elif adj_to == company:
 				company_adjustments.append({
+					"utility_type": u_type,
 					"title": f"公司间{u_type}调入 (来自 {adj_from})",
 					"type": adj_type,
 					"scope": "公司间转入",
@@ -106,6 +111,8 @@ def get_company_bill_data(settlement_name, company):
 				})
 
 	summary = next((s for s in doc_dict.get("company_summaries", []) if (s.get("company") if isinstance(s, dict) else s.company) == company), None)
+	if not summary:
+		frappe.throw("未找到所选公司的月结汇总，请核对后再打印。")
 
 	return {
 		"settlement_name": doc.name,
@@ -113,6 +120,8 @@ def get_company_bill_data(settlement_name, company):
 		"property_management_company": doc.property_management_company or "",
 		"status": doc.status,
 		"company": company,
+		"electricity_tax_rate": doc.electricity_tax_rate,
+		"water_tax_rate": doc.water_tax_rate,
 		"electricity_price": doc.electricity_price,
 		"water_price": doc.water_price,
 		"meters": company_meters,
@@ -136,14 +145,22 @@ def get_total_bill_data(settlement_name):
 		if u_type not in ["电费", "电", "水费", "水"]:
 			continue
 		adj_scope = adj.get("adjustment_scope") if isinstance(adj, dict) else adj.adjustment_scope
-		if adj_scope == "单公司":
+		if adj_scope in ("单公司", "减免"):
 			total_adjs.append({
-				"title": f"{u_type}调整",
+				"utility_type": u_type,
+				"title": _adjustment_label(adj, adj.get("meter_no")),
 				"type": adj.get("adjustment_type") if isinstance(adj, dict) else adj.adjustment_type,
-				"usage": adj.get("usage_adjustment") if isinstance(adj, dict) else adj.usage_adjustment,
+				"usage": adj.get("equivalent_usage") if adj.get("equivalent_usage") is not None else adj.get("usage_adjustment"),
 				"amount": adj.get("amount_adjustment") if isinstance(adj, dict) else adj.amount_adjustment,
 				"reason": adj.get("reason") if isinstance(adj, dict) else adj.reason
 			})
+
+	rows = doc_dict.get("company_summaries") or []
+	fields = ("electricity_usage", "electricity_amount", "water_usage", "water_amount")
+	if not rows or any(row.get(field) is None for row in rows for field in fields):
+		frappe.throw("月结单的公司汇总不完整，请核对后再打印。")
+	summary = {field: sum(Decimal(str(row[field])) for row in rows) for field in fields}
+	summary["total_amount"] = summary["electricity_amount"] + summary["water_amount"]
 
 	return {
 		"settlement_name": doc.name,
@@ -152,15 +169,11 @@ def get_total_bill_data(settlement_name):
 		"status": doc.status,
 		"company": "全公司合计",
 		"is_total": True,
+		"electricity_tax_rate": doc.electricity_tax_rate,
+		"water_tax_rate": doc.water_tax_rate,
 		"electricity_price": doc.electricity_price,
 		"water_price": doc.water_price,
 		"meters": doc_dict.get("meter_readings", []),
 		"adjustments": total_adjs,
-		"summary": {
-			"electricity_usage": doc.total_electricity_usage,
-			"electricity_amount": doc.total_electricity_amount,
-			"water_usage": doc.total_water_usage,
-			"water_amount": doc.total_water_amount,
-			"total_amount": flt(doc.total_electricity_amount) + flt(doc.total_water_amount)
-		}
+		"summary": {field: float(value) for field, value in summary.items()},
 	}
