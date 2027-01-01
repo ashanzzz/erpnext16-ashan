@@ -219,7 +219,7 @@ class TestPrintOutput(unittest.TestCase):
                 self.assertEqual(self.excel.amount_to_chinese_upper(value), expected)
         self.assertEqual(self.schema._format_cell_value("2.675", "money"), "2.68")
         self.assertEqual(self.schema._format_cell_value("-0.004", "money_yen"), "¥0.00")
-        for value in ("1e18", "Infinity", "NaN", "invalid"):
+        for value in ("1e18", "Infinity", "NaN", "invalid", "1,2", "1,,234"):
             with self.assertRaises(ValueError):
                 self.excel.amount_to_chinese_upper(value)
 

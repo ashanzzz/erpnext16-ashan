@@ -53,7 +53,10 @@ _BORDER_RANK = {
 def print_amount(amount: Decimal | float | int | str | None) -> Decimal:
     """Normalize the printed RMB value once, without changing ledger or tax calculations."""
     try:
-        value = Decimal(str(amount if amount not in (None, "") else 0).strip().replace(",", ""))
+        text = str(amount if amount not in (None, "") else 0).strip()
+        if "," in text and not re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", text):
+            raise ValueError("打印金额的千分位分组无效。")
+        value = Decimal(text.replace(",", ""))
         if not value.is_finite() or value.adjusted() >= 16:
             raise ValueError("打印金额不是有效数值或超出大写金额范围。")
         value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
