@@ -248,6 +248,13 @@ class TestPrintOutput(unittest.TestCase):
                 self.assertEqual([result["html"].index(r["物料名称"]) for r in lines],
                                  sorted(result["html"].index(r["物料名称"]) for r in lines))
 
+    def test_custom_print_dimensions_reach_pdf_assembly(self):
+        schema = self.schema.get_factory_reimbursement_schema()
+        schema.update(paper_size="Custom", paper_width_mm=238.5, paper_height_mm=172.0)
+        result = self.schema.render_schema_template(schema)
+        self.assertEqual((result["paper_width_mm"], result["paper_height_mm"]), (238.5, 172.0))
+        self.assertEqual(result["margins_mm"], schema["margins_mm"])
+
     def test_authoritative_header_is_never_replaced_or_allocated_to_a_line(self):
         schema = self.schema.get_factory_reimbursement_schema()
         schema["footer"]["left"] = "{{金额小写}}|{{金额大写}}|{{总计.合计金额}}|{{总计.合计大写}}|{{本页.合计金额}}"

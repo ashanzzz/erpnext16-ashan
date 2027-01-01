@@ -1308,6 +1308,9 @@ def render_schema_template(
         "css": "\n".join(css_parts),
         "paper_size": schema["paper_size"],
         "orientation": schema["orientation"],
+        "paper_width_mm": pw_mm,
+        "paper_height_mm": ph_mm,
+        "margins_mm": dict(margins),
         "scope_class": scope_cls,
         "template_meta": {
             "source": "schema_json",
