@@ -155,8 +155,9 @@ class PrintTemplateStudio {
 
     leaveStudio() {
         this._resetPreviewSource();
+        if (this._pane) this._setPane();
         this._closeContextMenu();
-        this._el("details.pts-row-menu, #pts-management-actions").prop("open", false);
+        this._el("details.pts-row-menu, #pts-management-actions, #pts-format-ribbon").prop("open", false);
         this.isDraggingSel = false;
         $(window).off(".ptsResize");
     }
@@ -192,7 +193,7 @@ class PrintTemplateStudio {
                 ? message.docs.filter((row) => !company || row.company === company) : [];
             this._populateSampleDocs();
             if (this.sampleDocs.length) this._el("#pts-sample-doc-select")[0]?.focus();
-            else frappe.show_alert({ message: __("当前范围没有可用于打印的单据，仍使用示例数据。"), indicator: "orange" });
+            else frappe.show_alert({ message: __("没有可选单据。"), indicator: "orange" });
         } catch (error) {
             if (id === this._sampleLoadRequestId) frappe.msgprint(__("无法加载单据，请检查公司与打印权限后重试。"));
         } finally {
@@ -245,28 +246,22 @@ class PrintTemplateStudio {
     }
 
     renderShell() {
+        const tool = (id, icon, title) => frappe.ui.button.html({
+            icon, title: __(title), variant: "ghost", attrs: { id: `pts-btn-${id}` },
+        });
         this.$body.html(`
-            <div class="ashan-print-studio-page" id="ashan-print-studio-root">
+            <div class="ashan-print-studio-page is-catalog" id="ashan-print-studio-root">
                 <div class="pts-topbar">
-                    <div class="pts-topbar-left">
-                        <div class="pts-title-box">
-                            <h2>打印模板中心</h2>
-                            <div class="pts-mode-switch" role="group" aria-label="打印模板区域">
-                                <button type="button" class="pts-mode-btn is-active" id="pts-mode-console" aria-pressed="true">模板列表</button>
-                                <button type="button" class="pts-mode-btn" id="pts-mode-designer" aria-pressed="false">设计画布</button>
-                            </div>
-                        </div>
+                    <div class="pts-title-box">
+                        <h2>打印模板中心</h2>
+                        <button type="button" id="pts-mode-console" class="es-button" data-variant="ghost" aria-label="返回模板列表" title="返回模板列表">${frappe.utils.icon("arrow-left", "sm", "", "", "", true)}</button>
                         <div class="pts-meta-controls" id="pts-meta-context">
                             <span id="pts-current-template"></span>
-                                <select class="pts-select" id="pts-doctype-select" aria-label="单据类型"></select>
-                                <select class="pts-select pts-select-title" id="pts-template-select" aria-label="打印模板"></select>
                                 <input type="text" class="pts-input" id="pts-title-input" placeholder="模板名称" aria-label="模板名称">
                             <span class="pts-new-template-indicator pts-hidden" id="pts-new-template-indicator">新建草稿</span>
-                                <select class="pts-select" id="pts-company-select" aria-label="适用公司">
-                                    <option value="">全部公司</option>
-                                </select>
-                            <span class="pts-status-pill" id="pts-status-pill">已保存</span>
+                            <span id="pts-status-pill" role="status"></span>
                         </div>
+                        <button type="button" class="pts-btn" id="pts-mode-designer">继续编辑</button>
                     </div>
                     <div class="pts-topbar-actions">
                         <button type="button" class="pts-btn pts-hidden" id="pts-con-import-json-btn">导入备份</button>
@@ -274,14 +269,12 @@ class PrintTemplateStudio {
                         <input type="file" id="pts-json-import-input" class="pts-hidden" accept=".json" aria-label="选择模板备份">
                         <div class="pts-primary-actions" role="group" aria-label="预览和保存">
                             <button type="button" class="pts-btn" id="pts-btn-toggle-preview">打印预览</button>
-                            <button type="button" class="pts-btn" id="pts-btn-test-print">测试打印</button>
-                            <button type="button" class="pts-btn is-primary" id="pts-btn-save">保存模板</button>
+                            <button type="button" class="pts-btn is-primary" id="pts-btn-test-print">测试打印</button>
+                            <button type="button" class="pts-btn is-primary" id="pts-btn-save">保存</button>
                         </div>
                         <details class="pts-action-disclosure" id="pts-management-actions">
-                            <summary aria-label="展开模板管理和撤销操作">更多操作</summary>
-                            <div class="pts-action-menu" role="group" aria-label="模板管理和编辑辅助操作">
-                                <button type="button" class="pts-btn" id="pts-btn-undo">撤销</button>
-                                <button type="button" class="pts-btn" id="pts-btn-redo">重做</button>
+                            <summary aria-label="模板操作" title="模板操作">${frappe.utils.icon("ellipsis", "sm", "", "", "", true)}</summary>
+                            <div class="pts-action-menu" role="group" aria-label="模板操作">
                                 <button type="button" class="pts-btn" id="pts-btn-import-xlsx">导入 Excel</button>
                                 <input type="file" id="pts-xlsx-file-input" class="pts-hidden" accept=".xlsx" aria-label="选择 Excel 模板文件">
                                 <button type="button" class="pts-btn" id="pts-btn-new-blank">新建模板</button>
@@ -295,159 +288,169 @@ class PrintTemplateStudio {
                         </details>
                     </div>
                 </div>
-
-                <div id="pts-layout-note" role="status" class="pts-hidden"></div>
-                <details class="pts-tools-disclosure" id="pts-format-ribbon">
-                    <summary aria-label="展开版式和表格格式工具">格式与表格工具</summary>
-                    <div class="pts-ribbon">
-                    <div class="pts-ribbon-group">
-                        <span class="pts-group-lbl">结构</span>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-merge">合并</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-split">拆分</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-equal-cols">均分列宽</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-equal-rows">均分行高</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-mark-detail">标为明细区</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-title">设打印标题</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-all">每页</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-first">仅首页</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-last">仅末页</button>
+                <div class="pts-command-row" role="group" aria-label="编辑工具">
+                    <div class="pts-quick">
+                        <div class="pts-tools" role="group" aria-label="撤销和重做">
+                            ${tool("undo", "undo-2", "撤销 (Ctrl+Z)")}
+                            ${tool("redo", "redo-2", "重做 (Ctrl+Y)")}
+                        </div>
+                        <div class="pts-tools pts-type" role="group" aria-label="字体">
+                            <select class="pts-font-select pts-select-font-family" id="pts-font-family-select" aria-label="字体">
+                                <option value="simsun">宋体</option>
+                                <option value="simhei">黑体</option>
+                                <option value="yahei">微软雅黑</option>
+                                <option value="kaiti">楷体</option>
+                                <option value="mono">等宽数字</option>
+                            </select>
+                            <select class="pts-font-select" id="pts-font-pt-select" aria-label="字号">
+                                <option value="8">8pt</option>
+                                <option value="9">9pt</option>
+                                <option value="10" selected>10pt</option>
+                                <option value="11">11pt</option>
+                                <option value="12">12pt</option>
+                                <option value="14">14pt</option>
+                                <option value="16">16pt</option>
+                                <option value="18">18pt</option>
+                                <option value="22">22pt</option>
+                            </select>
+                            ${tool("bold", "bold", "加粗")}
+                            ${tool("italic", "italic", "斜体")}
+                            ${tool("underline", "underline", "下划线")}
+                        </div>
+                        <div class="pts-tools pts-align" role="group" aria-label="对齐">
+                            ${tool("align-l", "text-align-start", "左对齐")}
+                            ${tool("align-c", "text-align-center", "居中")}
+                            ${tool("align-r", "text-align-end", "右对齐")}
+                            ${tool("merge", "table-cells-merge", "合并单元格")}
+                        </div>
                     </div>
-                    <div class="pts-ribbon-group">
-                        <span class="pts-ribbon-label">工具</span>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-format-painter">格式刷</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-copy-cell">复制</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-paste-cell">粘贴</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-clear-cell">清空</button>
-                    </div>
-                    <div class="pts-ribbon-group">
-                        <span class="pts-group-lbl">行列</span>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-ins-row-above">+上行</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-ins-row-below">+下行</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-del-row">-删行</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-ins-col-left">+左列</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-ins-col-right">+右列</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-del-col">-删列</button>
-                    </div>
-                    <div class="pts-ribbon-group">
-                        <span class="pts-group-lbl">排版</span>
-                        <select class="pts-font-select pts-select-font-family" id="pts-font-family-select">
-                            <option value="simsun">宋体</option>
-                            <option value="simhei">黑体</option>
-                            <option value="yahei">微软雅黑</option>
-                            <option value="kaiti">楷体</option>
-                            <option value="mono">等宽数字</option>
-                        </select>
-                        <select class="pts-font-select" id="pts-font-pt-select">
-                            <option value="8">8pt</option>
-                            <option value="9">9pt</option>
-                            <option value="10" selected>10pt</option>
-                            <option value="11">11pt</option>
-                            <option value="12">12pt</option>
-                            <option value="14">14pt</option>
-                            <option value="16">16pt</option>
-                            <option value="18">18pt</option>
-                            <option value="22">22pt</option>
-                        </select>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-bold">加粗</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-italic">斜体</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-underline">下划线</button>
-                        <select class="pts-font-select pts-color-select" id="pts-text-color-select" title="文字颜色">
-                            <option value="#000000">字:黑</option>
-                            <option value="#1e293b">字:深灰</option>
-                            <option value="#1d4ed8">字:蓝</option>
-                            <option value="#b91c1c">字:红</option>
-                            <option value="#047857">字:绿</option>
-                        </select>
-                        <select class="pts-font-select pts-color-select" id="pts-bg-color-select" title="背景底色">
-                            <option value="#ffffff">底:白</option>
-                            <option value="#f8fafc">底:浅灰</option>
-                            <option value="#f1f5f9">底:灰</option>
-                            <option value="#eff6ff">底:浅蓝</option>
-                            <option value="#fef2f2">底:浅红</option>
-                            <option value="#fffbeb">底:浅黄</option>
-                            <option value="#ecfdf5">底:浅绿</option>
-                        </select>
-                        <select class="pts-font-select pts-format-select" id="pts-cell-format-select" title="数字格式">
-                            <option value="auto">默认格式</option>
-                            <option value="money">千分位</option>
-                            <option value="money_yen">¥金额</option>
-                            <option value="int">整数</option>
-                            <option value="pct">百分比</option>
-                        </select>
-                        <select class="pts-font-select pts-widget-select" id="pts-widget-type-select" title="组件类型">
-                            <option value="text">普通文本</option>
-                            <option value="qrcode">二维码 QR</option>
-                            <option value="barcode">条码 128</option>
-                            <option value="image">图片/公章</option>
-                        </select>
-                        <button type="button" class="pts-tool-btn pts-hidden" id="pts-btn-upload-img">上传图章</button>
-                        <input type="file" id="pts-cell-img-input" class="pts-hidden" accept=".png,.jpg,.jpeg,.webp,.svg">
-                        <button type="button" class="pts-tool-btn" id="pts-btn-align-l">左</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-align-c">中</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-align-r">右</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-valign-t">顶</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-valign-m">垂中</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-valign-b">底</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-center-both">双居中</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-vertical">竖排</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-shrink">缩字</button>
-                        <button type="button" class="pts-tool-btn" id="pts-btn-wrap">换行</button>
-                    </div>
-                    <div class="pts-ribbon-group">
-                        <span class="pts-group-lbl">边框</span>
-                        <button type="button" class="pts-tool-btn" id="pts-bdr-none">全无</button>
-                        <button type="button" class="pts-tool-btn" id="pts-bdr-thin">全细</button>
-                        <button type="button" class="pts-tool-btn" id="pts-bdr-outer-med">外粗</button>
-                        <button type="button" class="pts-tool-btn" id="pts-bdr-dotted">虚线</button>
-                        <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="t">上</button>
-                        <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="r">右</button>
-                        <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="b">下</button>
-                        <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="l">左</button>
-                    </div>
-                    </div>
-                </details>
-
-                <div class="pts-workspace" id="pts-workspace">
-                    <details class="pts-modules-pane" id="pts-field-palette-disclosure">
-                        <summary>单据字段 <span class="pts-field-summary-count" id="pts-field-summary-count"></span></summary>
-                        <div id="pts-field-palette"></div>
-                    </details>
-
-                    <div class="pts-canvas-pane">
-                        <div class="pts-canvas-meta-bar">
-                            <div class="pts-meta-controls">
-                                <span id="pts-grid-summary">-</span>
-                                <span class="pts-paper-occupancy-pill" id="pts-paper-occupancy-pill">-</span>
+                    <details class="pts-tools-disclosure" id="pts-format-ribbon">
+                        <summary>更多格式</summary>
+                        <div class="pts-ribbon">
+                            <div class="pts-ribbon-group">
+                                <span class="pts-group-lbl">表格结构</span>
+                                    <button type="button" class="pts-tool-btn" id="pts-btn-split">拆分</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-equal-cols">均分列宽</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-equal-rows">均分行高</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-mark-detail">标为明细区</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-title">重复标题行</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-all">每页显示</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-first">仅首页</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-row-rep-last">仅末页</button>
                             </div>
-                            <div class="pts-meta-controls">
-                                <label for="pts-zoom-select" class="pts-group-lbl">缩放</label>
-                                <select class="pts-select" id="pts-zoom-select">
-                                    <option value="auto" selected>适配</option>
-                                    <option value="0.65">65%</option>
-                                    <option value="0.75">75%</option>
-                                    <option value="0.85">85%</option>
-                                    <option value="1">100%</option>
+                            <div class="pts-ribbon-group">
+                                <span class="pts-group-lbl">工具</span>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-format-painter">格式刷</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-copy-cell">复制</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-paste-cell">粘贴</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-clear-cell">清空</button>
+                            </div>
+                            <div class="pts-ribbon-group">
+                                <span class="pts-group-lbl">行列</span>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-ins-row-above">上方插行</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-ins-row-below">下方插行</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-del-row">删除行</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-ins-col-left">左侧插列</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-ins-col-right">右侧插列</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-del-col">删除列</button>
+                            </div>
+                            <div class="pts-ribbon-group">
+                                <span class="pts-group-lbl">文字与内容</span>
+                                <select class="pts-font-select pts-color-select" id="pts-text-color-select" title="文字颜色">
+                                    <option value="#000000">字:黑</option>
+                                    <option value="#1e293b">字:深灰</option>
+                                    <option value="#1d4ed8">字:蓝</option>
+                                    <option value="#b91c1c">字:红</option>
+                                    <option value="#047857">字:绿</option>
                                 </select>
-                                <button type="button" class="pts-tool-btn" id="pts-btn-fit-paper-width">调整列宽至纸宽</button>
-                                <label for="pts-sample-doc-select" class="pts-group-lbl">预览数据</label>
-                                <select class="pts-select" id="pts-sample-doc-select" aria-label="选择用于预览的示例或单据"></select>
-                                <button type="button" id="pts-load-docs" class="pts-btn">选择单据</button>
+                                <select class="pts-font-select pts-color-select" id="pts-bg-color-select" title="背景底色">
+                                    <option value="#ffffff">底:白</option>
+                                    <option value="#f8fafc">底:浅灰</option>
+                                    <option value="#f1f5f9">底:灰</option>
+                                    <option value="#eff6ff">底:浅蓝</option>
+                                    <option value="#fef2f2">底:浅红</option>
+                                    <option value="#fffbeb">底:浅黄</option>
+                                    <option value="#ecfdf5">底:浅绿</option>
+                                </select>
+                                <select class="pts-font-select pts-format-select" id="pts-cell-format-select" title="数字格式">
+                                    <option value="auto">默认格式</option>
+                                    <option value="money">千分位</option>
+                                    <option value="money_yen">¥金额</option>
+                                    <option value="int">整数</option>
+                                    <option value="pct">百分比</option>
+                                </select>
+                                <select class="pts-font-select pts-widget-select" id="pts-widget-type-select" title="组件类型">
+                                    <option value="text">普通文本</option>
+                                    <option value="qrcode">二维码 QR</option>
+                                    <option value="barcode">条码 128</option>
+                                    <option value="image">图片/公章</option>
+                                </select>
+                                <button type="button" class="pts-tool-btn pts-hidden" id="pts-btn-upload-img">上传图章</button>
+                                <input type="file" id="pts-cell-img-input" class="pts-hidden" accept=".png,.jpg,.jpeg,.webp,.svg">
+                                <button type="button" class="pts-tool-btn" id="pts-btn-valign-t">顶</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-valign-m">垂中</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-valign-b">底</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-center-both">双居中</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-vertical">竖排</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-shrink">缩字</button>
+                                <button type="button" class="pts-tool-btn" id="pts-btn-wrap">换行</button>
                             </div>
-                        </div>
-                        <div class="pts-desk-scroll" id="pts-desk-scroll">
-                            <div class="pts-paper-zoom-wrap" id="pts-paper-zoom-wrap">
-                                <div class="pts-physical-paper" id="pts-editor-stage"></div>
+                            <div class="pts-ribbon-group">
+                                <span class="pts-group-lbl">边框</span>
+                                <button type="button" class="pts-tool-btn" id="pts-bdr-none">全无</button>
+                                <button type="button" class="pts-tool-btn" id="pts-bdr-thin">全细</button>
+                                <button type="button" class="pts-tool-btn" id="pts-bdr-outer-med">外粗</button>
+                                <button type="button" class="pts-tool-btn" id="pts-bdr-dotted">虚线</button>
+                                <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="t">上</button>
+                                <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="r">右</button>
+                                <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="b">下</button>
+                                <button type="button" class="pts-tool-btn pts-bdr-edge" data-edge="l">左</button>
                             </div>
-                        </div>
-                        <div class="pts-live-preview-wrap pts-hidden" id="pts-preview-stage"></div>
+                            </div>
+                        </details>
+                    <div class="pts-tools pts-page-tools">
+                        <button type="button" class="es-button" data-variant="ghost" id="pts-page-options" aria-controls="pts-inspector-disclosure" aria-expanded="false" aria-label="页面设置" title="页面设置">
+                            ${frappe.utils.icon("settings-2", "sm", "", "", "", true)}<span id="pts-grid-summary">页面设置</span>
+                        </button>
                     </div>
-
-                    <details class="pts-inspector-pane" id="pts-inspector-disclosure" open>
-                        <summary>版式与单元格</summary>
+                </div>
+                <div class="pts-entry-bar">
+                    <label for="pts-cell-text-input" id="pts-sel-coord">A1</label>
+                    <textarea rows="1" id="pts-cell-text-input" aria-label="单元格内容" placeholder="输入内容"></textarea>
+                    <button type="button" id="pts-field-toggle" class="es-button" data-variant="ghost" aria-controls="pts-field-palette-disclosure" aria-expanded="false">
+                        ${frappe.utils.icon("braces", "sm", "", "", "", true)} 插入字段
+                    </button>
+                </div>
+                <div class="pts-review-tools">
+                    <label for="pts-sample-doc-select">数据来源</label>
+                    <select class="pts-select" id="pts-sample-doc-select" aria-label="选择用于预览的示例或单据"></select>
+                    <button type="button" id="pts-load-docs" class="pts-btn">选择单据</button>
+                </div>
+                <div class="pts-workspace" id="pts-workspace">
+                    <div class="pts-canvas-pane">
+                            <div class="pts-desk-scroll" id="pts-desk-scroll">
+                                <div class="pts-paper-zoom-wrap" id="pts-paper-zoom-wrap">
+                                    <div class="pts-physical-paper" id="pts-editor-stage"></div>
+                                </div>
+                            </div>
+                            <div class="pts-live-preview-wrap pts-hidden" id="pts-preview-stage"></div>
+                        </div>
+                    <aside class="pts-side pts-hidden" id="pts-field-palette-disclosure" aria-label="插入字段">
+                        <div class="pts-pane-head"><strong>插入字段</strong><span id="pts-field-summary-count"></span>${tool("close-fields", "x", "关闭字段")}</div>
+                        <input class="pts-input" type="search" id="pts-field-search" placeholder="搜索字段" aria-label="搜索字段">
+                        <div id="pts-field-palette"></div>
+                        <div id="pts-no-fields" class="pts-hidden" role="status">未找到字段</div>
+                    </aside>
+                    <aside class="pts-side pts-hidden" id="pts-inspector-disclosure" aria-label="页面设置">
+                        <div class="pts-pane-head"><strong>页面设置</strong>${tool("close-page", "x", "关闭设置")}</div>
+                        <label for="pts-company-select">适用公司</label>
+                        <select class="pts-select" id="pts-company-select" aria-label="适用公司">
+                            <option value="">全部公司</option>
+                        </select>
                         <div class="pts-card-sec">
                             <h4 class="pts-sec-title">纸张与边距</h4>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">纸张规格</span>
+                                <label class="pts-kv-lbl" for="pts-paper-size-select">纸张规格</label>
                                 <select class="pts-select" id="pts-paper-size-select">
                                     <option value="A4">A4 (210×297mm)</option>
                                     <option value="A5">A5 (148×210mm)</option>
@@ -457,20 +460,20 @@ class PrintTemplateStudio {
                                 </select>
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">打印方向</span>
+                                <label class="pts-kv-lbl" for="pts-orientation-select">打印方向</label>
                                 <select class="pts-select" id="pts-orientation-select">
                                     <option value="landscape">横版</option>
                                     <option value="portrait">竖版</option>
                                 </select>
                             </div>
                             <div class="pts-kv-row pts-hidden" id="pts-custom-size-row">
-                                <span class="pts-kv-lbl">尺寸 mm</span>
-                                <input type="number" class="pts-num-input" id="pts-paper-w-input" min="50" max="600" step="1">
+                                <label class="pts-kv-lbl" for="pts-paper-w-input">尺寸 mm</label>
+                                <input type="number" class="pts-num-input" id="pts-paper-w-input" aria-label="纸张宽度（毫米）" min="50" max="600" step="1">
                                 <span>×</span>
-                                <input type="number" class="pts-num-input" id="pts-paper-h-input" min="50" max="600" step="1">
+                                <input type="number" class="pts-num-input" id="pts-paper-h-input" aria-label="纸张高度（毫米）" min="50" max="600" step="1">
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">明细分页</span>
+                                <label class="pts-kv-lbl" for="pts-pagination-select">明细分页</label>
                                 <select class="pts-select" id="pts-pagination-select">
                                     <option value="fixed_page">固定行数</option>
                                     <option value="expand">顺延扩行</option>
@@ -484,62 +487,74 @@ class PrintTemplateStudio {
                                 <label class="pts-margin-item">右(mm)<input type="number" id="pts-m-right" min="0" max="50" step="0.5"></label>
                             </div>
                         </div>
-
-                        <details class="pts-card-sec pts-inspector-section" open>
-                            <summary class="pts-sec-title">选中格与行列尺寸</summary>
+                        <button type="button" class="pts-btn" id="pts-btn-fit-paper-width" title="按打印区域等比修改列宽">等比调整列宽</button>
+                        <details class="pts-inspector-section">
+                            <summary>行高与列宽</summary>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">当前位置</span>
-                                <span id="pts-sel-coord">-</span>
-                            </div>
-                            <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">当前列宽</span>
+                                <label class="pts-kv-lbl" for="pts-col-px-input">当前列宽</label>
                                 <input type="number" class="pts-num-input" id="pts-col-px-input" min="16" max="900" step="1">
                                 <span>px</span>
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">当前行高</span>
+                                <label class="pts-kv-lbl" for="pts-row-pt-input">当前行高</label>
                                 <input type="number" class="pts-num-input" id="pts-row-pt-input" min="10" max="300" step="0.25">
                                 <span>pt</span>
                             </div>
-                            <div class="pts-field-group-lbl">内容</div>
-                            <textarea class="pts-textarea" id="pts-cell-text-input"></textarea>
                         </details>
-
                         <details class="pts-card-sec pts-inspector-section">
                             <summary class="pts-sec-title">页眉与页脚</summary>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">页眉左</span>
+                                <label class="pts-kv-lbl" for="pts-hdr-left">页眉左</label>
                                 <input type="text" class="pts-input" id="pts-hdr-left">
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">页眉中</span>
+                                <label class="pts-kv-lbl" for="pts-hdr-center">页眉中</label>
                                 <input type="text" class="pts-input" id="pts-hdr-center">
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">页眉右</span>
+                                <label class="pts-kv-lbl" for="pts-hdr-right">页眉右</label>
                                 <input type="text" class="pts-input" id="pts-hdr-right">
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">页脚左</span>
+                                <label class="pts-kv-lbl" for="pts-ftr-left">页脚左</label>
                                 <input type="text" class="pts-input" id="pts-ftr-left">
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">页脚中</span>
+                                <label class="pts-kv-lbl" for="pts-ftr-center">页脚中</label>
                                 <input type="text" class="pts-input" id="pts-ftr-center">
                             </div>
                             <div class="pts-kv-row">
-                                <span class="pts-kv-lbl">页脚右</span>
+                                <label class="pts-kv-lbl" for="pts-ftr-right">页脚右</label>
                                 <input type="text" class="pts-input" id="pts-ftr-right">
                             </div>
                         </details>
 
                         <details class="pts-card-sec pts-inspector-section">
-                            <summary class="pts-sec-title">本次修改备注</summary>
-                            <input type="text" class="pts-input" id="pts-change-note-input" placeholder="选填，自动对比变更明细">
+                            <summary class="pts-sec-title">修改备注</summary>
+                            <input type="text" class="pts-input" id="pts-change-note-input" aria-label="修改备注" placeholder="选填">
                         </details>
-                    </details>
+                        <details class="pts-inspector-section">
+                            <summary>切换模板</summary>
+                            <select class="pts-select" id="pts-doctype-select" aria-label="单据类型"></select>
+                            <select class="pts-select pts-select-title" id="pts-template-select" aria-label="打印模板"></select>
+                        </details>
+                    </aside>
                 </div>
-                <div class="pts-console-view pts-hidden" id="pts-console-view"></div>
+                <div class="pts-foot">
+                    <span id="pts-doc-label"></span>
+                    <span id="pts-layout-note" role="status" class="pts-hidden"></span>
+                    <span id="pts-paper-occupancy-pill"></span>
+                    <label for="pts-zoom-select">缩放</label>
+                    <select class="pts-select" id="pts-zoom-select">
+                        <option value="auto" selected>整页</option>
+                        <option value="width">页宽</option>
+                        <option value="0.75">75%</option>
+                        <option value="0.85">85%</option>
+                        <option value="1">100%</option>
+                        <option value="1.25">125%</option>
+                    </select>
+                </div>
+                            <div class="pts-console-view pts-hidden" id="pts-console-view"></div>
                 <div class="pts-live-status sr-only" id="pts-live-status" role="status" aria-live="polite" aria-atomic="true"></div>
                 <div class="pts-ctx-menu pts-hidden" id="pts-ctx-menu"></div>
             </div>
@@ -600,7 +615,7 @@ class PrintTemplateStudio {
         } else if (this.dirty) {
             $pill.text("未保存").addClass("is-dirty").removeClass("is-readonly");
         } else {
-            $pill.text(this.activeTemplate?.is_default ? "默认" : "已保存").removeClass("is-dirty is-readonly");
+            $pill.text(this.activeTemplate?.factory_preview ? "出厂版式" : "已保存").removeClass("is-dirty is-readonly");
         }
         this._announceStatus(this.dirty ? __("模板有未保存修改") : (this.activeTemplate?.is_default ? __("默认模板已保存") : __("模板已保存")));
         this._syncActionStates();
@@ -670,22 +685,24 @@ class PrintTemplateStudio {
 
             this._populateHeaderControls();
             this._populateSampleDocs();
+            this._fieldCursor = null;
             this._el("#pts-editor-stage, #pts-field-palette").empty();
             this._syncActionStates();
             if (this.studioTab === "console") this._renderConsoleView();
-            else this._ensureCanvas();
+            else {
+                this._ensureCanvas();
+                if (this.activeTemplate?.target_doctype?.startsWith("Payroll ") && !this._getSelectedCompanyScope()) {
+                    this._setPane("page");
+                }
+            }
             this._markDirty(false);
 
             $(window).off("resize.ptsAutoZoom").on("resize.ptsAutoZoom", () => {
                 if (this.studioTab !== "designer" || !this._canvasReady || !this._el("#ashan-print-studio-root").is(":visible")) return;
                 if (this.previewMode) {
                     this._fitLivePreview();
-                } else if (this.zoomMode === "auto") {
+                } else if (["auto", "width"].includes(this.zoomMode)) {
                     this._updateDynamicEditorCss();
-                    const pm = this._computePaperMetrics();
-                    this._el(".pts-paper-corner-badge").text(
-                        `${pm.dims.label} · ${pm.dims.w_mm}×${pm.dims.h_mm}mm · ${Math.round(pm.zoom * 100)}%`
-                    );
                 }
             });
             return true;
@@ -741,7 +758,7 @@ class PrintTemplateStudio {
 
     _populateSampleDocs() {
         const esc = frappe.utils.escape_html;
-        const opts = ['<option value="">示例数据（不读取真实单据）</option>'].concat(
+        const opts = ['<option value="">示例数据</option>'].concat(
             this.sampleDocs.map((d) => `<option value="${esc(d.name)}" ${d.name === this.activePreviewDoc ? "selected" : ""}>${esc(d.label)}</option>`)
         );
         if (this.activePreviewDoc && !this.sampleDocs.some((d) => d.name === this.activePreviewDoc)) {
@@ -765,7 +782,9 @@ class PrintTemplateStudio {
             <button type="button" class="pts-field-chip is-band" data-token="${esc(f.token)}" title="${esc(f.sample)}">${esc(f.label)}</button>
         `).join("");
         const fieldCount = (spec.header_fields || []).length + (spec.detail_fields || []).length + (this.bandFields || []).length;
-        this._el("#pts-field-summary-count").text(`${fieldCount} 项`);
+        this._el("#pts-field-summary-count").text(String(fieldCount));
+        this._el("#pts-field-search").val("");
+        this._el("#pts-no-fields").addClass("pts-hidden");
         this._el("#pts-field-palette").html(`
             <div class="pts-field-group-lbl">主表</div>
             <div class="pts-field-chips">${hdrHtml}</div>
@@ -817,14 +836,15 @@ class PrintTemplateStudio {
         const isNewTemplate = !hasSaved && canCreate;
 
         this._el("#ashan-print-studio-root").toggleClass("is-catalog", isConsole).toggleClass("is-preview", this.previewMode);
-        this._el("#pts-mode-designer").toggleClass("is-active", !isConsole).attr("aria-pressed", String(!isConsole));
-        this._el("#pts-mode-console").toggleClass("is-active", isConsole).attr("aria-pressed", String(isConsole));
+
         const payroll = Boolean(this.activeTemplate?.target_doctype?.startsWith("Payroll "));
         const unbound = payroll && !this._getSelectedCompanyScope();
-        const note = unbound ? "薪资模板须先选择所属公司，才能预览或测试打印。"
-            : this.activeTemplate?.factory_preview ? "当前显示出厂版式，原空白模板尚未修改。" : "";
+        const note = unbound ? "请先选择薪资所属公司" : "";
         this._el("#pts-layout-note").text(note).toggleClass("pts-hidden", isConsole || !note);
-        this._el("#pts-current-template").text(this.activeTemplate?.template_title || "");
+        this._el("#pts-doc-label").text([this.fieldCatalog?.[this.activeTemplate?.target_doctype]?.label,
+            this._getSelectedCompanyScope() || (payroll ? "" : "全部公司")].filter(Boolean).join(" · "));
+        this._el("#pts-mode-designer").toggleClass("pts-hidden", !isConsole || !this.dirty);
+        this._el("#pts-current-template").text(this._el("#pts-title-input").val() || this.activeTemplate?.template_title || "");
         this._el("#pts-con-new-btn, #pts-con-import-json-btn").toggleClass("pts-hidden", !isConsole || !canCreate);
         this._el("#pts-format-ribbon").toggleClass("pts-hidden", isConsole || this.previewMode);
         this._el("#pts-load-docs, #pts-btn-test-print").prop("disabled", unbound || !this.schema);
@@ -833,9 +853,12 @@ class PrintTemplateStudio {
         this._el("#pts-console-view").toggleClass("pts-hidden", !isConsole);
         this._el("#pts-meta-context").toggleClass("pts-hidden", false);
         this._el("#pts-title-input, #pts-company-select").prop("disabled", isConsole || !(canEdit || canCreate));
-        this._el("#pts-inspector-disclosure :input, #pts-field-palette button").prop("disabled", !(canEdit || canCreate));
+        this._el("#pts-inspector-disclosure input, #pts-inspector-disclosure select:not(#pts-doctype-select, #pts-template-select), #pts-field-palette button, #pts-cell-text-input, #pts-field-toggle, .pts-type :input, .pts-align button").prop("disabled", !(canEdit || canCreate) || this.previewMode);
+        this._el("#pts-title-input").prop("disabled", isConsole || this.previewMode || !(canEdit || canCreate));
+        this._el("#pts-status-pill").toggleClass("pts-hidden", !this.dirty && !this.activeTemplate?.factory_preview && (canEdit || canCreate));
         this._el(".pts-primary-actions, #pts-management-actions").toggleClass("pts-hidden", isConsole);
-        this._el("#pts-btn-save").toggleClass("pts-hidden", isConsole);
+        this._el("#pts-status-pill").attr("title", this.activeTemplate?.factory_preview ? "保存后应用出厂版式" : "");
+        this._el("#pts-btn-save").toggleClass("pts-hidden", isConsole || this.previewMode);
         this._el("#pts-new-template-indicator").toggleClass("pts-hidden", !isNewTemplate || isConsole);
         this._el("#pts-btn-set-default").toggleClass("pts-hidden", isNewTemplate);
         this._el("#pts-btn-versions").toggleClass("pts-hidden", !hasSaved);
@@ -885,6 +908,13 @@ class PrintTemplateStudio {
         if (!cell) return;
         const canEdit = Boolean(this.capabilities.can_edit || this.capabilities.can_create);
 
+        if (canEdit && ["Enter", "F2", "Delete", "Backspace"].includes(event.key) &&
+            (this.activeBandTarget || this.selection?.anchorR !== cell.r || this.selection?.anchorC !== cell.c)) {
+            this.activeBandTarget = null;
+            this.selection = { r1: cell.r, c1: cell.c, r2: cell.r + cell.rs - 1, c2: cell.c + cell.cs - 1,
+                anchorR: cell.r, anchorC: cell.c };
+            this._refreshSelectionHighlight();
+        }
         const maxRow = Math.max(0, this.schema.rows.length - 1);
         const maxCol = Math.max(0, this.schema.cols.length - 1);
         let nextRow = row;
@@ -1041,7 +1071,7 @@ class PrintTemplateStudio {
         const pctH = Math.round((contentH_mm / availH_mm) * 100);
 
         let zoom = 1.0;
-        if (this.zoomMode && this.zoomMode !== "auto") {
+        if (this.zoomMode && !["auto", "width"].includes(this.zoomMode)) {
             zoom = Math.max(0.4, Math.min(1.5, Number(this.zoomMode) || 1.0));
         } else {
             const deskEl = this._el("#pts-desk-scroll")[0];
@@ -1050,7 +1080,7 @@ class PrintTemplateStudio {
             const spacing = deskEl ? window.getComputedStyle(deskEl) : {};
             const innerW = deskW - (parseFloat(spacing.paddingLeft) || 0) - (parseFloat(spacing.paddingRight) || 0);
             const innerH = deskH - (parseFloat(spacing.paddingTop) || 0) - (parseFloat(spacing.paddingBottom) || 0);
-            zoom = Math.max(0.1, Math.min(1, innerW / paperW_px, innerH / paperH_px));
+            zoom = Math.max(0.1, Math.min(1, innerW / paperW_px, this.zoomMode === "width" ? 1 : innerH / paperH_px));
             zoom = Math.floor(zoom * 100) / 100;
         }
         this.effectiveZoom = zoom;
@@ -1174,24 +1204,18 @@ class PrintTemplateStudio {
         const dband = this.schema.detail_band;
         const pm = this._computePaperMetrics();
 
-        const modeMap = { fixed_page: "固定行数", expand: "顺延扩行", card_per_page: "每页1人卡片" };
-        const modeText = modeMap[this.schema.pagination_mode] || "顺延扩行";
-        const bandText = dband ? `明细 ${dband.start_row + 1}~${dband.end_row + 1}行` : "未设明细区";
-        this._el("#pts-grid-summary").text(
-            `${rows.length}×${cols.length} · ${pm.dims.label} ${pm.dims.w_mm}×${pm.dims.h_mm}mm · ${modeText} · ${bandText}`
-        );
-
-        const occTxt = pm.overH ? `高度超出纸张 · 预计 ${pm.pagesEst} 页` : `按纸宽排版 · 可用宽度 ${pm.availW_mm} mm`;
+        this._el("#pts-grid-summary").text(`${pm.dims.label} · ${pm.dims.w_mm > pm.dims.h_mm ? "横向" : "纵向"}`);
+        const occTxt = pm.overH ? `高度超出，预计 ${pm.pagesEst} 页` : "";
         this._el("#pts-paper-occupancy-pill").text(occTxt).toggleClass("is-over", pm.isOver)
             .prop("role", "status")
             .prop("aria-live", "polite")
-            .prop("aria-label", pm.isOver ? `打印范围异常：${occTxt}` : `打印范围：${occTxt}`);
+            .prop("aria-label", pm.isOver ? `打印范围异常：${occTxt}` : "");
 
         const colgroup = `<colgroup><col class="pts-ed-corner">${cols.map((_, idx) => `<col class="pts-ed-c${idx}">`).join("")}</colgroup>`;
         const colRuler = `<tr><th class="pts-corner-th" id="pts-select-all-th">全选</th>${cols.map((col, cIdx) => {
             const isSelCol = cIdx >= this.selection.c1 && cIdx <= this.selection.c2;
             // 列宽标尺按设计宽度渲染（38/60/68…），文字本身比列宽更宽，交给全局「缩小字体填充」引擎等比缩字，绝不改列宽
-            return `<th class="pts-col-ruler-th ashan-fit-cell ${isSelCol ? "is-col-sel" : ""}" data-c="${cIdx}"><span class="ashan-fit-txt">${ptsColLetter(cIdx)} (${col.px})</span><span class="pts-col-resizer" data-c="${cIdx}"></span></th>`;
+            return `<th class="pts-col-ruler-th ashan-fit-cell ${isSelCol ? "is-col-sel" : ""}" data-c="${cIdx}"><span class="ashan-fit-txt">${ptsColLetter(cIdx)}</span><span class="pts-col-resizer" data-c="${cIdx}"></span></th>`;
         }).join("")}</tr>`;
 
         const byRow = {};
@@ -1208,10 +1232,8 @@ class PrintTemplateStudio {
             const repTag = rep === "print_title"
                 ? "标题"
                 : (rep === "first_page_only" ? "首页" : (rep === "last_page_only" ? "末页" : ""));
-            const tagHtml = isDetailRow
-                ? `<span class="pts-row-tag">明细</span>`
-                : (repTag ? `<span class="pts-row-tag ${isPrintTitle ? "is-print-title" : "is-page-cond"}">${repTag}</span>` : `<span class="pts-row-tag">${rowMeta.pt}pt</span>`);
-            const rowRuler = `<td class="pts-row-ruler-td ${isSelRow ? "is-row-sel" : ""} ${isDetailRow ? "is-detail-row" : ""} ${isPrintTitle ? "is-print-title" : ""}" data-r="${rIdx}">${rIdx + 1}${tagHtml}<span class="pts-row-resizer" data-r="${rIdx}"></span></td>`;
+            const rowHint = [isDetailRow ? "明细" : repTag, `${rowMeta.pt} pt`].filter(Boolean).join(" · ");
+            const rowRuler = `<td class="pts-row-ruler-td ${isSelRow ? "is-row-sel" : ""} ${isDetailRow ? "is-detail-row" : ""} ${isPrintTitle ? "is-print-title" : ""}" title="${esc(rowHint)}" data-r="${rIdx}">${rIdx + 1}<span class="pts-row-resizer" data-r="${rIdx}"></span></td>`;
             const rowCells = (byRow[rIdx] || []).sort((a, b) => a.c - b.c);
             const tds = rowCells.map((cell) => {
                 const cr2 = cell.r + cell.rs - 1;
@@ -1245,7 +1267,7 @@ class PrintTemplateStudio {
                 }
                 const cellTitleAttr = isTokenText ? ` title="${esc(rawCellText.trim())}"` : "";
                 const fitCls = isTokenText ? " ashan-fit-cell" : "";
-                return `<td class="${cls}${fitCls}" data-r="${cell.r}" data-c="${cell.c}" data-rs="${cell.rs}" data-cs="${cell.cs}" role="gridcell" tabindex="${isAnchor ? "0" : "-1"}" aria-label="第 ${cell.r + 1} 行第 ${cell.c + 1} 列${cell.text ? `：${esc(displayCellText)}` : ""}"${rsAttr}${csAttr}${cellTitleAttr}>${inner}</td>`;
+                return `<td class="${cls}${fitCls}" data-r="${cell.r}" data-c="${cell.c}" data-rs="${cell.rs}" data-cs="${cell.cs}" role="gridcell" tabindex="${isAnchor ? "0" : "-1"}" aria-selected="${isSel}" aria-label="第 ${cell.r + 1} 行第 ${cell.c + 1} 列${cell.text ? `：${esc(displayCellText)}` : ""}"${rsAttr}${csAttr}${cellTitleAttr}>${inner}</td>`;
             }).join("");
             return `<tr class="pts-ed-r${rIdx}">${rowRuler}${tds}</tr>`;
         }).join("");
@@ -1253,17 +1275,11 @@ class PrintTemplateStudio {
         const renderSlot = (bar, slot, placeholder) => {
             const val = String((this.schema[bar] && this.schema[bar][slot]) || "");
             const isAct = this.activeBandTarget && this.activeBandTarget.bar === bar && this.activeBandTarget.slot === slot;
-            const inner = val ? esc(val) : `<span class="pts-band-placeholder">${esc(placeholder)}</span>`;
-            return `<div class="pts-band-slot ${isAct ? "is-active" : ""}" data-bar="${bar}" data-slot="${slot}">${inner}</div>`;
+            const inner = val ? esc(val) : "";
+            return `<div class="pts-band-slot ${isAct ? "is-active" : ""}" title="${esc(placeholder)}" data-bar="${bar}" data-slot="${slot}">${inner}</div>`;
         };
-        const edgeTag = pm.isOver
-            ? `超出打印安全区 (${pm.availW_mm}×${pm.availH_mm}mm)`
-            : `安全区 ${pm.availW_mm}×${pm.availH_mm}mm`;
         const stageHtml = `
-            <div class="pts-paper-corner-badge">${esc(pm.dims.label)} · ${pm.dims.w_mm}×${pm.dims.h_mm}mm · ${Math.round(pm.zoom * 100)}%</div>
-            <div class="pts-paper-margin-box ${pm.isOver ? "is-over" : ""}" id="pts-paper-margin-box">
-                <span class="pts-margin-edge-tag">${esc(edgeTag)}</span>
-            </div>
+            <div class="pts-paper-margin-box ${pm.isOver ? "is-over" : ""}" id="pts-paper-margin-box"></div>
             <div class="pts-paper-content-slot">
                 <div class="pts-header-editor-bar" id="pts-header-editor-bar">
                     ${renderSlot("header", "left", "页眉左")}
@@ -1320,8 +1336,8 @@ class PrintTemplateStudio {
             const isAnchor = r === s.anchorR && c === s.anchorC;
             $n.toggleClass("is-sel", isSel)
                 .toggleClass("is-anchor", isAnchor)
-                .prop("tabindex", isAnchor ? "0" : "-1")
-                .prop("aria-selected", String(isSel));
+                .attr("tabindex", isAnchor ? "0" : "-1")
+                .attr("aria-selected", String(isSel));
         });
         this._el(".pts-col-ruler-th").each((_, node) => {
             const c = Number($(node).attr("data-c"));
@@ -1359,10 +1375,10 @@ class PrintTemplateStudio {
         if (!anchor) return;
 
         const sel = this.selection;
-        const isMulti = sel.r2 > sel.r1 || sel.c2 > sel.c1;
+        const isMulti = sel.r2 - sel.r1 + 1 > anchor.rs || sel.c2 - sel.c1 + 1 > anchor.cs;
         const coordText = isMulti
             ? `${ptsColLetter(sel.c1)}${sel.r1 + 1}:${ptsColLetter(sel.c2)}${sel.r2 + 1}`
-            : `${ptsColLetter(anchor.c)}${anchor.r + 1}${anchor.cs > 1 || anchor.rs > 1 ? ` (${anchor.rs}×${anchor.cs})` : ""}`;
+            : `${ptsColLetter(anchor.c)}${anchor.r + 1}`;
         this._el("#pts-sel-coord").text(coordText);
 
         const $colInp = this._el("#pts-col-px-input");
@@ -1424,6 +1440,9 @@ class PrintTemplateStudio {
 
         const anchorRep = this.schema.rows[sel.anchorR]?.repeat || "every_page";
         this._el("#pts-btn-row-rep-title").toggleClass("is-on", anchorRep === "print_title");
+        for (const button of this._el(".pts-type button, .pts-align button:not(#pts-btn-merge)").get?.() || []) {
+            button.setAttribute("aria-pressed", String(button.classList.contains("is-on")));
+        }
         this._el("#pts-btn-row-rep-all").toggleClass("is-on", anchorRep === "every_page");
         this._el("#pts-btn-row-rep-first").toggleClass("is-on", anchorRep === "first_page_only");
         this._el("#pts-btn-row-rep-last").toggleClass("is-on", anchorRep === "last_page_only");
@@ -1622,7 +1641,7 @@ class PrintTemplateStudio {
                 acc += scaled;
             }
         }
-        frappe.show_alert({ message: __("已将总宽适配至安全区 {0} px ({1} mm)", [targetPx, pm.availW_mm]), indicator: "green" });
+        this._announceStatus(__("已调整列宽"));
         this._renderEditorCanvas();
     }
 
@@ -1806,17 +1825,58 @@ class PrintTemplateStudio {
         this._syncActionStates();
     }
 
+    _setPane(pane = "", restoreFocus = false) {
+        const previous = this._pane;
+        this._pane = pane;
+        for (const [key, trigger, panel] of [["fields", "#pts-field-toggle", "#pts-field-palette-disclosure"],
+            ["page", "#pts-page-options", "#pts-inspector-disclosure"]]) {
+            this._el(panel).toggleClass("pts-hidden", key !== pane);
+            this._el(trigger).attr("aria-expanded", String(key === pane));
+            if (!pane && restoreFocus && previous === key) this._el(trigger)[0]?.focus();
+        }
+        if (pane === "fields") {
+            this._el("#pts-field-palette-disclosure")[0]?.scrollTo(0, 0);
+            this._el("#pts-field-search").val("");
+            this._filterFields("");
+            this._el("#pts-field-search")[0]?.focus();
+        }
+        if (pane === "page") {
+            const unbound = this.activeTemplate?.target_doctype?.startsWith("Payroll ") && !this._getSelectedCompanyScope();
+            this._el("#pts-inspector-disclosure")[0]?.scrollTo(0, 0);
+            this._el(unbound ? "#pts-company-select" : "#pts-paper-size-select")[0]?.focus({ preventScroll: true });
+        }
+        if (this._canvasReady && this.studioTab === "designer" && !this.previewMode) this._updateDynamicEditorCss();
+    }
+
+    _filterFields(query) {
+        const text = query.trim().toLowerCase();
+        let count = 0;
+        this._el(".pts-field-chips").each((_, group) => {
+            const start = count;
+            for (const button of group.querySelectorAll("button")) {
+                const match = `${button.textContent} ${button.dataset.token}`.toLowerCase().includes(text);
+                button.hidden = !match;
+                if (match) count++;
+            }
+            group.hidden = group.previousElementSibling.hidden = count === start;
+        });
+        this._el("#pts-field-summary-count").text(String(count));
+        this._el("#pts-no-fields").toggleClass("pts-hidden", count > 0);
+    }
+
     _switchStudioMode(tab) {
         if (tab === "console" && this.studioTab !== "console") this._resetPreviewSource();
         this.studioTab = tab === "console" ? "console" : "designer";
         this._closeContextMenu();
         this._syncActionStates();
-        this._announceStatus(this.studioTab === "console" ? __("模板控制台") : __("设计画布"));
+        if (this._pane) this._setPane();
+        this._announceStatus(this.studioTab === "console" ? __("模板列表") : __("设计画布"));
         if (this.studioTab === "console") {
             this._renderConsoleView();
         } else if (this.schema) {
             this._ensureCanvas();
-            this._updateDynamicEditorCss();
+            if (this.activeTemplate?.target_doctype?.startsWith("Payroll ") && !this._getSelectedCompanyScope()) this._setPane("page");
+            else this._updateDynamicEditorCss();
         }
     }
 
@@ -2211,8 +2271,12 @@ class PrintTemplateStudio {
         };
         $inp.on("keydown", (e) => {
             e.stopPropagation();
-            if (e.key === "Enter") commit(true);
-            else if (e.key === "Escape") commit(false);
+            if (e.originalEvent?.isComposing) return;
+            if (e.key === "Enter" || e.key === "Escape") {
+                e.preventDefault();
+                commit(e.key === "Enter");
+                this._el("td.pts-cell.is-anchor")[0]?.focus({ preventScroll: true });
+            }
         });
         $inp.on("blur", () => commit(true));
     }
@@ -2224,7 +2288,8 @@ class PrintTemplateStudio {
         if (!cssEl) return;
         const pm = this._computePaperMetrics();
         const available = Math.max(1, host.clientWidth - 36);
-        const zoom = this.zoomMode === "auto" ? Math.min(1, available / pm.paperW_px) : pm.zoom;
+        const zoom = this.zoomMode === "auto" ? Math.min(1, available / pm.paperW_px, Math.max(1, host.clientHeight - 36) / pm.paperH_px)
+            : this.zoomMode === "width" ? Math.min(1, available / pm.paperW_px) : pm.zoom;
         const style = `#ashan-print-studio-root #pts-preview-stage > .ashan-reim-voucher-sheet { flex: none; box-sizing: border-box; width: ${pm.paperW_px}px; max-width: none; min-height: ${pm.paperH_px}px; padding: ${pm.mTopPx}px ${pm.mRightPx}px ${pm.mBottomPx}px ${pm.mLeftPx}px; zoom: ${zoom}; }`;
         cssEl.textContent = cssEl.textContent.split("/* pts-preview-size */")[0] + "/* pts-preview-size */" + style;
         AshanUI.applyExcelShrinkToFit?.(host);
@@ -2241,6 +2306,7 @@ class PrintTemplateStudio {
             this._updateDynamicEditorCss();
             return;
         }
+        if (this._pane) this._setPane();
         await this._loadRealPreviewIntoStage();
     }
 
@@ -2255,6 +2321,7 @@ class PrintTemplateStudio {
         const templateName = this.activeTemplate?.name || "";
         this._previewLoading = true;
         const $btn = this._el("#pts-btn-toggle-preview").prop("disabled", true);
+        $btn.prop("textContent", "生成中…");
         // Never leave the previous document visible while a different preview is loading.
         this._el("#pts-preview-stage").empty().addClass("pts-hidden");
         this._el("#pts-desk-scroll").removeClass("pts-hidden");
@@ -2307,7 +2374,7 @@ class PrintTemplateStudio {
         } finally {
             if (requestId === this._previewRequestId) {
                 this._previewLoading = false;
-                $btn.prop("disabled", false);
+                $btn.prop("disabled", false).prop("textContent", this.previewMode ? "返回编辑" : "打印预览");
             }
         }
     }
@@ -2370,7 +2437,7 @@ class PrintTemplateStudio {
         const saveDocType = this.activeTemplate?.target_doctype || "Reimbursement Request";
         this._savingTemplate = true;
         this._syncActionStates();
-        const $btn = this._el("#pts-btn-save").prop("disabled", true).text("正在保存...");
+        const $btn = this._el("#pts-btn-save").prop("disabled", true).text("保存中…");
         try {
             const res = await frappe.call({
                 method: PTS_API.save,
@@ -2419,7 +2486,7 @@ class PrintTemplateStudio {
             return false;
         } finally {
             this._savingTemplate = false;
-            $btn.text("保存模板");
+            $btn.text("保存");
             this._syncActionStates();
         }
     }
@@ -2710,8 +2777,50 @@ class PrintTemplateStudio {
     bindEvents() {
         const root = this.$body;
 
-        this._el("#pts-field-palette-disclosure, #pts-inspector-disclosure, #pts-format-ribbon").on("toggle", () => {
-            if (this.studioTab === "designer" && this._canvasReady && !this.previewMode) this._updateDynamicEditorCss();
+        root.on("click", "#pts-field-toggle", () => this._setPane(this._pane === "fields" ? "" : "fields"));
+        root.on("click", "#pts-page-options", () => this._setPane(this._pane === "page" ? "" : "page"));
+        root.on("click", "#pts-btn-close-fields, #pts-btn-close-page", () => this._setPane("", true));
+        root.on("input", "#pts-field-search", e => this._filterFields(e.currentTarget.value));
+        root.on("keydown", "#pts-field-search", e => {
+            if (e.key !== "Enter" || e.originalEvent?.isComposing) return;
+            e.preventDefault();
+            this._el(".pts-field-chip:visible").first().trigger("click");
+        });
+        root.on("keydown", e => {
+            if (e.key !== "Escape" || e.originalEvent?.isComposing || this._inlineInputActive) return;
+            const openMenu = this._el("#pts-management-actions[open], #pts-format-ribbon[open]")[0];
+            if (openMenu) {
+                openMenu.open = false;
+                openMenu.querySelector("summary")?.focus();
+            } else if (this._pane) this._setPane("", true);
+            else if (this.previewMode) this._toggleRealDocPreview(false);
+        });
+        root.on("click", ".pts-ribbon button, .pts-action-menu button", e => {
+            $(e.currentTarget).closest("details").prop("open", false);
+        });
+        root.on("focusin", "#pts-cell-text-input", e => {
+            this._editingText = { initial: e.currentTarget.value, changed: false, dirty: this.dirty };
+        });
+        root.on("focusout", "#pts-cell-text-input", e => {
+            const { selectionStart, selectionEnd, value } = e.currentTarget;
+            this._fieldCursor = { selectionStart, selectionEnd, value, target: this.activeBandTarget || this.selection };
+            this._editingText = null;
+        });
+        root.on("keydown", "#pts-cell-text-input", e => {
+            if (e.originalEvent?.isComposing || e.shiftKey || !["Escape", "Enter"].includes(e.key)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === "Escape" && this._editingText?.changed) {
+                this.schema = this.undoStack.pop();
+                this.redoStack = this._editingText.redo;
+                if (this._editingText.oldest) this.undoStack.unshift(this._editingText.oldest);
+                this._markDirty(this._editingText.dirty);
+                e.currentTarget.value = this._editingText.initial;
+                this._syncPageSettingsInputs();
+                this._renderEditorCanvas();
+            }
+            e.currentTarget.blur();
+            this._el("td.pts-cell.is-anchor")[0]?.focus({ preventScroll: true });
         });
         // Top meta switches
         root.on("change", "#pts-template-select", (e) => {
@@ -2792,7 +2901,7 @@ class PrintTemplateStudio {
         root.on("change", "#pts-zoom-select", () => {
             this.zoomMode = this._el("#pts-zoom-select").val() || "auto";
             if (this.previewMode) this._fitLivePreview();
-            else this._renderEditorCanvas();
+            else this._updateDynamicEditorCss();
         });
 
         root.on("click", "#pts-btn-fit-paper-width", () => {
@@ -2801,10 +2910,7 @@ class PrintTemplateStudio {
 
         const syncBandSlotDom = (bar, slot, txt) => {
             const $slot = this._el(`.pts-band-slot[data-bar="${bar}"][data-slot="${slot}"]`);
-            const esc = frappe.utils.escape_html;
-            const slotName = { left: "左", center: "中", right: "右" }[slot] || "";
-            const ph = (bar === "header" ? "页眉" : "页脚") + slotName;
-            $slot.html(txt ? esc(txt) : `<span class="pts-band-placeholder">${esc(ph)}</span>`);
+            $slot.text(txt || "");
         };
 
         root.on("input", "#pts-hdr-left, #pts-hdr-center, #pts-hdr-right", () => {
@@ -2868,7 +2974,8 @@ class PrintTemplateStudio {
             };
             $inp.on("keydown", (ev) => {
                 ev.stopPropagation();
-                if (ev.key === "Enter") commit(true);
+                if (ev.originalEvent?.isComposing) return;
+            if (ev.key === "Enter") commit(true);
                 else if (ev.key === "Escape") commit(false);
             });
             $inp.on("blur", () => commit(true));
@@ -3332,6 +3439,12 @@ class PrintTemplateStudio {
         });
 
         root.on("input", "#pts-cell-text-input", (e) => {
+            if (this._editingText && !this._editingText.changed) {
+                this._editingText.changed = true;
+                this._editingText.redo = this.redoStack;
+                this._editingText.oldest = this.undoStack.length === 40 ? this.undoStack[0] : null;
+                this._pushUndo();
+            }
             const nextVal = String($(e.currentTarget).val() || "");
             if (this.activeBandTarget) {
                 const { bar, slot } = this.activeBandTarget;
@@ -3367,29 +3480,35 @@ class PrintTemplateStudio {
             if (!this.capabilities.can_edit && !this.capabilities.can_create) return;
             const token = $(e.currentTarget).attr("data-token") || "";
             if (!token) return;
-            if (this.activeBandTarget) {
-                const { bar, slot } = this.activeBandTarget;
-                this._pushUndo();
-                this.schema[bar] = this.schema[bar] || { left: "", center: "", right: "", font_pt: 9, bold: false };
-                const cur = String(this.schema[bar][slot] || "");
-                this.schema[bar][slot] = cur ? `${cur} ${token}` : token;
-                this._el("#pts-cell-text-input").val(this.schema[bar][slot]);
-                this._syncPageSettingsInputs();
-                this._renderEditorCanvas();
-                return;
-            }
+            const target = this.activeBandTarget || this.selection;
             const anchor = this._findCellAt(this.selection.anchorR, this.selection.anchorC);
-            if (!anchor) return;
+            const { bar, slot } = this.activeBandTarget || {};
+            if (!bar && !anchor) return;
+            const value = String((bar ? this.schema[bar]?.[slot] : anchor.text) || "");
+            const cursor = this._fieldCursor;
+            const positioned = cursor?.target === target && cursor.value === value;
+            const start = positioned ? cursor.selectionStart : value.length;
+            const end = positioned ? cursor.selectionEnd : start;
+            const insert = bar && value && !positioned ? ` ${token}` : token;
+            const next = value.slice(0, start) + insert + value.slice(end);
             this._pushUndo();
-            const cur = String(anchor.text || "");
-            anchor.text = cur && cur.includes("{{") ? `${cur}${token}` : (cur && !cur.trim() ? token : (cur ? `${cur}${token}` : token));
-            this._el("#pts-cell-text-input").val(anchor.text);
+            if (bar) {
+                this.schema[bar] ||= { left: "", center: "", right: "", font_pt: 9, bold: false };
+                this.schema[bar][slot] = next;
+                this._syncPageSettingsInputs();
+            } else {
+                anchor.text = next;
+            }
+            this._fieldCursor = { target, value: next, selectionStart: start + insert.length, selectionEnd: start + insert.length };
+            this._el("#pts-cell-text-input").val(next);
             this._renderEditorCanvas();
+            if (window.matchMedia("(max-width: 60rem)").matches) this._setPane("", true);
         });
 
         // Canvas cell selection & drag box
         root.on("mousedown", "#pts-editor-stage td.pts-cell", (e) => {
             if (this._inlineInputActive || e.button !== 0) return;
+            if (this._editingText) this._el("#pts-cell-text-input")[0]?.blur();
             this.activeBandTarget = null;
             this._el(".pts-band-slot").removeClass("is-active");
             const $td = $(e.currentTarget);
@@ -3664,6 +3783,7 @@ class PrintTemplateStudio {
         // Column & Row ruler click selection
         root.on("click", "#pts-select-all-th", () => {
             if (!this.schema) return;
+            if (this._editingText) this._el("#pts-cell-text-input")[0]?.blur();
             this.activeBandTarget = null;
             this._el(".pts-band-slot").removeClass("is-active");
             this.selection = { r1: 0, c1: 0, r2: this.schema.rows.length - 1, c2: this.schema.cols.length - 1, anchorR: 0, anchorC: 0 };
@@ -3672,6 +3792,7 @@ class PrintTemplateStudio {
 
         root.on("click", ".pts-col-ruler-th", (e) => {
             if ($(e.target).hasClass("pts-col-resizer")) return;
+            if (this._editingText) this._el("#pts-cell-text-input")[0]?.blur();
             this.activeBandTarget = null;
             this._el(".pts-band-slot").removeClass("is-active");
             const c = Number($(e.currentTarget).attr("data-c"));
@@ -3699,6 +3820,7 @@ class PrintTemplateStudio {
 
         root.on("click", ".pts-row-ruler-td", (e) => {
             if ($(e.target).hasClass("pts-row-resizer")) return;
+            if (this._editingText) this._el("#pts-cell-text-input")[0]?.blur();
             this.activeBandTarget = null;
             this._el(".pts-band-slot").removeClass("is-active");
             const r = Number($(e.currentTarget).attr("data-r"));
@@ -3793,6 +3915,9 @@ class PrintTemplateStudio {
 
         $(document).off("click.ptsCtx").on("click.ptsCtx", (e) => {
             if (!this._el("#ashan-print-studio-root").is(":visible")) return;
+            for (const menu of this._el("#pts-management-actions[open], #pts-format-ribbon[open]")) {
+                if (!menu.contains(e.target)) menu.open = false;
+            }
             if (!$(e.target).closest(".pts-row-menu > summary").length) this._el(".pts-row-menu[open]").prop("open", false);
             if (!$(e.target).closest("#pts-ctx-menu").length) {
                 this._closeContextMenu();
