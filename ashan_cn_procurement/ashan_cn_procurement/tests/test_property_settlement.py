@@ -304,27 +304,27 @@ class TestPropertySettlement(unittest.TestCase):
 		ws_tot = wb_all["合计水电费"]
 		self.assertEqual(ws_tot.cell(1, 1).value, "全公司合计")
 		# 标题行不能出现重复的「合计合计」
-		row_sec_tot = ws_tot.cell(18, 1).value
-		self.assertNotIn("合计合计", str(row_sec_tot))
-		self.assertIn("全公司合计水电费", str(row_sec_tot))
+		titles = [str(cell.value or "") for cell in ws_tot["A"]]
+		self.assertFalse(any("合计合计" in title for title in titles))
+		self.assertEqual(titles.count("全公司合计水电费"), 1)
+		self.assertIn("2026-08", row3_val)
 
 	def test_09_zero_usage_excel_div_zero_protection(self):
-		"""测试 Case 9: 0用量场景下 Excel 单价公式除零保护 (IF(F=0,0,E/F))"""
+		"""Zero usage must produce two numeric zero prices without division errors."""
 		from ashan_cn_procurement.services.property_settlement import generate_settlement_excel_workbook
 
 		mock_data = {
 			"settlement_month": "2026-08-01",
+			"property_management_company": "SAMPLE",
 			"electricity_price": 1.1957,
 			"water_price": 5.5,
-			"meter_readings": [], # 无水表也无电表
+			"meter_readings": [],
 			"adjustments": [],
-			"lease_charges": []
+			"lease_charges": [],
 		}
-		wb = generate_settlement_excel_workbook(mock_data, mode="total")
-		ws_e = wb["合计水电费"]
-		# 电费汇总行中的单价公式应包含 IF(F...=0,0,...)
-		price_formula = str(ws_e.cell(12, 7).value or "")
-		self.assertIn("IF(", price_formula)
+		ws = generate_settlement_excel_workbook(mock_data, mode="total")["合计水电费"]
+		rows = [r for r in ws.values if str(r[0]).startswith(("*电力*", "*水费*"))]
+		self.assertEqual([(r[5], r[6]) for r in rows], [(0, 0), (0, 0)])
 
 	def test_10_lease_charge_rate_auto_enrichment(self):
 		"""测试 Case 10: 租赁单据重载或缺少费率基准时，集中计算引擎自动从收费标准补齐"""
@@ -478,3 +478,52 @@ class TestPropertySettlement(unittest.TestCase):
 		self.assertAlmostEqual(qf["waiver_amount"], -300.0, places=2)
 		self.assertAlmostEqual(qf["electricity_amount"], -300.0, places=2)
 
+
+class TestSettlementPrint(unittest.TestCase):
+	def test_print_mixed_rates_and_paper(self):
+		"""Reopen a generated workbook and check both companies' rates and print ranges."""
+		from io import BytesIO
+		from openpyxl import load_workbook
+		from ashan_cn_procurement.services.property_settlement import generate_settlement_excel_workbook
+
+		data = {
+			"name": "SAMPLE", "settlement_month": "2026-12-01", "property_management_company": "SAMPLE",
+			"company_summaries": [{"company": "A"}, {"company": "B"}],
+			"lease_charges": [
+				{"company": "A", "property_name": "RENT-A", "rent_amount_tax_incl": 105.21,
+				 "rent_tax_rate": 5, "property_fee_mode": "单独计物业费", "property_fee_tax_rate": 6,
+				 "property_fee_amount_tax_incl": 106, "tax_amount": 11.01},
+				{"company": "B", "property_name": "RENT-B", "rent_amount_tax_incl": 109,
+				 "rent_tax_rate": 9, "property_fee_amount_tax_incl": 0, "tax_amount": 9},
+			],
+		}
+		stream = BytesIO()
+		generate_settlement_excel_workbook(data, mode="total").save(stream)
+		stream.seek(0)
+		wb = load_workbook(stream)
+		self.assertEqual(len(wb.worksheets), 2)
+		for sheet in wb:
+			self.assertEqual(sheet.page_setup.orientation, "landscape")
+			self.assertEqual(str(sheet.page_setup.paperSize), str(sheet.PAPERSIZE_A4))
+			self.assertEqual(sheet.page_setup.fitToWidth, 1)
+			self.assertEqual(sheet.page_setup.fitToHeight, 0)
+			self.assertTrue(sheet.sheet_properties.pageSetUpPr.fitToPage)
+			self.assertIn(f"$A$1:$H${sheet.max_row}", str(sheet.print_area))
+			self.assertEqual(str(sheet.print_title_rows).replace("$", ""), "1:3")
+		rows = [row for row in wb["合计房租物业"].values if row[6] == "㎡"]
+		self.assertEqual([(r[2], r[3], r[4]) for r in rows], [(0.05, 5.01, 105.21), (0.09, 9, 109), (0.06, 6, 106)])
+		self.assertEqual(rows[0][7], f"=SUM(E{sheet.max_row - 2}:E{sheet.max_row})")
+		data["lease_charges"][0]["tax_amount"] = 11.02
+		with self.assertRaises(frappe.ValidationError):
+			generate_settlement_excel_workbook(data, mode="total")
+
+	def test_print_scope_rejects_missing_company_and_invalid_mode(self):
+		"""An invalid individual selection must not fall through to all companies."""
+		from unittest.mock import patch
+		from ashan_cn_procurement.services import property_settlement as service
+
+		with patch.object(service, "assert_module_access") as check:
+			for mode in ("company", "invalid"):
+				with self.assertRaises(frappe.ValidationError):
+					service._settlement_export_data(2026, 12, mode, None)
+			check.assert_called_with("property", "read")
