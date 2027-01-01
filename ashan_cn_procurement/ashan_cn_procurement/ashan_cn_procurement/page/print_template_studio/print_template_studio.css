@@ -1306,8 +1306,14 @@
     font-weight: 600;
     white-space: nowrap;
 }
-.ashan-print-studio-page .pts-console-table td:first-child { width: 32%; overflow-wrap: anywhere; }
-.ashan-print-studio-page .pts-console-table td:last-child { width: 15%; }
+.ashan-print-studio-page .pts-console-table col.pts-name-col { width: 34%; }
+.ashan-print-studio-page .pts-console-table col.pts-company-col { width: 13%; }
+.ashan-print-studio-page .pts-console-table col.pts-paper-col { width: 13%; }
+.ashan-print-studio-page .pts-console-table col.pts-state-col { width: 11%; }
+.ashan-print-studio-page .pts-console-table col.pts-version-col { width: 13%; }
+.ashan-print-studio-page .pts-console-table col.pts-actions-col { width: 16%; }
+.ashan-print-studio-page .pts-console-table td { overflow-wrap: anywhere; }
+.ashan-print-studio-page .pts-console-name-main { max-width: 100%; white-space: normal; }
 .ashan-print-studio-page .pts-console-table tr:last-child td { border: 0; }
 .ashan-print-studio-page .pts-console-table tr:is(:hover, :focus-within) td { background: var(--ashan-surface-subtle); }
 .ashan-print-studio-page .pts-console-name-main {
@@ -1404,7 +1410,7 @@
     .ashan-print-studio-page .pts-console-header { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: var(--pts-gap); }
     .ashan-print-studio-page .pts-console-search { grid-column: 1/-1; max-width: none; width: 100%; }
     .ashan-print-studio-page .pts-console-table-wrap { overflow: visible; border: 0; }
-    .ashan-print-studio-page .pts-console-table :is(thead, th) { display: none; }
+    .ashan-print-studio-page .pts-console-table :is(thead, th, colgroup) { display: none; }
     .ashan-print-studio-page .pts-console-table, .ashan-print-studio-page .pts-console-table tbody { display: block; }
     .ashan-print-studio-page .pts-console-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding-block: var(--pts-gap); border-bottom: 1px solid var(--ashan-border); }
     .ashan-print-studio-page .pts-console-table tr td, .ashan-print-studio-page .pts-console-table tr td:first-child, .ashan-print-studio-page .pts-console-table tr td:last-child { display: block; width: auto; padding: var(--ashan-space-1); border: 0; overflow-wrap: anywhere; }

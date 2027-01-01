@@ -179,6 +179,7 @@ class PrintTemplateStudio {
     }
 
     async _loadSourceDocuments() {
+        if (this.activePreviewDoc) this._resetPreviewSource();
         const id = ++this._sampleLoadRequestId;
         const dt = this.activeTemplate?.target_doctype;
         const company = this._getSelectedCompanyScope();
@@ -192,6 +193,8 @@ class PrintTemplateStudio {
             this._populateSampleDocs();
             if (this.sampleDocs.length) this._el("#pts-sample-doc-select")[0]?.focus();
             else frappe.show_alert({ message: __("当前范围没有可用于打印的单据，仍使用示例数据。"), indicator: "orange" });
+        } catch (error) {
+            if (id === this._sampleLoadRequestId) frappe.msgprint(__("无法加载单据，请检查公司与打印权限后重试。"));
         } finally {
             if (id === this._sampleLoadRequestId) button.prop("disabled", false).text("选择单据");
         }
@@ -668,12 +671,16 @@ class PrintTemplateStudio {
             this._populateHeaderControls();
             this._populateSampleDocs();
             this._el("#pts-editor-stage, #pts-field-palette").empty();
+            this._syncActionStates();
             if (this.studioTab === "console") this._renderConsoleView();
             else this._ensureCanvas();
             this._markDirty(false);
 
             $(window).off("resize.ptsAutoZoom").on("resize.ptsAutoZoom", () => {
-                if (!this.previewMode && this.zoomMode === "auto" && $("#ashan-print-studio-root").is(":visible")) {
+                if (this.studioTab !== "designer" || !this._canvasReady || !this._el("#ashan-print-studio-root").is(":visible")) return;
+                if (this.previewMode) {
+                    this._fitLivePreview();
+                } else if (this.zoomMode === "auto") {
                     this._updateDynamicEditorCss();
                     const pm = this._computePaperMetrics();
                     this._el(".pts-paper-corner-badge").text(
@@ -825,21 +832,22 @@ class PrintTemplateStudio {
         this._el(".pts-workspace").toggleClass("pts-hidden", isConsole);
         this._el("#pts-console-view").toggleClass("pts-hidden", !isConsole);
         this._el("#pts-meta-context").toggleClass("pts-hidden", false);
-        this._el("#pts-title-input, #pts-company-select").prop("disabled", isConsole);
+        this._el("#pts-title-input, #pts-company-select").prop("disabled", isConsole || !(canEdit || canCreate));
+        this._el("#pts-inspector-disclosure :input, #pts-field-palette button").prop("disabled", !(canEdit || canCreate));
         this._el(".pts-primary-actions, #pts-management-actions").toggleClass("pts-hidden", isConsole);
         this._el("#pts-btn-save").toggleClass("pts-hidden", isConsole);
         this._el("#pts-new-template-indicator").toggleClass("pts-hidden", !isNewTemplate || isConsole);
         this._el("#pts-btn-set-default").toggleClass("pts-hidden", isNewTemplate);
         this._el("#pts-btn-versions").toggleClass("pts-hidden", !hasSaved);
 
-        this._el("#pts-btn-save").prop("disabled", this._savingTemplate || !(hasSaved ? canEdit : canCreate));
+        this._el("#pts-btn-save").prop("disabled", this._savingTemplate || unbound || !(hasSaved ? canEdit : canCreate));
         this._el("#pts-btn-undo").prop("disabled", isConsole || !(canEdit || canCreate) || this.undoStack.length === 0);
         this._el("#pts-btn-redo").prop("disabled", isConsole || !(canEdit || canCreate) || this.redoStack.length === 0);
         this._el("#pts-btn-format-painter").toggleClass("is-on", Boolean(this.formatPainter));
         this._el("#pts-btn-import-xlsx").prop("disabled", isConsole || !(canEdit || canCreate));
         this._el("#pts-btn-new-blank").prop("disabled", !canCreate);
         this._el("#pts-btn-duplicate").prop("disabled", isConsole || !canCreate);
-        this._el("#pts-btn-set-default").prop("disabled", isConsole || !canEdit || !hasSaved);
+        this._el("#pts-btn-set-default").prop("disabled", isConsole || !canEdit || !hasSaved || (payroll && !this.activeTemplate.company));
         this._el("#pts-btn-versions").prop("disabled", isConsole || !hasSaved);
         const verNo = Math.max(1, Number(this.activeTemplate?.current_version || 1));
         this._el("#pts-ver-badge").text(`v${verNo}`);
@@ -1029,9 +1037,7 @@ class PrintTemplateStudio {
         const totalPt = (this.schema?.rows || []).reduce((acc, r) => acc + (Number(r.pt) || 0), 0);
         const contentW_mm = +(colsTotalPx / pxPerMm).toFixed(1);
         const contentH_mm = +((totalPt * 25.4) / 72).toFixed(1);
-        const overW = colsTotalPx > safeW_px + 2;
         const overH = contentH_mm > availH_mm + 0.5;
-        const pctW = Math.round((colsTotalPx / safeW_px) * 100);
         const pctH = Math.round((contentH_mm / availH_mm) * 100);
 
         let zoom = 1.0;
@@ -1041,10 +1047,11 @@ class PrintTemplateStudio {
             const deskEl = this._el("#pts-desk-scroll")[0];
             const deskW = deskEl && deskEl.clientWidth > 120 ? deskEl.clientWidth : 900;
             const deskH = deskEl && deskEl.clientHeight > 120 ? deskEl.clientHeight : 600;
-            const neededW = Math.max(paperW_px, mLeftPx + colsTotalPx + 12) + 98;
-            const neededH = paperH_px + 60;
-            zoom = Math.max(0.45, Math.min(1.0, Math.min(deskW / neededW, deskH / neededH)));
-            zoom = Math.round(zoom * 100) / 100;
+            const spacing = deskEl ? window.getComputedStyle(deskEl) : {};
+            const innerW = deskW - (parseFloat(spacing.paddingLeft) || 0) - (parseFloat(spacing.paddingRight) || 0);
+            const innerH = deskH - (parseFloat(spacing.paddingTop) || 0) - (parseFloat(spacing.paddingBottom) || 0);
+            zoom = Math.max(0.1, Math.min(1, innerW / paperW_px, innerH / paperH_px));
+            zoom = Math.floor(zoom * 100) / 100;
         }
         this.effectiveZoom = zoom;
 
@@ -1067,10 +1074,8 @@ class PrintTemplateStudio {
             colsTotalPx,
             contentW_mm,
             contentH_mm,
-            overW,
             overH,
-            isOver: overW || overH,
-            pctW,
+            isOver: overH,
             pctH,
             pagesEst: Math.max(1, Math.ceil(contentH_mm / availH_mm)),
             zoom,
@@ -1090,7 +1095,9 @@ class PrintTemplateStudio {
         const cols = this.schema.cols;
         const rows = this.schema.rows;
         const pm = this._computePaperMetrics();
-        const totalTablePx = pm.colsTotalPx + 54;
+        // Output renders relative column widths across the printable area. Never mutate the saved widths on zoom.
+        const gridWidth = pm.safeW_px;
+        const totalTablePx = gridWidth + 54;
         const hdrCfg = this.schema.header || { font_pt: 9, bold: false };
         const ftrCfg = this.schema.footer || { font_pt: 9, bold: false };
         parts.push(`#ashan-print-studio-root .pts-paper-zoom-wrap { zoom: ${pm.zoom}; }`);
@@ -1105,10 +1112,10 @@ class PrintTemplateStudio {
             + `width: ${pm.safeW_px}px; height: ${pm.safeH_px}px; }`
         );
         parts.push(`#ashan-print-studio-root table.pts-editor-table { width: ${totalTablePx}px; }`);
-        parts.push(`#ashan-print-studio-root .pts-header-editor-bar { width: ${pm.colsTotalPx}px; font-size: ${Number(hdrCfg.font_pt || 9)}pt; font-weight: ${hdrCfg.bold ? 700 : 400}; }`);
-        parts.push(`#ashan-print-studio-root .pts-footer-editor-bar { width: ${pm.colsTotalPx}px; font-size: ${Number(ftrCfg.font_pt || 9)}pt; font-weight: ${ftrCfg.bold ? 700 : 400}; }`);
+        parts.push(`#ashan-print-studio-root .pts-header-editor-bar { width: ${gridWidth}px; font-size: ${Number(hdrCfg.font_pt || 9)}pt; font-weight: ${hdrCfg.bold ? 700 : 400}; }`);
+        parts.push(`#ashan-print-studio-root .pts-footer-editor-bar { width: ${gridWidth}px; font-size: ${Number(ftrCfg.font_pt || 9)}pt; font-weight: ${ftrCfg.bold ? 700 : 400}; }`);
         cols.forEach((col, cIdx) => {
-            parts.push(`#ashan-print-studio-root col.pts-ed-c${cIdx} { width: ${col.px}px; }`);
+            parts.push(`#ashan-print-studio-root col.pts-ed-c${cIdx} { width: ${gridWidth * col.px / pm.colsTotalPx}px; }`);
         });
         rows.forEach((row, rIdx) => {
             parts.push(
@@ -1174,14 +1181,7 @@ class PrintTemplateStudio {
             `${rows.length}×${cols.length} · ${pm.dims.label} ${pm.dims.w_mm}×${pm.dims.h_mm}mm · ${modeText} · ${bandText}`
         );
 
-        let occTxt = `纸张范围内 (${pm.contentW_mm}×${pm.contentH_mm} / ${pm.availW_mm}×${pm.availH_mm}mm)`;
-        if (pm.overW && pm.overH) {
-            occTxt = `超宽 ${pm.pctW}% · ${pm.pagesEst}页`;
-        } else if (pm.overW) {
-            occTxt = `超宽 (${pm.contentW_mm}/${pm.availW_mm}mm · ${pm.pctW}%)`;
-        } else if (pm.overH) {
-            occTxt = `多页 (${pm.pagesEst}页 · ${pm.pctH}%)`;
-        }
+        const occTxt = pm.overH ? `高度超出纸张 · 预计 ${pm.pagesEst} 页` : `按纸宽排版 · 可用宽度 ${pm.availW_mm} mm`;
         this._el("#pts-paper-occupancy-pill").text(occTxt).toggleClass("is-over", pm.isOver)
             .prop("role", "status")
             .prop("aria-live", "polite")
@@ -1271,7 +1271,7 @@ class PrintTemplateStudio {
                     ${renderSlot("header", "right", "页眉右")}
                 </div>
                 <div class="pts-ruler-grid-wrap">
-                    <table class="pts-editor-table" role="grid" aria-label="打印版式设计画布">
+                    <table class="pts-editor-table ashan-layout-managed" data-ashan-layout="page" role="grid" aria-label="打印版式设计画布">
                         ${colgroup}
                         <thead>${colRuler}</thead>
                         <tbody>${trRows}</tbody>
@@ -1900,7 +1900,8 @@ class PrintTemplateStudio {
                 <span id="pts-catalog-count" role="status">${count}</span>
             </div>
             <div class="pts-console-table-wrap">
-                <table class="pts-console-table ashan-layout-managed" aria-label="打印模板列表">
+                <table class="pts-console-table ashan-layout-managed" data-ashan-layout="page" aria-label="打印模板列表">
+                    <colgroup><col class="pts-name-col"><col class="pts-company-col"><col class="pts-paper-col"><col class="pts-state-col"><col class="pts-version-col"><col class="pts-actions-col"></colgroup>
                     <thead><tr><th scope="col">模板名称</th><th scope="col">适用公司</th><th scope="col">纸张与分页</th>
                     <th scope="col">状态</th><th scope="col">版本与更新日期</th><th scope="col">操作</th></tr></thead>
                     <tbody id="pts-console-rows">${content}</tbody>
@@ -2216,6 +2217,19 @@ class PrintTemplateStudio {
         $inp.on("blur", () => commit(true));
     }
 
+    _fitLivePreview() {
+        const host = this._el("#pts-preview-stage")[0];
+        if (!host?.clientWidth || !this.schema || !this.previewMode) return;
+        const cssEl = document.getElementById("ashan-print-studio-dynamic-css");
+        if (!cssEl) return;
+        const pm = this._computePaperMetrics();
+        const available = Math.max(1, host.clientWidth - 36);
+        const zoom = this.zoomMode === "auto" ? Math.min(1, available / pm.paperW_px) : pm.zoom;
+        const style = `#ashan-print-studio-root #pts-preview-stage > .ashan-reim-voucher-sheet { flex: none; box-sizing: border-box; width: ${pm.paperW_px}px; max-width: none; min-height: ${pm.paperH_px}px; padding: ${pm.mTopPx}px ${pm.mRightPx}px ${pm.mBottomPx}px ${pm.mLeftPx}px; zoom: ${zoom}; }`;
+        cssEl.textContent = cssEl.textContent.split("/* pts-preview-size */")[0] + "/* pts-preview-size */" + style;
+        AshanUI.applyExcelShrinkToFit?.(host);
+    }
+
     async _toggleRealDocPreview(forcePreview = null) {
         const targetMode = forcePreview !== null ? Boolean(forcePreview) : !this.previewMode;
         if (!targetMode) {
@@ -2279,12 +2293,10 @@ class PrintTemplateStudio {
             this.lastPreviewPayload = payload;
             this.previewMode = true;
             AshanUI.mountExcelPrintCss(payload.css || "");
-            const $prev = this._el("#pts-preview-stage").html(payload.html).removeClass("pts-hidden");
+            this._el("#pts-preview-stage").html(payload.html).removeClass("pts-hidden");
             this._el("#pts-desk-scroll").addClass("pts-hidden");
-            if (AshanUI.applyExcelShrinkToFit) {
-                AshanUI.applyExcelShrinkToFit($prev[0]);
-            }
             this._syncActionStates();
+            this._fitLivePreview();
         } catch (err) {
             if (requestId === this._previewRequestId) {
                 this.previewMode = false;
@@ -2779,7 +2791,8 @@ class PrintTemplateStudio {
 
         root.on("change", "#pts-zoom-select", () => {
             this.zoomMode = this._el("#pts-zoom-select").val() || "auto";
-            this._renderEditorCanvas();
+            if (this.previewMode) this._fitLivePreview();
+            else this._renderEditorCanvas();
         });
 
         root.on("click", "#pts-btn-fit-paper-width", () => {
@@ -3719,7 +3732,8 @@ class PrintTemplateStudio {
             const cIdx = Number($(e.currentTarget).attr("data-c"));
             const startX = e.clientX;
             const startPx = this.schema.cols[cIdx].px;
-            const zoom = this.effectiveZoom || 1.0;
+            const metrics = this._computePaperMetrics();
+            const zoom = metrics.zoom * metrics.safeW_px / Math.max(1, metrics.colsTotalPx);
             this._pushUndo();
             let rafId = 0;
             const onMove = (mv) => {
@@ -3778,6 +3792,7 @@ class PrintTemplateStudio {
         });
 
         $(document).off("click.ptsCtx").on("click.ptsCtx", (e) => {
+            if (!this._el("#ashan-print-studio-root").is(":visible")) return;
             if (!$(e.target).closest(".pts-row-menu > summary").length) this._el(".pts-row-menu[open]").prop("open", false);
             if (!$(e.target).closest("#pts-ctx-menu").length) {
                 this._closeContextMenu();
