@@ -15,11 +15,11 @@
 | R5 | TESTING | R4 后 P01–P08，逐开关核对原生单据链、部分收货、退货和计价 |
 | R6 | TESTING | R4 后 P09–P15、P21–P22，凭证、支付、对账、月结、反审核与导出一致 |
 | R7 | UNVERIFIED | R4 后 P16–P20、P23–P26，先锁合成样本，对比两套算薪、物业及合规 |
-| R8 | TESTING | P28 首批与 P17 历史输出已分支验证。按 `print_sites` 核查其他打印出口、权限与纸张，再复核 P27、P29 和未入菜单的页面 |
+| R8 | TESTING | P28 首批、P17 历史输出及 P04、P20、P23、P24 独立打印已有分支验证。按 `print_sites` 核查其他打印出口、权限与纸张，再复核 P27、P29 和未入菜单的页面 |
 | R9 | UNVERIFIED | 各批持续采样。仅在依赖、功能等价、资源差值和回退有证据后清理 |
 | R10 | BLOCKED | 逐项复测、确认无未解释差异、交付前后图及发布回退演练。生产另批 |
 
-### 自定义打印全量重构 · 第六轮 · 2027-01-01
+### 自定义打印全量重构 · 第七轮 · 2027-01-01
 
 **状态为分批测试，未合并和部署。** 打印覆盖工作室、原生打印、各业务页、版本、权限、Excel、PDF、附件、计次与实体输出。静态清单新增 `print_sites`，当前审计分支的 16 个源文件共 49 处调用或配置候选，按位置跟踪，不折算成已完成百分比。
 
@@ -30,7 +30,11 @@
 | PRN03 [#186](https://github.com/ashanzzz/erpnext16-ashan/pull/186) 授权与版本 | 六个临时账号、两家公司，临时模板完成 Excel 导入、版本、JSON 备份恢复和删除后回滚 | 复核原生 DocType 直达、模板公司变更、岗位打印授权和四张测试站未绑定薪资模板。未自动补权或绑定 |
 | PRN04 [#188](https://github.com/ashanzzz/erpnext16-ashan/pull/188) 整算与发票 | 合并前校验页数，使用实际纸张与边距，保留发票原件页面。依赖 #185 | 核对同页数不同版本、重试与审计、实际纸张、附件失败和并发计次 |
 | PRN05 [#189](https://github.com/ashanzzz/erpnext16-ashan/pull/189) 旧薪酬 | 两主体同月历史快照、打印数据与 Excel 隔离通过。缺旧字段时保护未核算账期 | 对照实际历史样本、两家签收单与信封、打印授权、薪资导出辅助列。禁止猜测旧新字段关系 |
-| PRN06 业务独立出口 | 已定位原生采购与电汇、采购发票清单、两家薪资工作台、物业、租赁、工作餐等独立出口 | 逐项对照原始模板、授权、公司、计量单位、总额与页码。尚未整体验收 |
+| PRN06a [#191](https://github.com/ashanzzz/erpnext16-ashan/pull/191) 物业、租赁 | 复现并修复切换公司后正文仍是前一公司的问题。租赁按合同分项税额显示，月结读原单，水电按类型归集并核对合计 | 旧账实样、低分辨率、长合同分页、原生打印权与分公司授权仍待验收 |
+| PRN06b [#192](https://github.com/ashanzzz/erpnext16-ashan/pull/192) 物业 Excel | 已存月结不套入现行合同。三入口各三种范围，重开 9 份文件共 20 张工作表。差一分钱、无效范围拒绝 | 旧快照税率与总额不一致时人工核对。未调 Excel 桌面引擎或实体打印机 |
+| PRN06c [#193](https://github.com/ashanzzz/erpnext16-ashan/pull/193) 工作餐 | 完整日历及金额核对、保存时序、跨月与核定保护。28、29、31 天样张各一页 | 既有两主体访问政策待单独核对，真实 Excel 导入、并发、长备注及 30 天版本未验收 |
+| PRN06d [#194](https://github.com/ashanzzz/erpnext16-ashan/pull/194) 采购发票 | 清单绑定已加载筛选和单据公司，66 行横向 A4 四页，打印前核对总计。人民币版式遇到外币或缺少币种时暂停 | 真单、税差与历史零值、外币显示和汇总规则、跨公司岗位及打印权未验收。未做汇兑 |
+| PRN06e 其他独立出口 | 原生采购与电汇、两家公司各自的薪资工作台仍有独立入口 | 按原模板分别验证汇总、签收、信封、辅助列、权限和分页。不得复用两家薪资表单 |
 | PRN07 报表和原生入口 | 15 个报表及原生 Form、List 和 Print Format 保持独立验收 | 用户角色、批量选单、实际站点 Print Format、导出与附件权限逐项核实 |
 
 关联修复见 #180 `fbea8a8`、#183 `10f3dba`。先 #179，再 #183，再 #180，避免新界面在旧服务上缺少动作标志。完整证据见[第六轮审计](docs/ai/NATIVE_R0_AUDIT.md)。
@@ -78,7 +82,7 @@
 | P01 | R5 | `material-request-workbench` | 5 | 首次默认已提交，按整单进度筛选并查看关联单据。覆盖字段的空站安装和本人范围待核 | TESTING #179 #180 #181 |
 | P02 | R5 | `procurement-execution-workbench` | 5 | 扩展采购订单，保留跨单批选及部分执行余量 | SMOKE |
 | P03 | R5 | `material-receipt-workbench` | 3 | 扩展收货，分批、退货和仓库范围 | SMOKE |
-| P04 | R5 | `purchase-invoice-center` | 5 | 扩展采购发票，逐行税差与付款关联 | SMOKE |
+| P04 | R5 | `purchase-invoice-center` | 5 | 采购发票清单已测合成分页，逐行税差与付款关联待查 | TESTING #194 |
 | P05 | R5 | `procurement-flow-overview` | 1 | 保留流程总览，核对异常数量和源单权限 | SMOKE |
 | P06 | R5 | `contract-workbench` | 7 | 比对合同表单、归档、履约和深链接 | SMOKE |
 | P07 | R5 | `stock-issue-workbench` | 3 | 扩展 Stock Entry，复核单位、可用量与重复提交 | SMOKE |
@@ -94,11 +98,11 @@
 | P17 | R7 | `payroll-settlement-workbench` | 3 | 已发放快照优先。缺少旧字段时停止测算及空白输出，正式核算仍走各公司工作台 | TESTING #189 |
 | P18 | R7 | `qifu-hr-salary-workbench` | 3 | 保留祺富独立表单，核对实发、双账期与凭证 | SMOKE |
 | P19 | R7 | `jizhong-hr-salary-workbench` | 3 | 保留吉众独立表单，核对工时、倒休、反推和配钞 | SMOKE |
-| P20 | R7 | `meal-settlement-workbench` | 4 | 保留就餐月结，核对来源和重复归集 | SMOKE |
+| P20 | R7 | `meal-settlement-workbench` | 4 | 月结单与连续保存已测，核对来源和重复归集 | TESTING #193 |
 | P21 | R4/R6 | `oil-card-ledger` | 3 | 保留台账，核对主副卡、充值、消费、撤销与月结 | SMOKE |
 | P22 | R6 | `vehicle-toll-ledger` | 3 | 保留通行费台账，核对押金、车辆及月度凭证 | SMOKE |
-| P23 | R7 | `property-settlement-workbench` | 3 | 保留水电月结，核对读数、分摊和导出舍入 | TESTING |
-| P24 | R7 | `lease-settlement-workbench` | 3 | 比对房租月结，区分合同维护与费用确认 | SMOKE |
+| P23 | R7 | `property-settlement-workbench` | 3 | 水电单证与工作簿已测，核对读数、分摊和导出舍入 | TESTING #191、#192 |
+| P24 | R7 | `lease-settlement-workbench` | 3 | 租赁单证与历史输出已测，合同与费用确认待核 | TESTING #191、#192 |
 | P25 | R7 | `special-equipment-center` | 3 | 扩展设备档案，核对检验、证照历史与到期 | SMOKE |
 | P26 | R7 | `environmental-management` | 3 | 扩展环保档案，核对检测异常和费用 | SMOKE |
 | P27 | R3/R8 | `permission-center` | 1 | 保留有效权限预览，核对模拟与实际、审计及管理员保护 | TESTING |
