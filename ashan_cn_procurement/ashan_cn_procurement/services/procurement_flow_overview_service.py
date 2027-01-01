@@ -319,6 +319,7 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
         """
         SELECT DISTINCT
             pr.name,
+            pr.owner,
             pr.docstatus,
             pr.status,
             COALESCE(pr.custom_biz_mode, '') AS biz_mode,
@@ -335,20 +336,27 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
         LEFT JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
         WHERE pr.company IN %(companies)s
           AND pr.docstatus = 1
-          AND (mr.owner = %(user)s OR rr.owner = %(user)s OR pr.owner = %(user)s)
+          AND (mr.owner = %(user)s OR pr.owner = %(user)s
+               OR (rr.owner = %(user)s AND COALESCE(pr.custom_biz_mode, '') != '月结补录'))
         ORDER BY pr.modified DESC
         """,
         {"companies": companies, "user": user},
         as_dict=True,
     )
     access = monthly_purchase_access()
+    warehouse_monthly = set()
+    if caps["pr_read"] and access["can_read"] and access["receipt_only"]:
+        warehouse_monthly = monthly_receipt_names(
+            r.name for r in pr_rows if r.biz_mode == "月结补录" and (not access["owner_only"] or r.owner == user)
+        )
     pr_rows = filter_rows_by_doctype_permission(pr_rows, "Purchase Receipt", "name") if caps["pr_read"] else []
     pr_pending_invoice = sum(
         1 for r in pr_rows
         if (r.biz_mode != "月结补录" or access["can_invoice"]) and r.has_unbilled and r.status not in ("Closed", "Cancelled", "Return Issued")
     )
-    pr_monthly_rows = [r for r in pr_rows if r.biz_mode == "月结补录"]
-    pr_monthly_pending = sum(1 for r in pr_monthly_rows if r.has_unbilled)
+    pr_monthly_rows = [r for r in pr_rows if r.biz_mode == "月结补录" and (not access["owner_only"] or r.owner == user)]
+    pr_monthly_count = len(warehouse_monthly) if access["receipt_only"] else len(pr_monthly_rows)
+    pr_monthly_pending = sum(1 for r in pr_monthly_rows if r.has_unbilled) if access["can_invoice"] else 0
 
     # 4. Purchase Invoices linked to user's MRs, user's Reimbursements, or owned by user
     pi_rows = frappe.db.sql(
@@ -530,12 +538,12 @@ def _query_mine_overview(companies: tuple[str, ...], user: str, caps: dict[str, 
             ],
         },
         "monthly": {
-            "access_mode": _node_access_mode(caps["pr_read"] and caps["po_create"], len(pr_monthly_rows)),
+            "access_mode": _node_access_mode(caps["pr_read"] and caps["po_create"], pr_monthly_count),
             "primary_count": pr_monthly_pending,
-            "total_count": len(pr_monthly_rows),
+            "total_count": pr_monthly_count,
             "metrics": [
                 {"label": "待开票入库", "value": pr_monthly_pending},
-                {"label": "月结入库单", "value": len(pr_monthly_rows)},
+                {"label": "月结入库单", "value": pr_monthly_count},
             ],
         },
         "reim": {
@@ -1141,6 +1149,7 @@ def get_procurement_flow_node_records(
                 po.transaction_date,
                 po.schedule_date,
                 po.docstatus,
+                po.custom_biz_mode AS biz_mode,
                 po.status,
                 po.supplier,
                 po.grand_total,
@@ -1161,7 +1170,14 @@ def get_procurement_flow_node_records(
             as_dict=True,
         )
         raw = filter_rows_by_doctype_permission(raw, "Purchase Order", "docname")
+        access = monthly_purchase_access()
         for r in raw:
+            if r.biz_mode == "月结补录" and not access["can_invoice"]:
+                if access["can_read"] and not access["receipt_only"]:
+                    rows.append({"docname": r.docname, "doctype": "Purchase Order", "company": r.company,
+                                 "posting_date": str(r.transaction_date or ""), "status_label": "月结补录",
+                                 "progress_text": f"入库 {flt(r.per_received):.0f}%", "steps": [], "redacted": True})
+                continue
             per_rec = flt(r.per_received)
             per_bill = flt(r.per_billed)
             if r.docstatus == 0:

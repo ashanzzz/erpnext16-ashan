@@ -6950,6 +6950,10 @@ def _fetch_trace_node_meta(doctype: str, name: str, company: str | None = None) 
     else:
         return None
 
+    if (biz_mode == "月结补录" and doctype in ("Purchase Order", "Purchase Receipt")
+            and status_str in ("To Bill", "Completed", "To Receive and Bill")
+            and not monthly_purchase_access()["can_invoice"]):
+        status_str = "Submitted"
     return {
         "doctype": doctype,
         "doctype_label": dt_label,
@@ -7795,7 +7799,12 @@ def get_document_details(doctype: str, name: str) -> dict:
         }
 
     company_abbr = (frappe.db.get_value("Company", doc.company, "abbr") or "").strip() if doc.get("company") else ""
-    return {
+    monthly_source = doctype in ("Purchase Order", "Purchase Receipt") and doc.get("custom_biz_mode") == "月结补录"
+    can_invoice = bool(doctype in ("Purchase Order", "Purchase Receipt") and (
+        monthly_purchase_access()["can_invoice"] if monthly_source else
+        all(frappe.has_permission("Purchase Invoice", op) for op in ("create", "submit"))
+    ))
+    payload = {
         "doctype": doctype,
         "name": name,
         "company": doc.company,
@@ -7839,11 +7848,19 @@ def get_document_details(doctype: str, name: str) -> dict:
         "linked_downstream": linked_downstream,
         "flow_trace": trace["flow_trace"],
         "can_write": can_write,
+        "can_invoice_source": can_invoice,
+        "can_quick_no_invoice": bool(doctype == "Purchase Receipt" and can_write and can_invoice),
         "can_delete": can_delete,
         "can_cancel": can_cancel,
         "can_quick_edit": can_quick_edit,
         **pe_extra,
     }
+    if monthly_source and not can_invoice:
+        for field in ("per_billed", "custom_no_invoice_supplier", "custom_invoice_type", "bill_no", "bill_date"):
+            payload.pop(field, None)
+        if payload["docstatus"] == 1 and payload["status"] in ("To Bill", "Completed", "To Receive and Bill"):
+            payload["status"] = "Submitted"
+    return payload
 
 
 @frappe.whitelist()
