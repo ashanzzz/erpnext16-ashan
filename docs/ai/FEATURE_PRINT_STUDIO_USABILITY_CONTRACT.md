@@ -8,12 +8,17 @@ Reduce the first-use complexity of the existing Print Template Studio and close 
 - Canonical owner: `page/print_template_studio/print_template_studio.js/.css`, `services/print_template_service.py`, `print_engine/schema_renderer.py`; reuse existing `AshanUI` print and shared UI kit tokens.
 
 ## User and company scope
-- Real-document preview remains read-only, requires the caller's document read permission and company access.
+- Real-document preview remains read-only, requires document read and print permission, company access and the applicable payroll authorization.
 - Unsaved schema preview carries the selected template and its company so the server can reject cross-company mismatches.
 - Do not auto-select a real payroll or accounting document; default to synthetic sample data.
 
 ## Mutations and transaction
-- No new business document or data mutation endpoint. Saving templates, default changes, imports, rollback, deletion are existing intentional actions and were not executed in this audit.
+- No new business document or data mutation endpoint. Only use synthetic templates in a rollback-only isolated test transaction for save, import, revision, default and deletion checks. Never overwrite a user template during a preview.
+
+## Coverage and regression evidence
+- The editor and its consumers are tracked separately under PRN01–PRN07 in `PROJECT_STATUS.md`. Regenerate `print_sites` before changing calls or workbook print areas.
+- Verify totals, line sequence, A4 or custom media size, repeating headers, original attachment pages and print counters. Count successful PDF generation separately from physical delivery.
+- Keep company templates and snapshots separate. Never auto-bind an unscoped payroll template or use a missing historical salary field as a zero value.
 
 ## UX scope
 - Keep save as the single primary action; group preview/test print together and progressively disclose low-frequency management and formatting controls.

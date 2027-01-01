@@ -46,6 +46,23 @@ const other = {
         self.assertEqual(catalog["documented_reuse"], ["visible"])
         self.assertEqual(catalog["detected_members"], ["internal", "visible"])
 
+    def test_print_sites_are_sorted_private_and_exclude_tests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "view.js").write_text(
+                '// window.print()\nAshanUI.openPrintSchemaPreview({doc_name: "PRIVATE"});\n'
+                'window.open("/printview?name=PRIVATE");win.print();', encoding="utf-8")
+            (root / "a.py").write_text(
+                'raise RuntimeError()\nws.print_area = "PRIVATE"\nrender_schema_template(s, rows)', encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests" / "demo.js").write_text('window.print()', encoding="utf-8")
+            sites = workbench.source_inventory(root)["print_sites"]
+            self.assertEqual([site["kind"] for site in sites], [
+                "print_area", "render_schema_template", "schema_preview", "browser", "frappe_printview",
+            ])
+            self.assertEqual([site["line"] for site in sites], [2, 3, 2, 3, 3])
+            self.assertNotIn("PRIVATE", json.dumps(sites))
+
     def test_inventory_reads_metadata_without_executing_source_or_copying_records(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "demo"

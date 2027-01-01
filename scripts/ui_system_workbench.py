@@ -72,6 +72,48 @@ def _facade_methods(js: str) -> set[str]:
     return names
 
 
+PRINT_JS_MARKERS = {
+    "browser": re.compile(r"\.print\s*\("),
+    "frappe_printview": re.compile(r"/printview\?"),
+    "voucher_preview": re.compile(r"\bopenReimbursementPrintPreview\s*\("),
+    "schema_preview": re.compile(r"\bopenPrintSchemaPreview\s*\("),
+    "excel_payload": re.compile(r"\bprintExcelPayload\s*\("),
+}
+PRINT_PY_CALLS = {"render_doctype_voucher", "render_schema_template", "render_excel_print_template",
+                  "_build_merged_voucher_and_invoice_pdf", "get_print", "get_pdf"}
+
+
+def _print_sites(root: Path, files: list[Path]) -> list[dict[str, Any]]:
+    """Return review locations only. Do not copy names, payloads, URLs or template contents."""
+    sites = []
+    for path in sorted(files):
+        relative = path.relative_to(root)
+        if "tests" in relative.parts or path.name.startswith("test_") or path.suffix not in (".js", ".py"):
+            continue
+        text = path.read_text(encoding="utf-8-sig")
+        if path.suffix == ".js":
+            for line, source in enumerate(text.splitlines(), 1):
+                if source.lstrip().startswith(("//", "*")):
+                    continue
+                for kind, marker in PRINT_JS_MARKERS.items():
+                    for _match in marker.finditer(source):
+                        sites.append({"path": relative.as_posix(), "kind": kind, "line": line})
+            continue
+        if not any(key in text for key in (*PRINT_PY_CALLS, "print_area", "print_title_rows")):
+            continue
+        for node in ast.walk(ast.parse(text, filename=str(relative))):
+            if isinstance(node, ast.Call):
+                kind = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if kind not in PRINT_PY_CALLS:
+                    continue
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and node.attr in {"print_area", "print_title_rows"}:
+                kind = node.attr
+            else:
+                continue
+            sites.append({"path": relative.as_posix(), "kind": kind, "line": node.lineno})
+    return sorted(sites, key=lambda row: (row["path"], row["line"], row["kind"]))
+
+
 def source_inventory(root: Path, *, tracked_only: bool = False) -> dict[str, Any]:
     """Index source declarations without importing the app, contacting a site or copying records."""
     if tracked_only:
@@ -116,7 +158,7 @@ def source_inventory(root: Path, *, tracked_only: bool = False) -> dict[str, Any
         ("custom", "*.json"), ("fixtures", "*.json"), ("www", "*.html")
     ) for path in files if path.is_relative_to(root / folder) and path.match(pattern))
     return {"schema_version": 1, "scope": "source_only", "surfaces": surfaces,
-            "hooks": hooks, "extensions": extensions, "rpc": rpc}
+            "hooks": hooks, "extensions": extensions, "rpc": rpc, "print_sites": _print_sites(root, files)}
 
 
 def build_catalog(css: str, js: str, reuse_doc: str = "") -> dict[str, Any]:

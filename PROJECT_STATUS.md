@@ -15,9 +15,25 @@
 | R5 | TESTING | R4 后 P01–P08，逐开关核对原生单据链、部分收货、退货和计价 |
 | R6 | TESTING | R4 后 P09–P15、P21–P22，凭证、支付、对账、月结、反审核与导出一致 |
 | R7 | UNVERIFIED | R4 后 P16–P20、P23–P26，先锁合成样本，对比两套算薪、物业及合规 |
-| R8 | UNVERIFIED | R3 后 P27–P29 和下表所有扩展面，核对动态增量和未入菜单的直达页面 |
+| R8 | TESTING | P28 首批与 P17 历史输出已分支验证。按 `print_sites` 核查其他打印出口、权限与纸张，再复核 P27、P29 和未入菜单的页面 |
 | R9 | UNVERIFIED | 各批持续采样。仅在依赖、功能等价、资源差值和回退有证据后清理 |
 | R10 | BLOCKED | 逐项复测、确认无未解释差异、交付前后图及发布回退演练。生产另批 |
+
+### 自定义打印全量重构 · 第六轮 · 2027-01-01
+
+**状态为分批测试，未合并和部署。** 打印覆盖工作室、原生打印、各业务页、版本、权限、Excel、PDF、附件、计次与实体输出。静态清单新增 `print_sites`，当前审计分支的 16 个源文件共 49 处调用或配置候选，按位置跟踪，不折算成已完成百分比。
+
+| 编号与范围 | 本轮结果 | 下一项核验 |
+|---|---|---|
+| PRN01 [#187](https://github.com/ashanzzz/erpnext16-ashan/pull/187) 工作室 | 先查模板，按需进入设计，选择单据时再取近期记录。五档宽度实测 | 确认首屏顺序、长列表、键盘与深色主题。先评审 #185、#186 |
+| PRN02 [#185](https://github.com/ashanzzz/erpnext16-ashan/pull/185) 引擎、[#190](https://github.com/ashanzzz/erpnext16-ashan/pull/190) 备用打印 | 修正大写分位、有效零、整单和分页来源。补入无业务数据的出厂版式。23 行 Chromium PDF 为 11、11、1 | 复核折扣、负数、真实税差、超长行、打印驱动与纸张边界。不自动分摊差额 |
+| PRN03 [#186](https://github.com/ashanzzz/erpnext16-ashan/pull/186) 授权与版本 | 六个临时账号、两家公司，临时模板完成 Excel 导入、版本、JSON 备份恢复和删除后回滚 | 复核原生 DocType 直达、模板公司变更、岗位打印授权和四张测试站未绑定薪资模板。未自动补权或绑定 |
+| PRN04 [#188](https://github.com/ashanzzz/erpnext16-ashan/pull/188) 整算与发票 | 合并前校验页数，使用实际纸张与边距，保留发票原件页面。依赖 #185 | 核对同页数不同版本、重试与审计、实际纸张、附件失败和并发计次 |
+| PRN05 [#189](https://github.com/ashanzzz/erpnext16-ashan/pull/189) 旧薪酬 | 两主体同月历史快照、打印数据与 Excel 隔离通过。缺旧字段时保护未核算账期 | 对照实际历史样本、两家签收单与信封、打印授权、薪资导出辅助列。禁止猜测旧新字段关系 |
+| PRN06 业务独立出口 | 已定位原生采购与电汇、采购发票清单、两家薪资工作台、物业、租赁、工作餐等独立出口 | 逐项对照原始模板、授权、公司、计量单位、总额与页码。尚未整体验收 |
+| PRN07 报表和原生入口 | 15 个报表及原生 Form、List 和 Print Format 保持独立验收 | 用户角色、批量选单、实际站点 Print Format、导出与附件权限逐项核实 |
+
+关联修复见 #180 `fbea8a8`、#183 `10f3dba`。先 #179，再 #183，再 #180，避免新界面在旧服务上缺少动作标志。完整证据见[第六轮审计](docs/ai/NATIVE_R0_AUDIT.md)。
 
 ### 月结岗位 A02 · 第五轮 · 2027-01-01
 
@@ -75,7 +91,7 @@
 | P14 | R6 | `qifu-billing-workbench` | 3 | 保留共享列布局，祺富账户、金额及期间独立对账 | TESTING #175 |
 | P15 | R6 | `jizhong-billing-workbench` | 3 | 保留共享列布局，吉众账户、金额及期间独立对账 | TESTING #175 |
 | P16 | R7 | `employee-salary-workbench` | 3 | 比对档案表单、旧路由和公司范围 | SMOKE |
-| P17 | R7 | `payroll-settlement-workbench` | 3 | 比对旧月结入口、锁定和历史快照 | FAILED |
+| P17 | R7 | `payroll-settlement-workbench` | 3 | 已发放快照优先。缺少旧字段时停止测算及空白输出，正式核算仍走各公司工作台 | TESTING #189 |
 | P18 | R7 | `qifu-hr-salary-workbench` | 3 | 保留祺富独立表单，核对实发、双账期与凭证 | SMOKE |
 | P19 | R7 | `jizhong-hr-salary-workbench` | 3 | 保留吉众独立表单，核对工时、倒休、反推和配钞 | SMOKE |
 | P20 | R7 | `meal-settlement-workbench` | 4 | 保留就餐月结，核对来源和重复归集 | SMOKE |
@@ -86,10 +102,10 @@
 | P25 | R7 | `special-equipment-center` | 3 | 扩展设备档案，核对检验、证照历史与到期 | SMOKE |
 | P26 | R7 | `environmental-management` | 3 | 扩展环保档案，核对检测异常和费用 | SMOKE |
 | P27 | R3/R8 | `permission-center` | 1 | 保留有效权限预览，核对模拟与实际、审计及管理员保护 | TESTING |
-| P28 | R8 | `print-template-studio` | 2 | 比对 Print Format，核对模板版本、分页、金额及预览 | SMOKE |
+| P28 | R8 | `print-template-studio` | 2 | PRN01–07 跟踪模板、预览、历史、附件、纸张及独立出口 | TESTING #185–190 |
 | P29 | R8 | `ui-studio` | 2 | 区分设计样板和官方组件示例，核对管理权限与按需加载 | SMOKE |
 
-[第二轮测试证据与回退](docs/ai/NATIVE_R0_AUDIT.md) 包括合成账套、角色组合、安装差异及 [#175 账单工具栏](https://github.com/ashanzzz/erpnext16-ashan/pull/175)。P08、P12 在手工补齐测试元数据后首屏恢复，仍未通过空站安装。P17 依赖七个历史列。P23 在输入有效合成费率后恢复。B01 等待确认无整算单支出的展示范围。
+[第二轮测试证据与回退](docs/ai/NATIVE_R0_AUDIT.md) 包括合成账套、角色组合、安装差异及 [#175 账单工具栏](https://github.com/ashanzzz/erpnext16-ashan/pull/175)。P08、P12 在手工补齐测试元数据后首屏恢复，仍未通过空站安装。P17 重算依赖七个历史列，#189 已将锁定快照读取与重算分开。P23 在输入有效合成费率后恢复。B01 等待确认无整算单支出的展示范围。
 
 ### 跨页面工作清单
 
