@@ -8,102 +8,76 @@
     min-height: calc(100vh - 60px);
 }
 
-/* 顶部控制栏 */
-.meal-top-bar {
+#meal-desk {
+    background: var(--ashan-surface);
+    color: var(--ashan-text);
+    padding: var(--ashan-space-3);
+    min-height: 0;
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    padding: 10px 16px;
-    margin-bottom: 16px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-    flex-wrap: wrap;
-    gap: 12px;
+    flex-direction: column;
+    height: calc(100dvh - 5rem);
+    --ashan-control-height: 2.75rem;
+    gap: var(--ashan-space-3);
+}
+#meal-desk :is(.meal-tools,.meal-totals) { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ashan-space-2); }
+#meal-desk #mount-save-indicator { margin-right: auto; }
+#meal-desk #meal-reload[hidden] { display: none; }
+#meal-desk .meal-totals[hidden], #meal-desk .meal-table-wrap[hidden] { display: none; }
+#meal-desk .ashan-save-indicator { background: transparent; border: none; min-width: 0; padding: 0; color: var(--ashan-text-muted); }
+#meal-desk .ashan-save-indicator .indicator-dot { display: none; }
+#meal-desk .ashan-save-indicator.state-error { color: var(--ashan-color-red-700); }
+#meal-desk .meal-tools > .btn, #meal-desk summary, #meal-desk .meal-menu .btn {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem !important;
+    padding-inline: var(--ashan-space-3); cursor: pointer;
+}
+#meal-desk details { position: relative; }
+#meal-desk summary { list-style: none; gap: var(--ashan-space-2); border-radius: var(--ashan-radius-sm); }
+#meal-desk summary::after { content: ""; width: .4rem; height: .4rem; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+#meal-desk summary:hover, #meal-desk details[open] summary { background: var(--ashan-surface-muted); }
+#meal-desk .meal-menu { position: absolute; z-index: 45; top: 100%; right: 0; min-width: 12rem; padding: var(--ashan-space-3); display: grid; gap: var(--ashan-space-2); background: var(--ashan-surface); border: 1px solid var(--ashan-border); border-radius: var(--ashan-radius-md); }
+#meal-desk .meal-totals { justify-content: space-between; border-top: 1px solid var(--ashan-border); padding-top: var(--ashan-space-2); font-variant-numeric: tabular-nums; }
+#meal-desk .meal-totals > div { display: flex; flex-wrap: wrap; gap: var(--ashan-space-2); align-items: baseline; }
+#meal-desk .meal-totals strong { font-size: var(--ashan-font-size-section-title); font-weight: 600; }
+#meal-desk .meal-totals > div span, #meal-desk small { color: var(--ashan-text-muted); }
+#meal-desk .meal-table-wrap { max-height: none; overflow: auto; min-height: 0; flex: 1; }
+#meal-desk .meal-table { table-layout: auto !important; border-collapse: separate; border-spacing: 0; }
+#meal-desk .meal-table col:first-child { width: 13%; }
+#meal-desk .meal-table col:nth-child(2) { width: 9%; }
+#meal-desk .meal-table col:nth-child(3) { width: 12%; }
+#meal-desk .meal-table col:nth-child(4) { width: 8%; }
+#meal-desk .meal-table col:nth-child(5) { width: 12%; }
+#meal-desk .meal-table col:last-child { width: 16%; }
+#meal-desk .meal-table :is(th,td) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#meal-desk .meal-table :is(th,td):is(:first-child,:last-child) { text-align: left; }
+#meal-desk .meal-table :is(td,th):nth-child(n+2):nth-child(-n+4) { text-align: center; }
+#meal-desk .meal-table small { display: block; }
+#meal-desk .meal-table :is(th,tfoot td) { position: sticky; z-index: 2; background: var(--ashan-surface-muted); }
+#meal-desk .meal-table th { top: 0; }
+#meal-desk .meal-table tfoot td { bottom: 0; }
+#meal-desk .meal-table input { width: 100%; min-width: 2.75rem; min-height: 2.75rem; background: transparent; border: 1px solid transparent; color: var(--ashan-text); font-weight: 500; padding-inline: var(--ashan-space-1); font-variant-numeric: tabular-nums; }
+#meal-desk .meal-table tbody td:has(input:enabled) { padding-block: 0 !important; }
+#meal-desk .meal-table input:not(:disabled) { border-radius: 0; border-bottom-color: var(--ashan-border-strong); }
+#meal-desk .meal-table tbody td:has(input:enabled):hover { background: var(--ashan-surface-muted); }
+#meal-desk .meal-table input:hover:not(:disabled) { border-color: var(--ashan-border-strong); }
+#meal-desk :is(input,button,summary):focus-visible { outline: 2px solid var(--ashan-color-blue-700); outline-offset: -2px; }
+#meal-desk .meal-table tr:focus-within td { background: var(--ashan-surface-muted); }
+#meal-desk .meal-table input:focus:not(:disabled) { background: var(--ashan-surface); }
+@media (max-width: 60rem) {
+    #meal-desk { height: auto; padding: var(--ashan-space-2); }
+    #meal-desk .meal-table-wrap { flex: auto; max-height: none; }
+    #meal-desk .meal-table, #meal-desk .meal-table tbody { display: block; }
+    #meal-desk .meal-table :is(thead,tfoot,colgroup) { display: none; }
+    #meal-desk .meal-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border-block-start: 1px solid var(--ashan-border); }
+    #meal-desk .meal-table tr td { height: auto !important; min-height: 2.75rem; overflow: visible; display: flex; align-items: center; justify-content: space-between; gap: var(--ashan-space-1); flex-wrap: wrap; }
+    #meal-desk .meal-table td[data-label]::before { content: attr(data-label); color: var(--ashan-text-muted); }
+    #meal-desk .meal-table td:is(:first-child,:last-child,:nth-child(4)) { grid-column: 1/-1; }
+    #meal-desk .meal-table input:not(:disabled) { max-width: 6rem; background: var(--ashan-surface-muted); border-radius: var(--ashan-radius-sm); }
+    #meal-desk .meal-table input.inp-remark:not(:disabled) { max-width: 75%; }
+    #meal-desk .meal-totals > div { flex-basis: 100%; }
+    #meal-desk .meal-tools, #meal-desk .meal-totals { position: relative; }
+    #meal-desk details { position: static; }
 }
 
-.meal-bar-left, .meal-bar-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-/* 标题与胶囊 */
-.meal-page-title {
-    font-size: 16px;
-    font-weight: 700;
-    color: #0f172a;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-right: 6px;
-}
-
-/* 基准单价控制区 (带显式保存并应用按钮) */
-.meal-price-control-box {
-    display: inline-flex;
-    align-items: center;
-    background: #f8fafc;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    padding: 3px 6px;
-    gap: 6px;
-    font-size: 12px;
-    color: #475569;
-}
-
-.meal-price-control-box .meal-price-label {
-    font-weight: 600;
-    color: #334155;
-}
-
-.meal-price-input-wrap {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-}
-
-.inp-base-price {
-    width: 60px;
-    padding: 2px 4px;
-    border: 1.5px solid #94a3b8;
-    border-radius: 4px;
-    text-align: center;
-    font-weight: 800;
-    color: #0f172a;
-    background: #ffffff;
-    outline: none;
-    transition: all 0.15s ease;
-}
-
-.inp-base-price:focus {
-    border-color: #2563eb;
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
-}
-
-.btn-apply-base-price {
-    background: #2563eb;
-    color: #ffffff;
-    border: none;
-    border-radius: 5px;
-    padding: 3px 8px;
-    font-size: 11.5px;
-    font-weight: 700;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    transition: all 0.15s ease;
-}
-
-.btn-apply-base-price:hover {
-    background: #1d4ed8;
-    box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);
-}
-
-/* 右侧操作按钮 */
 .btn-meal-primary {
     background: #2563eb;
     color: #ffffff;
@@ -116,7 +90,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: all 0.15s ease;
 }
 .btn-meal-primary:hover {
     background: #1d4ed8;
@@ -134,7 +107,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: all 0.15s ease;
 }
 .btn-meal-outline:hover {
     background: #f8fafc;
@@ -154,7 +126,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: all 0.15s ease;
 }
 .btn-meal-danger:hover {
     background: #fef2f2;
@@ -162,57 +133,6 @@
 }
 
 /* KPI 统计卡片栅格 */
-.meal-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 14px;
-    margin-bottom: 16px;
-}
-
-.meal-kpi-card {
-    background: #ffffff;
-    border-radius: 6px;
-    padding: 12px 16px;
-    border: 1px solid #e2e8f0;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    transition: all 0.2s ease;
-}
-.meal-kpi-card:hover {
-    border-color: #cbd5e1;
-    box-shadow: 0 2px 4px rgba(15, 23, 42, 0.05);
-}
-
-.meal-kpi-label {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #64748b;
-    margin-bottom: 6px;
-}
-
-.meal-kpi-count {
-    font-size: 22px;
-    font-weight: 800;
-    color: #0f172a;
-    margin-bottom: 4px;
-}
-
-.meal-kpi-amount {
-    font-size: 13px;
-    color: #475569;
-    font-weight: 500;
-}
-.meal-kpi-amount strong {
-    color: #0f172a;
-    font-size: 14px;
-}
-
-/* 每日明细录入表格卡片 */
 .meal-table-card {
     background: #ffffff;
     border: 1px solid #e2e8f0;
@@ -273,7 +193,6 @@
     font-weight: 700;
     color: #0f172a;
     outline: none;
-    transition: all 0.15s ease;
 }
 
 .meal-input-count:focus {
