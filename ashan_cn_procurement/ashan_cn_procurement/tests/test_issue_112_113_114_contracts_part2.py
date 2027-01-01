@@ -493,6 +493,10 @@ const progress = ["Pending", "Partially Ordered", "Ordered", "Partially Received
     status => inst.format_doc_status("Material Request", status, 1, {{}})
 );
 const idle = actions();
+const clean = !barHtml.includes("mr-clear-filters") && !barHtml.includes("点击申请单号");
+inst.filters.item_to_mr.item_code = "QA";
+actions();
+const filtered = barHtml.includes("mr-clear-filters");
 inst.selected_map.set("MR-1", {{ docstatus: 0, status: "Draft" }});
 const draft = actions();
 inst.selected_map.set("MR-2", {{ docstatus: 1 }});
@@ -501,9 +505,11 @@ inst.capabilities.item_to_mr = {{ can_create: true }};
 const limited = actions();
 inst.capabilities.item_to_mr = {{ can_create: false }};
 const readonly = actions();
-console.log(JSON.stringify({{bindCalled, earlyBinds, idle, draft, mixed, limited, readonly, initial, preserved, progress}}));
+const readonlyClear = barHtml.includes("mr-clear-filters");
+console.log(JSON.stringify({{bindCalled, earlyBinds, idle, draft, mixed, limited, readonly, initial, preserved, progress, clean, filtered, readonlyClear}}));
 """
         res = _run_node(node_script)
+        self.assertTrue(res["clean"] and res["filtered"] and res["readonlyClear"])
         self.assertEqual(res["initial"], "submitted")
         self.assertEqual(res["preserved"], "draft")
         for html, label in zip(res["progress"], ("未下单", "部分下单", "已下单", "部分收货", "已收货", "已停止"), strict=True):

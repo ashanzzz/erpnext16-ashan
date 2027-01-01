@@ -376,6 +376,16 @@ class ProcurementOrderPickerCenter {
             self.refresh_all();
         });
 
+        this.$body.on("click.procurement_picker", "#mr-clear-filters", function () {
+            if (self.active_stage !== "item_to_mr") return;
+            clearTimeout(self._debounce_timer);
+            Object.assign(self.filters.item_to_mr, { mr_name: "", item_code: "", request_progress: "" });
+            self.$body.find("#mr-search-number, #mr-search-item, #mr-progress").val("");
+            if (self.selected_map.size) self.clear_selection();
+            self.$body.find("#mr-search-number").trigger("focus");
+            self.load_table_data();
+        });
+
         // Unlock Button Click
         this.$body.on("click.procurement_picker", "#picker-unlock-btn", function () {
             self.locked_company = null;
@@ -961,7 +971,12 @@ class ProcurementOrderPickerCenter {
         const self = this;
         $bar.find(".picker-filter-input").on("change input", function () {
             const key = $(this).attr("data-filter");
-            self.filters[stage][key] = $(this).val();
+            if (stage === "item_to_mr") {
+                if (self.filters[stage][key] === this.value) return;
+                if (self.selected_map.size) self.clear_selection();
+                self._table_request_id = (self._table_request_id || 0) + 1;
+            }
+            self.filters[stage][key] = this.value;
             self.debounce_reload();
         });
 
@@ -1141,8 +1156,8 @@ class ProcurementOrderPickerCenter {
                 ths += `
                     <th class="picker-col-docname col-w-docname">申请单号</th>
                     <th class="picker-col-date col-w-date cell-center">申请日期</th>
-                    <th class="picker-col-status col-w-status cell-center" title="整张申请单的下单与收货状态">申请进度</th>
-                    <th class="picker-col-doc-details col-w-fluid">单据明细</th>
+                    <th class="picker-col-status cell-center" title="整张申请单的下单与收货状态">申请进度</th>
+                    <th class="picker-col-doc-details picker-col-name col-w-fluid">单据明细</th>
                     <th class="picker-col-item-count col-w-item-count cell-center">物料项数</th>
                     <th class="picker-col-qty-val col-w-qty cell-right">总数量</th>
                     <th class="picker-col-money col-w-money cell-right">单据总额</th>
@@ -1522,20 +1537,34 @@ class ProcurementOrderPickerCenter {
         AshanUI.keyedTable.bindWheelScroll($scroll[0], thead_el);
     }
 
+    request_filter_action() {
+        return this.has_request_filters()
+            ? '<button type="button" class="picker-btn-secondary" id="mr-clear-filters">清除筛选</button>'
+            : "";
+    }
+
+    has_request_filters() {
+        const filters = this.filters.item_to_mr;
+        return Boolean(filters.mr_name || filters.item_code || filters.request_progress);
+    }
+
     render_table_rows() {
         const $tbody = this.$body.find("#picker-table-tbody");
         if (!$tbody.length) return;
         const scrollEl = this.$body.find("#picker-main-table-scroll")[0];
 
         const col_span = this.$body.find("#picker-table-thead th").length || 10;
-        const empty_title = this.active_stage === "item_to_mr" ? "暂无符合条件的物料申请单据" : "暂无符合条件的单据记录";
-        const empty_desc = "请检查公司范围和筛选条件";
+        const request = this.active_stage === "item_to_mr";
+        const filtered = request && this.has_request_filters();
+        const empty_title = request
+            ? (filtered ? "没有匹配的申请" : "暂无物料申请")
+            : "暂无符合条件的单据记录";
         const empty_html = `
             <tr>
                 <td colspan="${col_span}" class="si-empty-box picker-empty-box ashan-empty-cell">
                     <div class="ashan-empty-state-inner">
                         <div class="si-empty-title">${empty_title}</div>
-                        <div class="si-empty-desc">${empty_desc}</div>
+                        ${request ? "" : '<div class="si-empty-desc">请检查公司范围和筛选条件</div>'}
                     </div>
                 </td>
             </tr>
@@ -1544,7 +1573,7 @@ class ProcurementOrderPickerCenter {
         if (!this.table_data || this.table_data.length === 0) {
             AshanUI.keyedTable.reconcileBody($tbody[0], [], {
                 scrollEl,
-                emptyKey: `${this.active_stage}|${col_span}`,
+                emptyKey: `${this.active_stage}|${col_span}|${filtered}`,
                 emptyHtml: empty_html,
             });
             return;
@@ -2558,7 +2587,7 @@ class ProcurementOrderPickerCenter {
                     ${view_switch_html}
                     <span class="ashan-status-badge ashan-status-gray">只读查看</span>
                 </div>
-                <div class="picker-readonly-note">当前账号可查看单据，但不能执行本阶段业务操作。</div>
+                ${stage === "item_to_mr" ? this.request_filter_action() : '<div class="picker-readonly-note">当前账号可查看单据，但不能执行本阶段业务操作。</div>'}
             `);
             return;
         }
@@ -2572,7 +2601,7 @@ class ProcurementOrderPickerCenter {
             const html = `
                 <div class="picker-summary-text">
                     ${view_switch_html}
-                    ${sel_count ? `<span role="status">已选 ${sel_count} ${count_unit}</span>` : `<span class="text-muted">点击申请单号查看关联单据</span>`}
+                    ${sel_count ? `<span role="status">已选 ${sel_count} ${count_unit}</span>` : this.request_filter_action()}
                 </div>
                 <div class="picker-btn-group">
                     ${sel_count ? `<button type="button" class="picker-btn-secondary" id="picker-clear-sel-btn">清空选择</button>` : ""}
