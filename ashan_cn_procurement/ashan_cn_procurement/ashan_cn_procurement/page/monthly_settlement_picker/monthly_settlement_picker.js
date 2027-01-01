@@ -31,6 +31,7 @@ frappe.pages["monthly-settlement-picker"].on_page_hide = function (wrapper) {
     const picker = wrapper && wrapper.monthly_picker;
     if (picker) {
         picker._skipInitialShow = false;
+        picker._table_request_id = (picker._table_request_id || 0) + 1;
         if (picker._search_timer) {
             clearTimeout(picker._search_timer);
             picker._search_timer = null;
@@ -51,7 +52,7 @@ class MonthlySettlementPicker {
         this._user_selected_match_status = false;
         this.selected_items = new Set();
         this.cached_rows = [];
-        this.kpis = {};
+        this.kpis = { receipt_only: true };
 
         this.init();
     }
@@ -79,7 +80,7 @@ class MonthlySettlementPicker {
                 <!-- Top Header (Unified Unboxed Standard) -->
                 <div class="picker-top-bar ashan-clean-title-bar">
                     <div class="picker-title-group">
-                        <h2>月结补录</h2>
+                        <h2 id="monthly-page-title">月结补录</h2>
                     </div>
                 </div>
 
@@ -124,7 +125,8 @@ class MonthlySettlementPicker {
                     </div>
                     <div class="picker-btn-group">
                         <button type="button" class="picker-btn-secondary monthly-selection ashan-hidden" id="monthly-clear-sel-btn">清空选择</button>
-                        <button type="button" class="picker-btn-primary" id="monthly-open-create-modal-btn">补录月结采购</button>
+                        <button type="button" class="picker-btn-secondary ashan-hidden" id="monthly-open-invoices">查看采购发票</button>
+                        <button type="button" class="picker-btn-primary ashan-hidden" id="monthly-open-create-modal-btn">补录月结采购</button>
                     </div>
                 </div>
 
@@ -150,6 +152,7 @@ class MonthlySettlementPicker {
             </div>
         `;
         $(this.page.body).html(html);
+        this.apply_access(null);
         if (this.view_mode === "detail") {
             this.render_detail_view();
         } else {
@@ -262,6 +265,12 @@ class MonthlySettlementPicker {
             self.update_selection_summary();
         });
 
+        $(this.page.body).find("#monthly-open-invoices").on("click", () => {
+            if (!this.can_manage_invoicing()) return;
+            const route = AshanUI.resolveProcurementRoute("pr_to_pi");
+            if (route.length) frappe.set_route(...route);
+        });
+
         // Open create modal
         $("#monthly-open-create-modal-btn").on("click", function () {
             self.open_create_monthly_receipt_modal();
@@ -317,6 +326,7 @@ class MonthlySettlementPicker {
             match_status: this.match_status,
         };
         $("#monthly-filter-bar input[data-filter]").each(function () {
+            if (this.disabled) return;
             const k = $(this).data("filter");
             const v = $(this).val().trim();
             if (v) filters[k] = v;
@@ -337,31 +347,61 @@ class MonthlySettlementPicker {
             return;
         }
         if (this._user_selected_match_status) return;
-        const pendingCount = Number(this.kpis?.pending_item_count || 0);
-        this.match_status = pendingCount > 0 ? "pending" : "all";
+        this.match_status = this.kpis.has_pending_receipts ? "pending" : "all";
         this.sync_status_btn_ui();
     }
 
-    async refresh_all() {
-        await this.load_kpis();
-        this.auto_adapt_default_match_status();
-        await this.load_table_data();
+    apply_access(access) {
+        this.kpis = {
+            receipt_only: access?.receipt_only !== false,
+            can_create_receipt: access?.can_create_receipt === true,
+            can_invoice: access?.can_invoice === true,
+            can_auto_invoice: access?.can_auto_invoice === true,
+            can_auto_issue_stock: access?.can_auto_issue_stock === true,
+            has_pending_receipts: access?.has_pending_receipts === true,
+        };
+        const restricted = this.receipt_only();
+        const $page = $(this.page.body);
+        const financeOnly = this.can_manage_invoicing() && !this.can_create_receipt();
+        $page.find("#monthly-page-title").text(restricted && access ? "月结收货明细" : financeOnly ? "月结发票核对" : "月结补录");
+        $page.find("#monthly-open-invoices").toggleClass("ashan-hidden", !this.can_manage_invoicing());
+        $page.find("#monthly-open-create-modal-btn").toggleClass("ashan-hidden", !this.can_create_receipt());
+        $page.find("#monthly-invoicing-filter-group").toggleClass("ashan-hidden", !this.can_manage_invoicing());
+        $page.find("#monthly-search-supplier, #monthly-search-owner").prop("disabled", restricted)
+            .closest(".picker-filter-group").toggleClass("ashan-hidden", restricted);
+        if (restricted) $page.find("#monthly-search-supplier, #monthly-search-owner").val("");
+        $page.find(".picker-view-switch-group").toggleClass("ashan-hidden", restricted);
+        if (restricted && access) this.view_mode = "detail";
+        $page.find(".picker-view-btn").removeClass("active").filter(`[data-mode="${this.view_mode}"]`).addClass("active");
+        if (access && !this.can_manage_invoicing()) {
+            this.match_status = "all";
+            this._user_selected_match_status = false;
+        }
     }
 
-    async load_kpis() {
+    clear_results(message) {
+        this.selected_items.clear();
+        this.cached_rows = [];
+        this.apply_access(null);
+        this.render_table();
+        $(this.page.body).find("#monthly-table-tbody .picker-empty-text").text(message);
+    }
+
+    async refresh_all() {
+        const request = this._table_request_id = (this._table_request_id || 0) + 1;
+        this.clear_results("正在加载收货信息…");
         try {
-            const r = await frappe.call({
+            const { message } = await frappe.call({
                 method: "ashan_cn_procurement.services.monthly_settlement_service.get_monthly_settlement_overview_kpis",
                 args: { company: this.active_company },
             });
-            if (r.message) {
-                this.kpis = r.message;
-                const pending = this.kpis.pending_item_count || 0;
-                const unbilled = this.fmt_money(this.kpis.pending_unbilled_amount || 0);
-                $("#monthly-total-summary-badge").text(`待开票: ${pending} 笔 | 金额: ${unbilled}`);
-            }
-        } catch (e) {
-            console.error("Failed to load KPIs:", e);
+            if (request !== this._table_request_id) return;
+            if (!message?.can_read) return this.clear_results("暂无收货信息访问权限");
+            this.apply_access(message);
+            this.auto_adapt_default_match_status();
+            await this.load_table_data();
+        } catch (error) {
+            if (request === this._table_request_id) this.clear_results("收货信息加载失败，请检查权限后重试");
         }
     }
 
@@ -381,44 +421,47 @@ class MonthlySettlementPicker {
                 },
             });
             if (request_id !== this._table_request_id) return;
-            if (r.message) {
-                this.kpis.can_invoice = r.message.can_invoice === true;
-                $(this.page.body).find("#monthly-invoicing-filter-group").toggleClass("ashan-hidden", !this.kpis.can_invoice);
-                if (!this.kpis.can_invoice) this.match_status = "all";
-                this.cached_rows = r.message.rows || [];
+            if (!r.message?.can_read) return this.clear_results("暂无收货信息访问权限");
+            const previousMode = this.view_mode;
+            this.apply_access(r.message);
+            if (previousMode !== this.view_mode) {
+                this.cached_rows = [];
                 this.selected_items.clear();
-                this._pendingResetSort = true;
-                // monthly badge removed
-                if (this.view_mode === "detail") {
-                    this.render_detail_view();
-                } else {
-                    this.render_doc_view();
-                }
-                this._pendingResetSort = false;
-                this.sync_top_scrollbar_width();
-                this.update_selection_summary();
+                this.render_table();
+                return this.load_table_data();
             }
+            if (!Array.isArray(r.message.rows)) return this.clear_results("收货信息格式异常");
+            this.cached_rows = r.message.rows;
+            this.selected_items.clear();
+            this._pendingResetSort = true;
+            if (this.view_mode === "detail") {
+                this.render_detail_view();
+            } else {
+                this.render_doc_view();
+            }
+            this._pendingResetSort = false;
+            this.sync_top_scrollbar_width();
+            this.update_selection_summary();
         } catch (e) {
             if (request_id !== this._table_request_id) return;
-            console.error("Failed to load table data:", e);
+            this.clear_results("收货信息加载失败，请检查权限后重试");
         }
+    }
+
+    receipt_only() {
+        return this.kpis?.receipt_only !== false;
+    }
+
+    can_create_receipt() {
+        return !this.receipt_only() && this.kpis.can_create_receipt === true;
     }
 
     can_manage_invoicing() {
-        return this.kpis?.can_invoice === true;
+        return !this.receipt_only() && this.kpis.can_invoice === true;
     }
 
     can_auto_issue_stock() {
-        if (this.kpis && typeof this.kpis.can_auto_issue_stock === "boolean") {
-            return this.kpis.can_auto_issue_stock;
-        }
-        const canCreate = (frappe.model && typeof frappe.model.can_create === "function")
-            ? frappe.model.can_create("Stock Entry")
-            : Boolean(frappe.boot?.user?.can_create?.includes("Stock Entry"));
-        const canSubmit = (frappe.model && typeof frappe.model.can_submit === "function")
-            ? frappe.model.can_submit("Stock Entry")
-            : Boolean(frappe.boot?.user?.can_submit?.includes("Stock Entry"));
-        return Boolean(canCreate && canSubmit);
+        return this.can_create_receipt() && this.kpis.can_auto_issue_stock === true;
     }
 
     get_table_runtime() {
@@ -438,17 +481,17 @@ class MonthlySettlementPicker {
             getHeaderSpec: () => {
                 const can_invoice = self.can_manage_invoicing();
                 return {
-                    key: `${self.view_mode}|${can_invoice ? 1 : 0}`,
+                    key: `${self.view_mode}|${self.receipt_only()}|${can_invoice ? 1 : 0}`,
                     html: self.build_header_html(),
                 };
             },
             buildRowHtml: (r, idx) => (self.view_mode === "detail" ? self.build_detail_row_html(r, idx) : self.build_doc_row_html(r, idx)),
             getEmptySpec: () => {
                 const can_invoice = self.can_manage_invoicing();
-                const total_cols = self.view_mode === "detail"
+                const total_cols = self.receipt_only() ? 8 : self.view_mode === "detail"
                     ? (3 + 13 + (can_invoice ? 3 : 0))
                     : (3 + 8 + (can_invoice ? 3 : 0));
-                const msg = self.view_mode === "detail"
+                const msg = self.receipt_only() ? "未找到匹配的收货明细" : self.view_mode === "detail"
                     ? "未找到匹配的入库明细，请核对供应商和筛选条件。"
                     : "未找到匹配的补录单据，请核对供应商和筛选条件。";
                 return {
@@ -481,6 +524,15 @@ class MonthlySettlementPicker {
     }
 
     build_header_html() {
+        if (this.receipt_only()) {
+            return `<tr><th class="picker-col-company col-w-company-badge">所属公司</th>
+                <th class="picker-col-docname col-w-docname">入库单号</th>
+                <th class="picker-col-date col-w-date">入库日期</th>
+                <th class="picker-col-item-code col-w-item-code">物料代码</th>
+                <th class="picker-col-name col-w-fluid">物料名称</th>
+                <th class="picker-col-qty-val col-w-qty">收货数量</th>
+                <th class="picker-col-uom col-w-uom">单位</th><th class="picker-col-warehouse">收货仓库</th></tr>`;
+        }
         const can_invoice = this.can_manage_invoicing();
         let ths = `
             <th class="picker-col-sticky-1">#</th>
@@ -537,6 +589,13 @@ class MonthlySettlementPicker {
 
     build_detail_row_html(r, idx) {
         const esc = frappe.utils.escape_html;
+        if (this.receipt_only()) {
+            return `<tr><td>${AshanUI.formatCompanyShort(r.company).html}</td>
+                <td>${esc(r.pr_name)}</td><td>${esc(r.posting_date)}</td>
+                <td>${esc(r.item_code)}</td><td>${esc(r.item_name)}</td>
+                <td class="picker-qty-cell">${esc(String(r.qty))}</td>
+                <td>${esc(r.uom)}</td><td>${esc(r.warehouse || "—")}</td></tr>`;
+        }
         const can_invoice = this.can_manage_invoicing();
         const is_checked = this.selected_items.has(r.pri_name) ? "checked" : "";
         const compMeta = window.AshanUI?.formatCompanyShort
@@ -590,6 +649,7 @@ class MonthlySettlementPicker {
     }
 
     build_doc_row_html(r, idx) {
+        if (this.receipt_only()) return this.build_detail_row_html(r, idx);
         const esc = frappe.utils.escape_html;
         const can_invoice = this.can_manage_invoicing();
         const is_checked = this.selected_items.has(r.pr_name) ? "checked" : "";
@@ -642,6 +702,9 @@ class MonthlySettlementPicker {
     build_footer_spec(rows) {
         const list = rows || [];
         if (!list.length) return { key: "__EMPTY__", html: "" };
+        if (this.receipt_only()) {
+            return { key: `received|${list.length}`, html: `<tr><td colspan="8">当前收货明细共 ${list.length} 行</td></tr>` };
+        }
         const can_invoice = this.can_manage_invoicing();
         const prefix_cols = 3;
 
@@ -702,6 +765,11 @@ class MonthlySettlementPicker {
         };
     }
     update_selection_summary() {
+        if (this.receipt_only()) {
+            $(this.page.body).find(".monthly-selection, #monthly-unbilled-summary").addClass("ashan-hidden");
+            $(this.page.body).find("#monthly-selected-amount, #monthly-selected-unbilled, #monthly-selected-count").empty();
+            return;
+        }
         const detail = this.view_mode === "detail";
         const can_invoice = this.can_manage_invoicing();
         let count = 0;
@@ -742,6 +810,7 @@ class MonthlySettlementPicker {
 
     open_create_monthly_receipt_modal() {
         const self = this;
+        if (!this.can_create_receipt()) return;
         if (!self.companies.length) {
             frappe.msgprint(__("暂无可用公司，请刷新后重试。"));
             return;
@@ -811,10 +880,12 @@ class MonthlySettlementPicker {
                         <span><strong>即入即出（自动全部出库）</strong>：月结入库过账后，库存物料同步生成材料出库单并完成全部出库</span>
                     </label>
                     ` : ""}
+                    ${self.kpis.can_auto_invoice ? `
                     <label class="ashan-smart-toggle-box" id="modal-monthly-no-invoice-wrap">
                         <input type="checkbox" id="modal-monthly-no-invoice-supplier" />
                         <span><strong>无票供应商</strong>：入库提交后自动生成入库同日、供应商为「无票供应商」、税率 0% 的无票采购发票</span>
                     </label>
+                    ` : ""}
                 </div>
 
                 <!-- Section 2: Items Details Table (The Integrated Sheet & Ledger) -->
@@ -1009,6 +1080,7 @@ class MonthlySettlementPicker {
     }
 
     async submit_create_monthly_receipt(dialog) {
+        if (!this.can_create_receipt()) return;
         const $wrap = dialog.$wrapper;
         const company = $wrap.find("#modal-monthly-company").val();
         const no_invoice_supplier = $wrap.find("#modal-monthly-no-invoice-supplier").is(":checked") ? 1 : 0;
@@ -1120,7 +1192,7 @@ class MonthlySettlementPicker {
     // =========================================================================
 
     async show_doc_detail_modal(doctype, name, nav_stack = []) {
-        if (!doctype || !name) return;
+        if (!doctype || !name || this.receipt_only()) return;
         const self = this;
         return AshanUI.openDocumentWorkspaceDrawer({
             doctype,

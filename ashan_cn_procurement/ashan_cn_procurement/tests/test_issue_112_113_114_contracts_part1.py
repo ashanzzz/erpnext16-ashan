@@ -1034,7 +1034,7 @@ inst.fmt_money = (v) => "¥ " + Number(v || 0).toFixed(2);
 inst.page = {{ body: {{}} }};
 const out = [];
 for (const canInv of [true, false]) {{
-  inst.kpis = {{ can_invoice: canInv }};
+  inst.kpis = {{ can_invoice: canInv, receipt_only: false }};
   for (const mode of ["doc", "detail"]) {{
     inst.view_mode = mode;
     const hdr = inst.build_header_html();
@@ -1057,9 +1057,24 @@ for (const canInv of [true, false]) {{
     out.push({{ key: mode + "|" + canInv, hdr, row, foot, emptyTotal, text, canInv, mode }});
   }}
 }}
-console.log(JSON.stringify({{ out }}));
+inst.kpis = {{ receipt_only: true, can_invoice: true, can_create_receipt: true }};
+inst.view_mode = "detail";
+const stock = {{hdr: inst.build_header_html(), row: inst.build_detail_row_html({{
+    company: "A", pr_name: "PR-1", item_code: "S1", item_name: "Steel", warehouse: "WH1", qty: 8.25,
+    supplier: "NotForReceipt", amount: 150, rate: 18.18, linked_pi_names: "PI-99", remarks: "Sensitive",
+}}, 0), foot: inst.build_footer_spec([{{qty: 8.25, amount: 150}}]).html, create: inst.can_create_receipt()}};
+console.log(JSON.stringify({{ out, stock }}));
 """
         mres = _run_node(monthly_node)
+        stock = mres["stock"]
+        self.assertFalse(stock["create"])
+        self.assertEqual(_count_html_table_cells(stock["hdr"], "th"), 8)
+        self.assertEqual(_count_html_table_cells(stock["row"], "td"), 8)
+        self.assertEqual(_count_html_table_cells(stock["foot"], "td"), 8)
+        self.assertIn("WH1", stock["row"])
+        self.assertIn("8.25", stock["row"])
+        for text in ("NotForReceipt", "金额", "单价", "开票", "¥", "PI-99", "Sensitive", "data-doctype"):
+            self.assertNotIn(text, str(stock))
         for item in mres["out"]:
             self.assertEqual(item["canInv"], "未开票金额" in item["hdr"])
             self.assertNotIn("待付金额", item["hdr"])
