@@ -7054,36 +7054,39 @@
     };
 
     AshanUI.amountToChineseUpper = function (amount) {
-        let n = Number(amount || 0);
-        if (!Number.isFinite(n)) n = 0;
-        const fraction = ["角", "分"];
-        const digit = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
-        const unit = [["元", "万", "亿"], ["", "拾", "佰", "仟"]];
-        const head = n < 0 ? "负" : "";
-        n = Math.abs(n);
-        const totalCents = Math.round(n * 100);
-        if (totalCents === 0) return "零元整";
-
-        let s = "";
-        const fen = totalCents % 10;
-        const jiao = Math.floor(totalCents / 10) % 10;
-        if (jiao > 0) s += digit[jiao] + fraction[0];
-        if (fen > 0) {
-            if (jiao === 0 && Math.floor(totalCents / 100) > 0) s += "零";
-            s += digit[fen] + fraction[1];
+        const text = String(amount ?? "").trim() || "0";
+        if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) {
+            throw new RangeError("打印金额格式无效");
         }
-        if (!s) s = "整";
-
-        let intPart = Math.floor(totalCents / 100);
-        for (let i = 0; i < unit[0].length && intPart > 0; i++) {
-            let p = "";
-            for (let j = 0; j < unit[1].length && intPart > 0; j++) {
-                p = digit[intPart % 10] + unit[1][j] + p;
-                intPart = Math.floor(intPart / 10);
+        const [whole, fraction = ""] = text.replace(/^[+-]|,/g, "").split(".");
+        const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0").slice(0, 2))
+            + (Number(fraction[2] || 0) >= 5 ? 1n : 0n);
+        if (!cents) return "零元整";
+        if (cents >= 10n ** 18n) throw new RangeError("打印金额超出大写金额范围");
+        const digits = "零壹贰叁肆伍陆柒捌玖";
+        const units = ["", "万", "亿", "万亿"];
+        const groups = (cents / 100n).toString().match(/.{1,4}(?=(?:.{4})*$)/g);
+        let yuan = "";
+        let skipped = false;
+        groups.forEach((group, i) => {
+            if (!Number(group)) {
+                skipped = true;
+                return;
             }
-            s = p.replace(/(零.)*零$/, "").replace(/^$/, "零") + unit[0][i] + s;
-        }
-        return head + s.replace(/(零.)*零元/, "元").replace(/(零.)+/g, "零").replace(/^整$/, "零元整");
+            if (yuan && (skipped || group[0] === "0")) yuan += "零";
+            skipped = false;
+            let part = "";
+            for (const [j, n] of [...group].entries()) {
+                if (n !== "0") part += digits[n] + ["", "拾", "佰", "仟"][group.length - j - 1];
+                else if (part && !part.endsWith("零")) part += "零";
+            }
+            yuan += part.replace(/零$/, "") + units[groups.length - i - 1];
+        });
+        const jiao = Number(cents / 10n % 10n);
+        const fen = Number(cents % 10n);
+        let suffix = jiao ? digits[jiao] + "角" : "";
+        if (fen) suffix += (!jiao && yuan ? "零" : "") + digits[fen] + "分";
+        return (text.startsWith("-") ? "负" : "") + (yuan ? yuan + "元" : "") + (suffix || "整");
     };
 
     AshanUI.formatPrintCountBadge = function (printCount, docstatus) {

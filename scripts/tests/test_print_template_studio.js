@@ -721,3 +721,19 @@ test("every unsaved real preview carries the selected company scope verbatim", a
     assert.equal(sentArgs.company, "");
     assert.equal(sentArgs.template_name, "Global Template");
 });
+
+
+test("legacy voucher fallback preserves the same RMB cents as the schema renderer", () => {
+    const source = fs.readFileSync(path.resolve(__dirname, "../../ashan_cn_procurement/ashan_cn_procurement/public/js/ashan_ui_kit.js"), "utf8");
+    const start = source.indexOf("AshanUI.amountToChineseUpper =");
+    const sandbox = { AshanUI: {} };
+    vm.runInNewContext(source.slice(start, source.indexOf("AshanUI.formatPrintCountBadge =", start)), sandbox);
+    const upper = sandbox.AshanUI.amountToChineseUpper;
+    for (const [amount, expected] of [[0, "零元整"], [1.05, "壹元零伍分"], [0.05, "伍分"],
+        ["1,001.01", "壹仟零壹元零壹分"], ["100010001.05", "壹亿零壹万零壹元零伍分"],
+        ["1000000000000", "壹万亿元整"], [-101.01, "负壹佰零壹元零壹分"], [2.675, "贰元陆角捌分"]]) {
+        assert.equal(upper(amount), expected);
+    }
+    assert.throws(() => upper("1,,234"));
+    assert.throws(() => upper("10000000000000000"));
+});
