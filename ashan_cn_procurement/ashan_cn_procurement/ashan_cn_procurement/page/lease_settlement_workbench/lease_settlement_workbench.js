@@ -66,157 +66,44 @@ class AnnualLeaseSettlementWorkbench {
     }
 
     init_dom() {
-        this.$container.empty();
-        const html = `
-        <div class="prop-settle-wrapper">
-            <!-- 顶部控制栏 -->
-            <div class="prop-header-bar">
-                <div class="prop-title-box">
-                    <h1 class="prop-page-title">房租与物业费年度结算与发票管理</h1>
-                    <span class="prop-status-badge status-locked" id="settle-status-badge">按年缴费 · 专票对账</span>
+        this.$container.html(`
+            <div class="lease-desk" id="lease-desk">
+                <div class="lease-line">
+                    <h2>年度对账</h2>
+                    <select id="sel-year" aria-label="结算年度">${[this.currentYear - 1, this.currentYear, this.currentYear + 1]
+                        .map(y => `<option value="${y}" ${y === this.currentYear ? "selected" : ""}>${y} 年</option>`).join("")}</select>
+                    <button class="btn btn-default" id="btn-refresh-data">刷新</button>
+                    <a class="btn btn-default lease-push" href="/desk/property-lease" target="_blank" rel="noopener">租赁档案</a>
+                    <button class="btn btn-default" id="btn-export-excel">导出 Excel</button>
+                    <button class="btn btn-primary" id="btn-preview-bills">打印对账单</button>
                 </div>
-                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                    <div class="prop-period-controls">
-                        <label style="font-size:12px; font-weight:bold; color:#475569; margin-right:4px;">结算年度:</label>
-                        <select class="prop-select-period" id="sel-year" style="font-weight:700; color:#1e293b;">
-                            ${[this.currentYear - 1, this.currentYear, this.currentYear + 1]
-                            .map(y => `<option value="${y}" ${y === this.currentYear ? "selected" : ""}>${y} 年度 (${y}.09-${y + 1}.09)</option>`)
-                            .join("")}
-                        </select>
-                        <button class="prop-btn-nav ashan-prop-refresh-btn" id="btn-refresh-data" title="刷新数据">刷新</button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- 动作按钮栏 -->
-            <div class="prop-actions-bar">
-                <button class="prop-btn prop-btn-secondary" id="btn-preview-bills">
-                    年度对账单预览/打印
-                </button>
-                <button class="prop-btn prop-btn-primary" id="btn-export-excel">
-                    导出年度台账 Excel
-                </button>
-
-                <div style="flex: 1;"></div>
-
-                <a class="prop-btn prop-btn-outline" href="/desk/property-lease" target="_blank">
-                    租赁档案维护
-                </a>
-            </div>
-
-            <!-- 计税与进项模型参数卡片 -->
-            <div class="prop-rate-inspector-card">
-                <div class="rate-inspector-header">
-                    <span class="rate-inspector-title">房租与物业费独立计税</span>
-                    <span class="rate-inspector-sub">按年度合同一次性开具数电专票 ｜ 押金独立核算 ｜ 支持全生命周期开票核销</span>
-                </div>
-                <div class="rate-inspector-grid">
-                    <div class="rate-card rate-card-lease">
-                        <div class="rate-card-header">
-                            <div class="rate-card-title">不动产房租</div>
-                            <span class="rate-tag">合同房租</span>
-                        </div>
-                        <div class="rate-card-body">
-                            <div class="rate-metric">
-                                <span class="metric-lbl">计税标准:</span>
-                                <span class="metric-val">按合同房租税率</span>
-                            </div>
-                            <div class="rate-metric">
-                                <span class="metric-lbl">发票品目:</span>
-                                <span class="metric-val">*经营租赁*房租 (304050202)</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="rate-card rate-card-lease">
-                        <div class="rate-card-header">
-                            <div class="rate-card-title">企业管理物业服务</div>
-                            <span class="rate-tag">合同物业费</span>
-                        </div>
-                        <div class="rate-card-body">
-                            <div class="rate-metric">
-                                <span class="metric-lbl">计税标准:</span>
-                                <span class="metric-val">按合同物业费税率</span>
-                            </div>
-                            <div class="rate-metric">
-                                <span class="metric-lbl">发票品目:</span>
-                                <span class="metric-val">*企业管理服务*管理费 (304080199)</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- 本年度公司房租物业总成本看板 -->
-            <div class="prop-card-section">
-                <div class="prop-section-header">
-                    <span class="sec-title">公司年度房租与物业总成本看板</span>
-                    <span class="sec-tip">按年度核算：总租金、单独物业费、押金、进项税额与发票对账状态</span>
-                </div>
-                <div class="prop-table-responsive">
-                    <table class="prop-excel-table" id="table-comp-summary">
-                        <thead>
-                            <tr>
-                                <th style="width: 190px;">公司名称</th>
-                                <th style="width: 90px; text-align: right;">承租总面积</th>
-                                <th class="text-right">年度房租</th>
-                                <th class="text-right">年度物业费</th>
-                                <th style="width: 95px; text-align: right; color:#b45309;">押金/保证金</th>
-                                <th style="width: 90px; text-align: right;">本年减免</th>
-                                <th style="text-align: right; background: #ecfdf5; color: #065f46; width: 130px;">年度场地总成本(含税)</th>
-                                <th style="text-align: right; background: #fff7ed; color: #c2410c; width: 105px;">增值税进项</th>
-                                <th style="text-align: right; background: #f8fafc; color: #334155; width: 110px;">不含税成本</th>
-                                <th style="text-align: center; width: 110px;">发票对账状态</th>
-                                <th style="text-align: center; width: 90px;">操作</th>
-                            </tr>
-                        </thead>
+                <div class="lease-scroll" role="region" aria-label="公司汇总" tabindex="0">
+                    <table class="lease-list ashan-layout-managed" id="table-comp-summary" data-ashan-layout="page" aria-label="公司汇总">
+                        <colgroup><col><col span="6"><col></colgroup>
+                        <thead><tr><th>承租公司</th><th>年度房租</th><th>年度物业费</th><th>年度减免</th>
+                            <th>应付合计</th><th>已开票</th><th>待开票</th><th>操作</th></tr></thead>
                         <tbody id="tbody-comp-summary"></tbody>
                     </table>
                 </div>
-            </div>
-
-            <!-- 场地租赁年度计费与发票关联对账明细 -->
-            <div class="prop-card-section">
-                <div class="prop-section-header">
-                    <div class="sec-title-with-rate">
-                        <span class="sec-title">场地租赁年度计费与发票关联对账明细</span>
-                        <span class="tax-pill">发票 1:1 精准核销</span>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="font-size: 12px; color: #64748b; font-weight: 600;">成本折算口径:</span>
-                        <div class="prop-dim-switch-group" id="dim-switch-group">
-                            <button class="dim-btn active" data-dim="annual">按年展示 (基准)</button>
-                            <button class="dim-btn" data-dim="monthly">折合每月</button>
-                            <button class="dim-btn" data-dim="daily">折合每日/㎡</button>
-                        </div>
+                <div class="lease-line lease-details">
+                    <h2>场地明细</h2>
+                    <select id="lease-status" aria-label="发票状态"><option value="">全部状态</option></select>
+                    <input type="search" id="lease-query" placeholder="搜索公司、场地或发票号" aria-label="搜索公司、场地或发票号">
+                    <span id="lease-count" role="status"></span>
+                    <div class="lease-push" id="dim-switch-group" role="group" aria-label="租金与物业费折算">
+                        <button class="dim-btn active" aria-pressed="true" data-dim="annual">年</button>
+                        <button class="dim-btn" aria-pressed="false" data-dim="monthly">月</button>
+                        <button class="dim-btn" aria-pressed="false" data-dim="daily">日 / ㎡</button>
                     </div>
                 </div>
-                <div class="prop-table-responsive">
-                    <table class="prop-excel-table" id="table-leases">
-                        <thead>
-                            <tr>
-                                <th style="width: 125px;">所属公司</th>
-                                <th style="width: 135px;">场地名称</th>
-                                <th style="width: 75px; text-align: right;">面积(㎡)</th>
-                                <th style="width: 80px; text-align: right; color: #b45309;">押金(元)</th>
-                                <th style="width: 140px; text-align: center;">租赁起止周期</th>
-                                <th class="text-right">房租年度标准</th>
-                                <th class="text-right">物业费</th>
-                                <th style="width: 110px; text-align: right; background: #ecfdf5; color: #065f46;">年度应付总额</th>
-                                <th style="min-width: 170px;">已关联发票 (对账)</th>
-                                <th style="width: 90px; text-align: right; color: #c2410c;">税额</th>
-                                <th style="width: 95px; text-align: right; color: #475569;">不含税成本</th>
-                                <th style="width: 90px; text-align: center;">对账状态</th>
-                                <th style="width: 85px; text-align: center;">操作</th>
-                            </tr>
-                        </thead>
+                <div class="lease-scroll" role="region" aria-label="场地与发票" tabindex="0">
+                    <table class="lease-list ashan-layout-managed" id="table-leases" data-ashan-layout="page" aria-label="场地与发票">
+                        <colgroup><col><col><col span="3"><col><col></colgroup>
+                        <thead><tr><th>场地 / 公司</th><th>面积</th><th>房租</th><th>物业费</th><th>年度应付</th><th>开票状态</th><th>操作</th></tr></thead>
                         <tbody id="tbody-leases"></tbody>
                     </table>
                 </div>
-            </div>
-        </div>
-        `;
-        this.$container.html(html);
+            </div>`);
     }
 
     bind_global_events() {
@@ -230,13 +117,21 @@ class AnnualLeaseSettlementWorkbench {
 
         this.$container.find('#btn-refresh-data').on('click', () => {
             self.load_annual_settlement();
-            frappe.show_alert({ message: '台账数据已刷新', indicator: 'green' });
         });
 
-        // 折算口径切换 (年 / 月 / 日)
+        this.$container.on('input', '#lease-query', () => this.render_leases_table());
+        this.$container.on('change', '#lease-status', () => this.render_leases_table());
+        this.$container.on('click', '.btn-print-company', e => this.open_single_bill_dialog(e.currentTarget.dataset.company));
+        this.$container.on('click', '.btn-link-invoice', e => this.open_invoice_linking_dialog(e.currentTarget.dataset.name));
+        this.$container.on('click', '.lease-expand', e => {
+            const button = e.currentTarget;
+            const open = button.getAttribute('aria-expanded') !== 'true';
+            button.setAttribute('aria-expanded', String(open));
+            button.closest('tr').nextElementSibling.hidden = !open;
+        });
         this.$container.on('click', '#dim-switch-group .dim-btn', function() {
-            self.$container.find('#dim-switch-group .dim-btn').removeClass('active');
-            $(this).addClass('active');
+            self.$container.find('#dim-switch-group .dim-btn').removeClass('active').attr('aria-pressed', 'false');
+            $(this).addClass('active').attr('aria-pressed', 'true');
             self.currentDimension = $(this).attr('data-dim');
             self.render_leases_table();
         });
@@ -474,257 +369,134 @@ class AnnualLeaseSettlementWorkbench {
         if (this._isLoading) return;
         this._isLoading = true;
         const year = self.currentYear;
+        this.$container.find('.lease-desk').attr('aria-busy', 'true');
+        this.$container.find('#btn-refresh-data, #btn-export-excel, #btn-preview-bills, .btn-link-invoice, .btn-print-company').prop('disabled', true);
+        this.$container.find('#lease-count').text('加载中…');
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.lease_settlement_workbench.lease_settlement_workbench.get_annual_settlement',
             args: { year },
             callback(r) {
                 self._isLoading = false;
                 if (year !== self.currentYear) return self.load_annual_settlement();
-                if (r.message) {
+                if (r.message && Number(r.message.year) === Number(year)) {
+                    self.$container.find('.lease-desk').attr('aria-busy', 'false');
+                    self.$container.find('#btn-refresh-data, #btn-export-excel, #btn-preview-bills').prop('disabled', false);
                     self.data = r.message;
                     self.render_all();
-                }
+                } else self.show_load_error();
             },
             error() {
                 self._isLoading = false;
                 if (year !== self.currentYear) return self.load_annual_settlement();
-                frappe.show_alert({ message: '加载年度租赁结算数据失败，请刷新重试', indicator: 'red' }, 4);
+                self.show_load_error();
             }
         });
     }
 
+    show_load_error() {
+        this.data = null;
+        this.$container.find('.lease-desk').attr('aria-busy', 'false');
+        this.$container.find('#btn-refresh-data').prop('disabled', false);
+        this.$container.find('#tbody-comp-summary, #tbody-leases').empty();
+        this.$container.find('#lease-count').text('加载失败，请刷新');
+    }
+
     render_all() {
         if (!this.data) return;
+        const $status = this.$container.find('#lease-status');
+        const statuses = [...new Set(this.data.leases.map(row => row.invoice_status).filter(Boolean))];
+        const choice = $status.val();
+        $status.html('<option value="">全部状态</option>' + statuses.map(value =>
+            `<option value="${leaseEsc(value)}">${leaseEsc(value)}</option>`).join('')).val(statuses.includes(choice) ? choice : '');
         this.render_comp_summary_table();
         this.render_leases_table();
     }
 
     render_comp_summary_table() {
-        const self = this;
-        const summaries = this.data?.company_summaries || [];
-        const $tbody = this.$container.find('#tbody-comp-summary');
-        $tbody.empty();
-
-        if (!summaries.length) {
-            $tbody.html('<tr><td colspan="11" class="text-center text-muted" style="padding:16px;">暂无公司租赁数据</td></tr>');
-            return;
+        const rows = this.data.company_summaries || [];
+        const money = AshanUI.formatMoney;
+        const keys = ['rent_amount', 'property_fee_amount', 'discount_amount', 'total_amount', 'invoiced_amount', 'unbilled_amount'];
+        const labels = ['年度房租', '年度物业费', '年度减免', '应付合计', '已开票', '待开票'];
+        const totals = {};
+        for (const key of [...keys, 'total_area', 'deposit_amount', 'tax_amount', 'amount_tax_excl']) {
+            totals[key] = rows.reduce((sum, row) => sum + flt(row[key]), 0);
         }
-
-        let totArea = 0, totRent = 0, totProp = 0, totDep = 0, totDisc = 0, totGrand = 0, totTax = 0, totExcl = 0;
-
-        summaries.forEach(s => {
-            const compArea = flt(s.total_area);
-            const rentAmt = flt(s.rent_amount);
-            const propAmt = flt(s.property_fee_amount);
-            const depAmt = flt(s.deposit_amount);
-            const discAmt = flt(s.discount_amount);
-            const compTot = flt(s.total_amount);
-            const compTax = flt(s.tax_amount);
-            const compExcl = flt(s.amount_tax_excl);
-
-            totArea += compArea;
-            totRent += rentAmt;
-            totProp += propAmt;
-            totDep += depAmt;
-            totDisc += discAmt;
-            totGrand += compTot;
-            totTax += compTax;
-            totExcl += compExcl;
-
-            const isAllInvoiced = s.unbilled_amount <= 0;
-            const statusTag = isAllInvoiced
-                ? `<span class="prop-tag ashan-prop-tag-success">100% 已对账</span>`
-                : `<span class="prop-tag" style="background:#fef2f2; color:#dc2626; border:1px solid #fca5a5;">待对账 ¥${format_currency(s.unbilled_amount)}</span>`;
-
-            const row = `
-                <tr>
-                    <td><b>${frappe.utils.escape_html(s.company)}</b></td>
-                    <td style="text-align: right;">${format_number(compArea)} ㎡</td>
-                    <td style="text-align: right;">¥ ${format_currency(rentAmt)}</td>
-                    <td style="text-align: right; color: ${propAmt > 0 ? '#b45309' : '#94a3b8'};">
-                        ${propAmt > 0 ? '¥ ' + format_currency(propAmt) : '—'}
-                    </td>
-                    <td style="text-align: right; color: ${depAmt > 0 ? '#b45309' : '#94a3b8'}; font-weight:${depAmt > 0 ? '700' : 'normal'};">
-                        ${depAmt > 0 ? '¥ ' + format_currency(depAmt) : '—'}
-                    </td>
-                    <td style="text-align: right; color: ${discAmt > 0 ? '#16a34a' : '#94a3b8'};">
-                        ${discAmt > 0 ? '-¥ ' + format_currency(discAmt) : '—'}
-                    </td>
-                    <td style="text-align: right; font-weight: 700; background: #ecfdf5; color: #065f46; font-size: 13.5px;">
-                        ¥ ${format_currency(compTot)}
-                    </td>
-                    <td style="text-align: right; font-weight: 600; background: #fff7ed; color: #c2410c;">
-                        ¥ ${format_currency(compTax)}
-                    </td>
-                    <td style="text-align: right; background: #f8fafc; color: #334155;">
-                        ¥ ${format_currency(compExcl)}
-                    </td>
-                    <td style="text-align: center;">${statusTag}</td>
-                    <td style="text-align: center;">
-                        <button class="prop-btn-link btn-print-company" data-company="${frappe.utils.escape_html(s.company)}">
-                            对账单
-                        </button>
-                    </td>
-                </tr>
-            `;
-            const $r = $(row);
-            $r.find('.btn-print-company').on('click', function(e) {
-                e.stopPropagation();
-                const comp = $(this).attr('data-company');
-                self.open_single_bill_dialog(comp);
-            });
-            $tbody.append($r);
-        });
-
-        // 合计行
-        const $rTot = $(`
-            <tr class="prop-row-total">
-                <td><b>全公司合计</b></td>
-                <td style="text-align: right;">${format_number(totArea)} ㎡</td>
-                <td style="text-align: right;">¥ ${format_currency(totRent)}</td>
-                <td style="text-align: right;">¥ ${format_currency(totProp)}</td>
-                <td style="text-align: right; color: #b45309; font-weight: 700;">¥ ${format_currency(totDep)}</td>
-                <td style="text-align: right;">${totDisc > 0 ? '-¥ ' + format_currency(totDisc) : '—'}</td>
-                <td style="text-align: right; font-weight: 800; font-size: 14.5px; color: #065f46; background: #ecfdf5;">¥ ${format_currency(totGrand)}</td>
-                <td style="text-align: right; font-weight: 700; color: #c2410c; background: #fff7ed;">¥ ${format_currency(totTax)}</td>
-                <td style="text-align: right; font-weight: 600; color: #334155; background: #f8fafc;">¥ ${format_currency(totExcl)}</td>
-                <td style="text-align: center;"><span class="prop-tag" style="background:#ecfdf5; color:#059669;">全盘汇总</span></td>
-                <td style="text-align: center;">
-                    <button class="prop-btn-link" id="btn-print-total">
-                        合计对账
-                    </button>
-                </td>
-            </tr>
-        `);
-        $rTot.find('#btn-print-total').on('click', () => {
-            self.open_single_bill_dialog('total');
-        });
-        $tbody.append($rTot);
+        const body = (rows.length > 1 ? [...rows, totals] : rows).map((row, index) => {
+            const total = row === totals;
+            const company = total ? '合计' : leaseEsc(row.company);
+            return `<tr class="${total ? 'lease-total' : ''}">
+                <td><button class="lease-expand" aria-expanded="false" aria-controls="lease-summary-${index}">${company}</button></td>
+                ${keys.map((key, i) => `<td data-label="${labels[i]}" class="ashan-money-cell">${money(row[key])}</td>`).join('')}
+                <td><button class="btn btn-default btn-print-company" data-company="${total ? 'total' : company}">${total ? '合计单' : '对账单'}</button></td></tr>
+                <tr hidden id="lease-summary-${index}"><td colspan="8"><div class="lease-line">
+                    <span>承租面积 ${format_number(row.total_area)} ㎡</span><span>押金 ${money(row.deposit_amount)}</span>
+                    <span>进项税额 ${money(row.tax_amount)}</span><span>不含税成本 ${money(row.amount_tax_excl)}</span>
+                </div></td></tr>`;
+        }).join('');
+        this.$container.find('#tbody-comp-summary').html(rows.length ? body : '<tr><td colspan="8">暂无租赁数据</td></tr>');
     }
 
     render_leases_table() {
-        const self = this;
-        const leases = this.data?.leases || [];
-        const $tbody = this.$container.find('#tbody-leases');
-        $tbody.empty();
-
-        if (!leases.length) {
-            $tbody.html('<tr><td colspan="13" class="text-center text-muted" style="padding:16px;">暂无租赁物业档案配置</td></tr>');
-            return;
-        }
-
-        const dim = this.currentDimension || 'annual';
-
-        leases.forEach(l => {
-            const area = flt(l.area) || 1.0;
-            const deposit = flt(l.deposit_amount);
-
-            // 1. 房租展示
+        if (this._isLoading || !this.data) return;
+        const query = String(this.$container.find('#lease-query').val() || '').trim().toLowerCase();
+        const status = this.$container.find('#lease-status').val();
+        const leases = this.data.leases.filter(row => (!status || row.invoice_status === status) &&
+            [row.company, row.property_name, row.rent_invoice_no, row.property_fee_invoice_no].some(value =>
+                String(value || '').toLowerCase().includes(query)));
+        this.$container.find('#lease-count').text(`${leases.length} 处`);
+        const dim = this.currentDimension;
+        const money = AshanUI.formatMoney;
+        const body = leases.map((l, index) => {
+            const area = flt(l.area);
             const rAnnAmt = flt(l.rent_annual_amount);
-            const rAnnRate = flt(l.rent_annual_rate) || (rAnnAmt > 0 ? (rAnnAmt / area) : 0);
+            const rAnnRate = flt(l.rent_annual_rate) || (area > 0 && rAnnAmt > 0 ? (rAnnAmt / area) : 0);
             const rMonAmt = flt(l.rent_monthly_amount) || (rAnnAmt / 12.0);
             const rMonRate = flt(l.rent_monthly_rate) || (rAnnRate / 12.0);
             const rDailyRate = flt(l.rent_daily_rate) || (rAnnAmt / (area * 365.0));
 
-            let rentDisplay = '';
-            if (dim === 'annual') {
-                rentDisplay = `<b>¥ ${format_currency(rAnnAmt)}/年</b> <span style="font-size:11px; color:#64748b;">(${rAnnRate.toFixed(2)}元/㎡·年)</span>`;
-            } else if (dim === 'monthly') {
-                rentDisplay = `<b>¥ ${format_currency(rMonAmt)}/月</b> <span style="font-size:11px; color:#64748b;">(${rMonRate.toFixed(2)}元/㎡·月)</span>`;
-            } else {
-                rentDisplay = `<b>¥ ${rDailyRate.toFixed(4)}/㎡·天</b>`;
-            }
-
-            // 2. 物业费展示
-            const isPropSep = (l.property_fee_mode === '单独计物业费');
             const pAnnAmt = flt(l.property_fee_annual_amount);
-            const pAnnRate = flt(l.property_fee_annual_rate) || (pAnnAmt > 0 ? (pAnnAmt / area) : 0);
+            const pAnnRate = flt(l.property_fee_annual_rate) || (area > 0 && pAnnAmt > 0 ? (pAnnAmt / area) : 0);
             const pMonAmt = flt(l.property_fee_monthly_amount) || (pAnnAmt / 12.0);
             const pMonRate = flt(l.property_fee_monthly_rate) || (pAnnRate / 12.0);
             const pDailyRate = flt(l.property_fee_daily_rate) || (pAnnAmt / (area * 365.0));
 
-            let propDisplay = '';
-            if (isPropSep && (pAnnAmt > 0 || pAnnRate > 0 || pDailyRate > 0)) {
-                if (dim === 'annual') {
-                    propDisplay = `<span style="color:#d97706; font-weight:700;">¥ ${pAnnRate.toFixed(2)}/㎡·年</span> <span style="font-size:11px; color:#64748b;">(年: ¥${format_currency(pAnnAmt)})</span>`;
-                } else if (dim === 'monthly') {
-                    propDisplay = `<span style="color:#d97706; font-weight:700;">¥ ${pMonRate.toFixed(2)}/㎡·月</span> <span style="font-size:11px; color:#64748b;">(月: ¥${format_currency(pMonAmt)})</span>`;
-                } else {
-                    propDisplay = `<span style="color:#d97706; font-weight:700;">¥ ${pDailyRate.toFixed(4)}/㎡·天</span>`;
-                }
-            } else {
-                propDisplay = `<span class="prop-tag tag-prop-free" style="background:#f0fdf4; color:#16a34a; border:1px solid #bbf7d0;">免物业费 (0元)</span>`;
-            }
-
-            // 3. 已关联发票展示
-            let invDisplay = '';
-            const rInvNo = l.rent_invoice_no;
-            const pInvNo = l.property_fee_invoice_no;
-            if (rInvNo || pInvNo) {
-                invDisplay = `
-                    <div style="font-size:11px; line-height:1.4;">
-                        ${rInvNo ? `<div>房租: <b>${frappe.utils.escape_html(rInvNo)}</b> (¥${format_currency(l.rent_invoice_amount)})</div>` : ''}
-                        ${pInvNo ? `<div>物业: <b>${frappe.utils.escape_html(pInvNo)}</b> (¥${format_currency(l.property_fee_invoice_amount)})</div>` : ''}
-                    </div>
-                `;
-            } else {
-                invDisplay = `<span style="color:#94a3b8; font-size:11.5px;">尚未录入发票</span>`;
-            }
-
-            // 4. 对账状态
-            const isAllInvoiced = (l.invoice_status === '全额已开票');
-            const statusBadge = isAllInvoiced
-                ? `<span class="prop-tag ashan-prop-tag-success">已对账</span>`
-                : (l.invoice_status === '部分开票'
-                    ? `<span class="prop-tag" style="background:#fff7ed; color:#c2410c; border:1px solid #fdba74;">🟡 部分开票</span>`
-                    : `<span class="prop-tag" style="background:#fef2f2; color:#dc2626; border:1px solid #fca5a5;">🔴 未开票</span>`);
-
-            const dateRange = (l.start_date && l.end_date)
-                ? `${leaseEsc(l.start_date)} 至 ${leaseEsc(l.end_date)}`
-                : '按年长租';
-
-            const totTax = flt(l.rent_annual_tax_amount) + flt(l.property_fee_annual_tax_amount);
-            const totExcl = flt(l.rent_annual_tax_excl) + flt(l.property_fee_annual_tax_excl) - flt(l.annual_discount_amount);
-
-            const row = `
-                <tr>
-                    <td><b>${frappe.utils.escape_html(l.company)}</b></td>
-                    <td><a href="/desk/property-lease/${encodeURIComponent(l.name)}" target="_blank" style="font-weight:600; color:#2563eb;">${frappe.utils.escape_html(l.property_name)}</a></td>
-                    <td style="text-align: right;">${format_number(l.area)} ㎡</td>
-                    <td style="text-align: right; color: ${deposit > 0 ? '#b45309' : '#94a3b8'}; font-weight: ${deposit > 0 ? '700' : 'normal'};">
-                        ${deposit > 0 ? '¥ ' + format_currency(deposit) : '—'}
-                    </td>
-                    <td style="text-align: center; font-size:11.5px; color:#475569;">${dateRange}</td>
-                    <td>${rentDisplay}</td>
-                    <td>${propDisplay}</td>
-                    <td class="ashan-money-cell font-weight-bold">${AshanUI.formatMoney(flt(l.total_annual_amount) - flt(l.annual_discount_amount))}</td>
-                    <td>${invDisplay}</td>
-                    <td style="text-align: right; color:#c2410c;">¥ ${format_currency(totTax)}</td>
-                    <td style="text-align: right; color:#475569;">¥ ${format_currency(totExcl)}</td>
-                    <td style="text-align: center;">${statusBadge}</td>
-                    <td style="text-align: center;">
-                        <button class="prop-btn-link btn-link-invoice" data-name="${frappe.utils.escape_html(l.name)}">
-                            对账
-                        </button>
-                    </td>
-                </tr>
-            `;
-            const $r = $(row);
-            $r.find('.btn-link-invoice').on('click', function() {
-                const name = $(this).attr('data-name');
-                self.open_invoice_linking_dialog(name);
-            });
-            $tbody.append($r);
-        });
+            const rent = dim === 'daily' ? (area ? `¥ ${rDailyRate.toFixed(4)}/㎡·天` : '—')
+                : dim === 'monthly' ? `${money(rMonAmt)}/月` : `${money(rAnnAmt)}/年`;
+            const fee = l.property_fee_mode === '免物业费' && pAnnAmt === 0 ? '免物业费'
+                : dim === 'daily' ? (area ? `¥ ${pDailyRate.toFixed(4)}/㎡·天` : '—')
+                : dim === 'monthly' ? `${money(pMonAmt)}/月` : `${money(pAnnAmt)}/年`;
+            const period = [l.start_date, l.end_date].map(value => leaseEsc(value || '—')).join(' 至 ');
+            const tax = flt(l.rent_annual_tax_amount) + flt(l.property_fee_annual_tax_amount);
+            const net = flt(l.rent_annual_tax_excl) + flt(l.property_fee_annual_tax_excl) - flt(l.annual_discount_amount);
+            return `<tr><td><button class="lease-expand" aria-expanded="false" aria-controls="lease-row-${index}">${leaseEsc(l.property_name)}</button>
+                    <div class="lease-sub">${leaseEsc(l.company)}</div></td>
+                <td data-label="面积">${format_number(l.area)} ㎡</td><td data-label="房租">${rent}</td><td data-label="物业费">${fee}</td>
+                <td data-label="年度应付" class="ashan-money-cell">${money(flt(l.total_annual_amount) - flt(l.annual_discount_amount))}</td>
+                <td data-label="开票状态">${leaseEsc(l.invoice_status || '—')}</td>
+                <td><button class="btn btn-default btn-link-invoice" data-name="${leaseEsc(l.name)}">对账</button></td></tr>
+                <tr hidden id="lease-row-${index}"><td colspan="7"><div class="lease-line">
+                    <a href="/desk/property-lease/${encodeURIComponent(l.name)}" target="_blank" rel="noopener">打开档案</a>
+                    <span>租期 ${period}</span><span>押金 ${money(l.deposit_amount)}</span><span>减免 ${money(l.annual_discount_amount)}</span>
+                    <span>税额 ${money(tax)}</span><span>不含税成本 ${money(net)}</span>
+                    ${area && dim !== 'daily' ? `<span>房租 ${money(dim === 'monthly' ? rMonRate : rAnnRate)}/㎡·${dim === 'monthly' ? '月' : '年'}</span>
+                    <span>物业费 ${money(dim === 'monthly' ? pMonRate : pAnnRate)}/㎡·${dim === 'monthly' ? '月' : '年'}</span>` : ''}
+                    <span>房租发票 ${leaseEsc(l.rent_invoice_no || '—')} ${money(l.rent_invoice_amount)}</span>
+                    <span>物业发票 ${leaseEsc(l.property_fee_invoice_no || '—')} ${money(l.property_fee_invoice_amount)}</span>
+                </div></td></tr>`;
+        }).join('');
+        this.$container.find('#tbody-leases').html(body || '<tr><td colspan="7">没有符合条件的场地</td></tr>');
     }
 
     open_invoice_linking_dialog(leaseName) {
         const self = this;
         const l = (this.data?.leases || []).find(it => it.name === leaseName);
-        if (!l) return;
+        if (!l || this._isLoading || Number(this.data.year) !== Number(this.currentYear)) return;
 
         const d = new frappe.ui.Dialog({
-            title: `房租与物业费发票关联对账 · ${leaseEsc(l.property_name)}`,
+            title: `发票对账 · ${leaseEsc(l.property_name)}`,
+            static: true,
+            secondary_action_label: '取消',
+            secondary_action: () => d.hide(),
             fields: [
                 {
                     fieldtype: 'HTML',
@@ -806,16 +578,16 @@ class AnnualLeaseSettlementWorkbench {
                 },
                 {
                     fieldtype: 'Section Break',
-                    label: '本年租金优惠与减免 (平时填 0)'
+                    label: '年度减免'
                 },
                 {
-                    label: '本年租金减免/优惠金额 (元)',
+                    label: '减免金额（元）',
                     fieldname: 'annual_discount_amount',
                     fieldtype: 'Currency',
                     default: l.annual_discount_amount || 0.0
                 }
             ],
-            primary_action_label: '确认并保存对账',
+            primary_action_label: '保存对账',
             primary_action(vals) {
                 const $pBtn = d.get_primary_btn ? d.get_primary_btn() : d.$wrapper.find('.btn-primary');
                 if ($pBtn.prop('disabled')) return;
@@ -840,7 +612,7 @@ class AnnualLeaseSettlementWorkbench {
                         $pBtn.prop('disabled', false);
                         if (r.message && r.message.status === 'success') {
                             d.hide();
-                            frappe.show_alert({ message: '发票对账记录已成功保存！', indicator: 'green' });
+                            frappe.show_alert({ message: '已保存对账', indicator: 'green' });
                             self.load_annual_settlement();
                         } else {
                             frappe.msgprint({ title: '保存失败', message: leaseEsc(r.message?.message || '未知错误'), indicator: 'red' });
@@ -854,6 +626,7 @@ class AnnualLeaseSettlementWorkbench {
             }
         });
         d.show();
+        d.$wrapper.find('.modal-header .btn-modal-close').show().attr('aria-label', '关闭');
     }
 
     open_bills_preview_dialog() {

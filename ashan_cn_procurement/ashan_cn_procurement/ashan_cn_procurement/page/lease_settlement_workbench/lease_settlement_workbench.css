@@ -199,131 +199,121 @@
     background: #e5e7eb;
 }
 
-/* ❷ 房租物业参数卡片 */
-.prop-rate-inspector-card {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    padding: 14px 18px;
-    margin-bottom: 18px;
-    box-shadow: 0 1px 3px rgba(0,0,0,.04);
-}
-.rate-inspector-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 12px;
-    padding-bottom: 8px;
-    border-bottom: 1px dashed #e2e8f0;
-}
-.rate-inspector-title {
-    font-size: 14px;
-    font-weight: 700;
-    color: #1e293b;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-.rate-inspector-sub {
-    font-size: 12px;
-    color: #64748b;
-    font-weight: normal;
-}
-.rate-inspector-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 14px;
-}
-.rate-card {
-    border-radius: 6px;
-    padding: 12px 14px;
-    border: 1px solid #e2e8f0;
-    background: #f8fafc;
-}
-.rate-card-lease {
-    background: #f0fdf4;
-    border-color: #bbf7d0;
-}
-/* 计价口径切换按钮组 */
-.prop-dim-switch-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    background: #f1f5f9;
-    padding: 3px;
-    border-radius: 6px;
-    border: 1px solid #cbd5e1;
-}
-.dim-btn {
-    border: none;
-    background: transparent;
-    padding: 4px 10px;
-    font-size: 12px;
-    font-weight: 600;
-    color: #475569;
-    border-radius: 4px;
-    cursor: pointer;
-    transition: all .15s ease;
-}
-.dim-btn:hover {
-    color: #0f172a;
-    background: rgba(255,255,255,0.7);
-}
-.dim-btn.active {
-    background: #2563eb;
-    color: #ffffff;
-    font-weight: 700;
-    box-shadow: 0 1px 3px rgba(37,99,235,0.3);
-}
-
-.rate-card-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 10px;
-}
-.rate-card-title {
-    font-size: 13.5px;
-    font-weight: 700;
-    color: #1e293b;
-}
-.rate-tag {
-    font-size: 11px;
-    padding: 2px 6px;
-    background: #dcfce7;
-    color: #15803d;
-    border-radius: 4px;
-    font-weight: 600;
-}
-.rate-card-body {
+/* The annual workbench uses the existing Desk navigation and table tokens. */
+.lease-desk {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    min-width: 0;
+    gap: var(--ashan-space-3);
+    padding: var(--ashan-space-3);
+    color: var(--ashan-text);
+    background: var(--ashan-surface);
 }
-.rate-metric {
+.lease-desk .lease-line {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    font-size: 12.5px;
+    flex-wrap: wrap;
+    gap: var(--ashan-space-2);
 }
-.metric-lbl {
-    color: #64748b;
+.lease-desk h2 {
+    color: var(--ashan-text);
+    font-size: var(--ashan-font-size-section-title);
+    font-weight: 600;
+    margin: 0 var(--ashan-space-3) 0 0;
 }
-.metric-val {
-    font-weight: 700;
-    font-size: 13.5px;
-    color: #0f172a;
+#lease-desk .lease-push { margin-inline-start: auto; }
+.lease-desk .lease-details { padding-top: var(--ashan-space-3); }
+.lease-desk :is(button, a, input, select) {
+    min-height: 2.75rem;
+    max-width: 100%;
+    font-size: inherit;
+}
+.lease-desk :is(button, a) { display: inline-flex; align-items: center; justify-content: center; }
+.lease-desk :is(input, select) {
+    min-width: 0;
+    padding-inline: var(--ashan-space-3);
+    border: 1px solid var(--ashan-border);
+    border-radius: var(--ashan-radius-sm);
+    background: var(--ashan-surface);
+    color: var(--ashan-text);
+}
+#lease-desk #dim-switch-group { display: inline-flex; gap: var(--ashan-space-2); }
+.lease-desk .dim-btn {
+    min-width: 2.75rem;
+    padding-inline: var(--ashan-space-3);
+    background: transparent;
+    border: none;
+    color: var(--ashan-text);
+    border-radius: var(--ashan-radius-sm);
+}
+.lease-desk .dim-btn.active { background: var(--ashan-surface-muted); font-weight: 600; }
+#lease-desk .lease-expand {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    justify-content: flex-start;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: start;
+    font-weight: 550;
+    color: var(--ashan-text);
+}
+.lease-desk .lease-expand::before {
+    content: "";
+    width: .42em;
+    height: .42em;
+    flex: none;
+    margin-inline: var(--ashan-space-1) var(--ashan-space-3);
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(-45deg);
+}
+.lease-desk .lease-expand[aria-expanded="true"]::before { transform: rotate(45deg); }
+.lease-desk :is(.lease-expand, .dim-btn, a):hover { text-decoration: underline; }
+.lease-desk :is(button, a, input, select, .lease-scroll):focus-visible { outline: 2px solid var(--ashan-color-blue-700); outline-offset: -2px; }
+.lease-desk .lease-scroll { overflow: auto; max-height: 55dvh; }
+.lease-desk .lease-list { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 57rem; }
+.lease-desk :is(td,th) { padding: var(--ashan-space-1) var(--ashan-space-2); border-bottom: 1px solid var(--ashan-border); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lease-desk th { background: var(--ashan-surface-muted); position: sticky; top: 0; z-index: 2; color: var(--ashan-text-secondary); font-weight: 550; height: 2.5rem; }
+.lease-desk :is(td,th):first-child { text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.lease-desk :is(td,th):last-child:not([colspan]) { position: sticky; right: 0; text-align: center; }
+.lease-desk td:last-child:not([colspan]) { background: var(--ashan-surface); }
+#lease-desk .lease-sub { white-space: normal; overflow-wrap: anywhere; color: var(--ashan-text-muted); padding: 0 0 var(--ashan-space-2) var(--ashan-space-2); }
+.lease-desk .lease-total td { font-weight: 600; }
+.lease-desk td[colspan] .lease-line { gap: var(--ashan-space-3); padding: var(--ashan-space-2); }
+.lease-desk tr:hover td, .lease-desk td[colspan] { background-color: var(--ashan-surface-muted); }
+.lease-desk #lease-count { color: var(--ashan-text-muted); }
+.lease-desk #lease-query { flex: 0 1 16rem; }
+.lease-desk #table-leases td:nth-child(5), .lease-desk #table-comp-summary td:nth-child(7) { font-weight: 600; }
+#lease-desk .lease-list { table-layout: auto !important; }
+#lease-desk #table-comp-summary col:first-child { width: 21%; }
+#lease-desk #table-comp-summary col:nth-child(2) { width: 11.5%; }
+#lease-desk #table-comp-summary col:last-child { width: 10%; }
+#lease-desk #table-leases col:first-child { width: 27%; }
+#lease-desk #table-leases col:nth-child(2) { width: 10%; }
+#lease-desk #table-leases col:nth-child(3) { width: 14%; }
+#lease-desk #table-leases col:nth-child(4) { width: 12%; }
+#lease-desk #table-leases col:last-child { width: 9%; }
+#lease-desk .btn { min-width: 2.75rem; min-height: 2.75rem !important; }
+#lease-desk .lease-line span { white-space: normal; overflow-wrap: anywhere; }
+#lease-desk .lease-scroll tr[hidden] { display: none; }
+#lease-desk .lease-scroll tr:not([hidden]) td[colspan] { text-align: start; }
+@media (max-width: 74rem) {
+    #lease-desk .lease-scroll { max-height: none; }
+    #lease-desk .lease-list, #lease-desk .lease-list tbody { display: block; }
+    #lease-desk .lease-list :is(thead,colgroup) { display: none; }
+    #lease-desk .lease-list tr:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(13rem,100%),1fr)); padding-block: var(--ashan-space-2); border-bottom: 1px solid var(--ashan-border); }
+    #lease-desk .lease-list tr > td { display: flex; align-items: center; justify-content: space-between; padding-inline: var(--ashan-space-1); border: 0; white-space: normal; }
+    #lease-desk .lease-list td[data-label]::before { content: attr(data-label); color: var(--ashan-text-muted); margin-right: var(--ashan-space-2); }
+    #lease-desk .lease-list tr > td:first-child { grid-column: 1 / -1; display: block; }
+    #lease-desk .lease-list tr > td:last-child:not([colspan]) { position: static; justify-content: end; }
+    #lease-desk .lease-sub { padding-left: var(--ashan-space-3); }
+}
+@media (max-width: 60rem) {
+    #lease-desk .lease-push { margin-inline-start: 0; }
+    .lease-desk .lease-line { row-gap: var(--ashan-space-2); }
 }
 
-/* ❸ 板块卡片容器 */
-.prop-card-section {
-    background: #fff;
-    border: 1px solid #e5e7eb;
-    border-radius: 8px;
-    margin-bottom: 20px;
-    box-shadow: 0 1px 3px rgba(0,0,0,.04);
-    overflow: hidden;
-}
 .prop-section-header {
     padding: 12px 16px;
     background: #f9fafb;
