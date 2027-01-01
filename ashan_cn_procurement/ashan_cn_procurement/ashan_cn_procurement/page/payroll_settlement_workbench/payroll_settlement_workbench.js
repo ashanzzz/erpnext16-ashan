@@ -50,6 +50,7 @@ class AshanPayrollWorkbench {
     destroy() {
         clearTimeout(this._autoSaveTimer);
         this._autoSaveTimer = null;
+        this._loadRequestId += 1;
         this._isLoading = false;
         this._isSaving = false;
         $(document).off('.payrollWorkbench');
@@ -119,13 +120,9 @@ class AshanPayrollWorkbench {
 
         const domHtml = `
             <div class="payroll-workbench-wrapper">
-                <!-- 1. 严格统一单行全能控制栏 -->
                 <div class="payroll-unified-header-bar">
                     <div class="payroll-header-left">
-                        <div class="payroll-header-title">人事与薪酬月结</div>
-                        <div class="payroll-save-status-capsule draft" id="payroll-status-capsule">
-                            <span class="status-dot">🟡</span> <span class="status-text">草稿录入中</span>
-                        </div>
+                        <div class="payroll-save-status-capsule draft" id="payroll-status-capsule" role="status">正在加载</div>
                     </div>
 
                     <div class="payroll-header-center">
@@ -133,9 +130,9 @@ class AshanPayrollWorkbench {
                         <div id="payroll-period-mount" class="ashan-period-mount"></div>
 
                         <!-- 个税计税起始月份胶囊 (支持手动灵活设定) -->
-                        <div class="payroll-period-capsule" style="background:#fef3c7;border-color:#fde68a;" title="可手动设定个税计税累计起始月份">
+                        <div class="payroll-period-capsule" title="可手动设定个税计税累计起始月份">
                             <span class="ashan-payroll-tax-start-label">个税起始:</span>
-                            <select class="payroll-period-select" id="sel-tax-start-month" style="color:#92400e;font-weight:700;">
+                            <select class="payroll-period-select" id="sel-tax-start-month" aria-label="个税累计起始月">
                                 ${this.getTaxCycleMonthOptions().map(month => `
                                     <option value="${month}" ${month === this.taxCycleStartMonth ? 'selected' : ''}>${month}</option>
                                 `).join('')}
@@ -144,7 +141,7 @@ class AshanPayrollWorkbench {
 
                         <!-- 公司范围由当前账号的授权上下文动态提供。 -->
                         <div class="payroll-company-tabs" id="payroll-comp-tabs">
-                            <select class="payroll-period-select" id="sel-payroll-company">
+                            <select class="payroll-period-select" id="sel-payroll-company" aria-label="薪酬公司">
                                 ${this.companyOptions.map(company => {
                                     const companyName = this.escapeHtml(company.name);
                                     const companyLabel = this.escapeHtml(company.company_name || company.name);
@@ -174,12 +171,11 @@ class AshanPayrollWorkbench {
                     </div>
                 </div>
 
+                <div id="payroll-availability" class="ashan-dialog-note ashan-dialog-note--warn ashan-hidden" role="status"></div>
                 <div class="ashan-dialog-note ashan-dialog-note--info">
-                    正式月度核定与封账已按公司物理隔离迁移至独立工作台：
-                    <a href="/app/qifu-hr-salary-workbench" class="ashan-fw-700" data-route="qifu-hr-salary-workbench">祺富人事薪酬工作台</a>
-                    ｜
-                    <a href="/app/jizhong-hr-salary-workbench" class="ashan-fw-700" data-route="jizhong-hr-salary-workbench">吉众人事薪酬工作台</a>
-                    （本页仅保留只读测算汇总与打印导出）。
+                    本页可查阅已锁定的历史月结。日常核算和封账请进入
+                    <a href="/desk/qifu-hr-salary-workbench" class="ashan-fw-700" data-route="qifu-hr-salary-workbench">祺富人事薪酬工作台</a>
+                    或 <a href="/desk/jizhong-hr-salary-workbench" class="ashan-fw-700" data-route="jizhong-hr-salary-workbench">吉众人事薪酬工作台</a>。
                 </div>
 
                 <!-- 2. KPI 汇总看板 -->
@@ -329,6 +325,10 @@ class AshanPayrollWorkbench {
         const requestedCompany = this.currentCompany;
         const requestedTaxCycleStartMonth = this.taxCycleStartMonth;
         this._isLoading = true;
+        clearTimeout(this._autoSaveTimer);
+        this.data = null;
+        this._lastSavedTime = null;
+        this.set_availability('正在加载所选账期…');
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.payroll_settlement_workbench.payroll_settlement_workbench.get_payroll_workbench_data',
             args: {
@@ -341,7 +341,12 @@ class AshanPayrollWorkbench {
                     || requestedPeriod !== self.currentPeriod
                     || requestedCompany !== self.currentCompany
                     || !r.message) return;
+                if (r.message.legacy_unavailable) {
+                    self.set_availability(r.message.message);
+                    return;
+                }
                 self.data = r.message;
+                self.set_availability('');
                 if (r.message.tax_cycle_start_month) {
                     self.taxCycleStartMonth = r.message.tax_cycle_start_month;
                     self.page.main.find('#sel-tax-start-month').val(self.taxCycleStartMonth);
@@ -349,12 +354,24 @@ class AshanPayrollWorkbench {
                 self.render_all();
             },
             error() {
-                frappe.show_alert({ message: '加载薪资汇算数据失败，请刷新重试。', indicator: 'red' });
+                if (requestId === self._loadRequestId) self.set_availability('加载薪资汇算数据失败，请重新选择账期。');
             },
             always() {
-                self._isLoading = false;
+                if (requestId === self._loadRequestId) self._isLoading = false;
             }
         });
+    }
+
+    set_availability(message) {
+        const blocked = Boolean(message);
+        const root = this.page.main;
+        root.find('.payroll-header-left').toggleClass('ashan-hidden', blocked);
+        root.find('#payroll-availability').text(message).toggleClass('ashan-hidden', !blocked);
+        root.find('#payroll-view-tabs, #payroll-kpi-container, #payroll-table-container, .payroll-header-right, #payroll-status-capsule')
+            .toggleClass('ashan-hidden', blocked);
+        if (blocked) root.find('#payroll-table-container, #payroll-kpi-container').empty();
+        root.find('#btn-export-excel, #btn-print-a4, #btn-print-envelope').prop('disabled', blocked);
+        this.sync_settlement_action_states();
     }
 
     render_all() {
@@ -368,14 +385,11 @@ class AshanPayrollWorkbench {
         const isLocked = this.is_settlement_locked();
 
         if (isLocked) {
-            $cap.attr('class', 'payroll-save-status-capsule locked')
-                .html(`<span class="status-dot">🔒</span> <span class="status-text">已核定锁定</span>`);
+            $cap.attr('class', 'payroll-save-status-capsule locked').text(this.data?.status || '已锁定');
         } else if (this._lastSavedTime) {
-            $cap.attr('class', 'payroll-save-status-capsule saved')
-                .html(`<span class="status-dot">🟢</span> <span class="status-text">已自动保存 ${this._lastSavedTime}</span>`);
+            $cap.attr('class', 'payroll-save-status-capsule saved').text(`已自动保存 ${this._lastSavedTime}`);
         } else {
-            $cap.attr('class', 'payroll-save-status-capsule draft')
-                .html(`<span class="status-dot">🟡</span> <span class="status-text">草稿录入中</span>`);
+            $cap.attr('class', 'payroll-save-status-capsule draft').text('草稿录入中');
         }
     }
 
@@ -438,7 +452,7 @@ class AshanPayrollWorkbench {
     }
 
     is_settlement_locked() {
-        return Boolean(this.data?.locked)
+        return !this.data || Boolean(this.data.locked)
             || ['已核定锁定', '已发放', '已归档发放'].includes(this.data?.status);
     }
 
@@ -877,6 +891,7 @@ class AshanPayrollWorkbench {
         }
         const self = this;
         const $cap = this.page.main.find('#payroll-status-capsule');
+        const requestId = this._loadRequestId;
         const $btn = this.page.main.find('#btn-manual-save');
         this._isSaving = true;
         $btn.prop('disabled', true);
@@ -892,6 +907,7 @@ class AshanPayrollWorkbench {
                 data: JSON.stringify(self.data)
             },
             callback(r) {
+                if (requestId !== self._loadRequestId) return;
                 if (r.message?.success) {
                     const now = new Date();
                     self._lastSavedTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -910,7 +926,7 @@ class AshanPayrollWorkbench {
             },
             always() {
                 self._isSaving = false;
-                $btn.prop('disabled', false);
+                self.sync_settlement_action_states();
             }
         });
     }
@@ -1007,13 +1023,16 @@ class AshanPayrollWorkbench {
     }
 
     download_excel() {
+        if (!this.data) return;
         const url = `/api/method/ashan_cn_procurement.ashan_cn_procurement.page.payroll_settlement_workbench.payroll_settlement_workbench.export_payroll_excel?period_month=${encodeURIComponent(this.currentPeriod)}&company=${encodeURIComponent(this.currentCompany)}&tax_cycle_start_month=${encodeURIComponent(this.taxCycleStartMonth)}`;
         frappe.show_alert({ message: '正在生成 1:1 人事薪资台账 Excel...', indicator: 'blue' }, 3);
         window.location.href = url;
     }
 
     open_print_preview_dialog(mode = 'A4') {
+        if (!this.data) return;
         const self = this;
+        const requestId = this._loadRequestId;
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.payroll_settlement_workbench.payroll_settlement_workbench.get_payslip_print_data',
             args: {
@@ -1023,7 +1042,8 @@ class AshanPayrollWorkbench {
                 tax_cycle_start_month: self.taxCycleStartMonth
             },
             callback(r) {
-                if (r.message) {
+                if (requestId === self._loadRequestId && r.message?.company === self.currentCompany
+                    && r.message.period_month === self.currentPeriod) {
                     self.show_print_modal(r.message);
                 }
             },

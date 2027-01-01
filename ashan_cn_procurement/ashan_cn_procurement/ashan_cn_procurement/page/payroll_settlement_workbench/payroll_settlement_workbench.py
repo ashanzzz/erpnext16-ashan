@@ -14,6 +14,26 @@ from ashan_cn_procurement.services.payroll_settlement_service import check_payro
 from ashan_cn_procurement.services.authorization_service import get_allowed_companies, assert_payroll_access
 
 
+_PROFILE_FIELDS = [
+    "name", "employee_no", "employee_name", "company", "id_card", "mobile", "employee_type",
+    "employment_status", "is_insured", "salary_mode", "fixed_net_salary", "base_salary",
+    "base_subsidy", "performance_bonus_base", "position_allowance", "meal_unit_price",
+    "social_security_base", "housing_fund_base", "special_additional_deduction", "tax_exemption_monthly"
+]
+
+
+def _legacy_fields_available():
+    """Require actual legacy columns. New salary fields are not interchangeable."""
+    columns = set(frappe.db.get_table_columns("Ashan Employee Salary Profile"))
+    return set(_PROFILE_FIELDS).issubset(columns)
+
+
+def _assert_legacy_input_available():
+    """Reject incomplete calculations before upload or draft mutation."""
+    if not _legacy_fields_available():
+        frappe.throw(_("缺少旧版薪酬档案字段，无法生成或覆盖薪酬草稿。"), frappe.ValidationError)
+
+
 def _is_legacy_settlement_locked(settlement_doc):
     """Return whether a legacy payroll settlement is in a read-only terminal state."""
     if not settlement_doc:
@@ -105,6 +125,9 @@ def get_payroll_workbench_data(period_month=None, company=None, tax_cycle_start_
     settle_doc = None
     if frappe.db.exists("Ashan Payroll Settlement", settle_name):
         settle_doc = frappe.get_doc("Ashan Payroll Settlement", settle_name)
+        settle_doc.check_permission("read")
+        if settle_doc.company != company or settle_doc.period_month != period_month:
+            frappe.throw(_("月结记录与所选公司或账期不一致。"), frappe.PermissionError)
 
     status = settle_doc.status if settle_doc else "草稿"
 
@@ -116,39 +139,46 @@ def get_payroll_workbench_data(period_month=None, company=None, tax_cycle_start_
             default_start_y = year_int if month_int >= 12 else year_int - 1
             tax_cycle_start_month = f"{default_start_y}-12"
 
-    # 3. 获取员工薪资档案与考勤记录
-    emp_profiles = frappe.get_all(
-        "Ashan Employee Salary Profile",
-        filters={"company": company, "employment_status": "在职"},
-        fields=[
-            "name", "employee_no", "employee_name", "company", "id_card", "mobile", "employee_type",
-            "employment_status", "is_insured", "salary_mode", "fixed_net_salary", "base_salary",
-            "base_subsidy", "performance_bonus_base", "position_allowance", "meal_unit_price",
-            "social_security_base", "housing_fund_base", "special_additional_deduction", "tax_exemption_monthly"
-        ],
-        order_by="employee_no asc"
-    )
-
-    # 获取考勤与津贴明细记录
-    att_records = frappe.get_all(
-        "Ashan Monthly Attendance",
-        filters={"company": company, "period_month": period_month},
-        fields=[
-            "employee_no", "attendance_days", "work_hours_regular", "overtime_regular_1_5",
-            "overtime_weekend_2_0", "overtime_holiday_3_0", "meal_count", "daily_records_json"
-        ]
-    )
-    att_map = {a.employee_no: a for a in att_records}
-
-    # 获取历史个税累计数据 (从 tax_cycle_start_month 至当前月前)
-    hist_map = get_cumulative_history(company, period_month, tax_cycle_start_month)
-
-    # 4. 如果已有保存的子表记录且处于锁定状态，直接返回保存的数据；否则执行计算引擎
+    # 历史月结优先读取已锁定快照，避免按当前档案重新计算。
     items = []
     if _is_legacy_settlement_locked(settle_doc):
+        full_work_days = settle_doc.full_work_days
+        full_work_hours = settle_doc.full_work_hours
+        fixed_work_hours = settle_doc.fixed_work_hours
+        tax_cycle_start_month = settle_doc.tax_cycle_start_month or tax_cycle_start_month
         for item in settle_doc.settlement_items:
             items.append(item.as_dict())
+    elif not _legacy_fields_available():
+        # Never manufacture employee amounts or generate zero-value payslips on an incompatible site.
+        return {
+            "period_month": period_month, "company": company, "tax_cycle_start_month": tax_cycle_start_month,
+            "legacy_unavailable": True, "settlement_name": settle_name if settle_doc else None,
+            "message": _("当前站点缺少旧版薪酬档案字段，本期无法在此重新计算。请使用对应公司的人事薪酬工作台。"),
+        }
     else:
+        # 3. 获取员工薪资档案与考勤记录
+        emp_profiles = frappe.get_all(
+            "Ashan Employee Salary Profile",
+            filters={"company": company, "employment_status": "在职"},
+            fields=_PROFILE_FIELDS,
+            order_by="employee_no asc"
+        )
+
+        # 获取考勤与津贴明细记录
+        att_records = frappe.get_all(
+            "Ashan Monthly Attendance",
+            filters={"company": company, "period_month": period_month},
+            fields=[
+                "employee_no", "attendance_days", "work_hours_regular", "overtime_regular_1_5",
+                "overtime_weekend_2_0", "overtime_holiday_3_0", "meal_count", "daily_records_json"
+            ],
+            order_by="employee_no asc, name asc",
+        )
+        att_map = {a.employee_no: a for a in att_records}
+
+        # 获取历史个税累计数据 (从 tax_cycle_start_month 至当前月前)
+        hist_map = get_cumulative_history(company, period_month, tax_cycle_start_month)
+
         for emp in emp_profiles:
             emp_no = emp.employee_no
             att = att_map.get(emp_no, {
@@ -204,6 +234,7 @@ def get_payroll_workbench_data(period_month=None, company=None, tax_cycle_start_
         "company": company,
         "tax_cycle_start_month": tax_cycle_start_month,
         "status": status,
+        "locked": _is_legacy_settlement_locked(settle_doc),
         "settlement_name": settle_name if settle_doc else None,
         "full_work_days": full_work_days,
         "full_work_hours": full_work_hours,
@@ -289,6 +320,7 @@ def upload_boss_payroll_file(filedata, filename, period_month, company="天津�
     settlement_name = f"{company}-薪资月结-{period_month}"
     if frappe.db.exists("Ashan Payroll Settlement", settlement_name):
         _assert_legacy_settlement_editable(frappe.get_doc("Ashan Payroll Settlement", settlement_name))
+    _assert_legacy_input_available()
     if "," in filedata:
         filedata = filedata.split(",", 1)[1]
 
@@ -444,6 +476,7 @@ def save_payroll_settlement(data):
         doc.company = company
         doc.period_month = period_month
 
+    _assert_legacy_input_available()
     doc.status = "草稿"
     pm_y, pm_m = map(int, period_month.split('-')[:2])
     def_cycle_start = f"{pm_y if pm_m >= 12 else pm_y - 1}-12"
@@ -483,7 +516,10 @@ def export_payroll_excel(period_month=None, company=None, tax_cycle_start_month=
     """
     导出 1:1 多工作表标准人事薪酬 Excel 文件
     """
+    check_payroll_workbench_permission("export", company)
     data = get_payroll_workbench_data(period_month, company, tax_cycle_start_month)
+    if data.get("legacy_unavailable"):
+        frappe.throw(data["message"], frappe.ValidationError)
     items = data.get("items", [])
     summary = data.get("summary", {})
     bills = summary.get("bills", {})
@@ -598,7 +634,10 @@ def get_payslip_print_data(period_month=None, company=None, mode="A4", tax_cycle
     """
     获取 A4 签收单或信封工资条打印数据
     """
+    check_payroll_workbench_permission("export", company)
     data = get_payroll_workbench_data(period_month, company, tax_cycle_start_month)
+    if data.get("legacy_unavailable"):
+        frappe.throw(data["message"], frappe.ValidationError)
     return {
         "company": company,
         "period_month": period_month,
