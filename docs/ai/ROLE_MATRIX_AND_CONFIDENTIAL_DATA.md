@@ -1,8 +1,8 @@
 # 角色矩阵与机密数据可见性规范
 
-状态：草案（矩阵口径需用户最终确认后落库）。适用于采购、仓库、财务三类岗位与全部账单/台账/整算/月结页面。
+A02 月结补录已确认 B 方案，详见[规则 17](../../.agents/rules/17_role_matrix_and_confidential_data.md)。其余提议仍需独立确认。适用于采购、仓库、财务三类岗位与全部账单/台账/整算/月结页面。
 
-## 一、现状（实测事实）
+## 一、历史调查记录（当前状态须重新核验）
 
 1. **7 个 Workspace 全部 `public = 1`、`roles = []`**：任何登录用户都能在左侧导航看到【Accounting and Finance】【Vehicle Fuel Hub】等全部分组。页面本身有 roles 限制，点进去会 403，但"有哪些模块"对所有人可见。
 2. **账单与整算类页面把财务数据开给了采购/仓库**：
@@ -13,7 +13,7 @@
    | `jizhong-billing-workbench` | Accounts / **Purchase Manager/User** | 采购可看吉众账单 |
    | `reimbursement-picker`（整算申请） | Accounts / **Purchase Manager/User** | 采购可看全部整算明细 |
    | `wire-transfer-picker`（自办电汇） | Accounts / **Purchase** / **Stock** | 仓库可看电汇凭证 |
-   | `monthly-settlement-picker` | Accounts / **Purchase** / **Stock** | 同上 |
+   | `monthly-settlement-picker` | Accounts / **Purchase** / **Stock** | 三类岗位共用入口，须分别校验字段与操作 |
    | `stock-ledger-workbench` | Stock / **Accounts** | 仓库=数量，财务=数量+金额，当前两者都看金额 |
    | `procurement-flow-overview` | **All** | 全员可见 |
 
@@ -27,7 +27,7 @@
 
    > 口径待确认：用户口述"会计工资 24000"，代码配置是 **2,400**（十倍差）。是笔误、还是有 10 人/10 个月的口径，必须先定，再决定是否改配置。
 
-## 二、目标角色矩阵（提议，待确认）
+## 二、目标角色矩阵（仅月结补录已确认）
 
 三类岗位与权限边界：
 
@@ -38,7 +38,8 @@
 | 库存收发流水台账（数量） | 可看 | 只读 | 可看 |
 | 库存台账的**金额/单价/成本** | 可看 | 不可看 | 不可看 |
 | 祺富/吉众账单（大账簿） | 可看 | **不可见** | **不可见** |
-| 整算申请（RR）/ 自办电汇 / 月结补录 | 可看 | **不可见**（仅本人经手的待办可看） | **不可见** |
+| 整算申请（RR）/ 自办电汇 | 可看 | **不可见**（仅本人经手的待办可看） | **不可见** |
+| 月结补录 A02 | 核票及结算，按单据权限执行 | 补录订单和入库 | 只读收货明细 |
 | 会计工资 / 耐迪保密招待费 / 送礼类 | 可看 | **不可见（行级屏蔽）** | **不可见（行级屏蔽）** |
 | 薪酬 / 物业 / 油卡 / 税局发票 | 财务与对应模块角色 | 不可见 | 不可见 |
 
@@ -64,7 +65,7 @@ def filter_confidential(rows, company, user=None) -> list:
 
 ### 3.3 页面层：roles 收紧
 
-- `qifu-billing-workbench` / `jizhong-billing-workbench` / `reimbursement-picker` / `wire-transfer-picker` / `monthly-settlement-picker` 的 `roles` 移除 `Purchase *` 与 `Stock *`。
+- `qifu-billing-workbench` / `jizhong-billing-workbench` / `reimbursement-picker` / `wire-transfer-picker` 的 `roles` 移除 `Purchase *` 与 `Stock *`。
 - `procurement-flow-overview` 的 `roles: ["All"]` 改为具体角色集合。
 - `stock-ledger-workbench` 保留 Stock 角色，但金额模式对非财务角色禁用（按 3.2 脱敏：金额列显示 `-`，模式切换按钮隐藏）。
 
@@ -84,8 +85,8 @@ def filter_confidential(rows, company, user=None) -> list:
 
 ## 五、验收标准
 
-1. 用采购账号登录：账单/整算/电汇/月结四个页面在导航中不可见，直接访问 URL 返回 403。
+1. 采购账号不得因获得月结补录权而进入账单、整算或电汇。核对采购录入、财务核票及结算、仓库只读收货，再检查未获授权的公司、原生单据、关联详情、导出和打印。
 2. 用仓库账号登录：库存台账可看数量，金额列全部为 `-`，金额模式不可切换。
-3. 用财务账号登录：全部可见，机密条目正常显示且自动生成照旧。
+3. 财务账号按原有授权范围核票、处理整算，缺少提交权限时只允许已有的非提交操作。
 4. 三个角色分别导出一次账单 Excel：非财务导出的文件里不出现机密条目（文件行数与页面行数一致）。
 5. 全部改动前后各跑一次「机密条目可见性探针」，输出三元组（角色、页面、是否可见）留证。
