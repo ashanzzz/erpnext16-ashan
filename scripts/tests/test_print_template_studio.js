@@ -509,7 +509,7 @@ test("unselected preview sample option never becomes an automatic business-docum
     };
     studio._populateSampleDocs();
     assert.equal(state.value, "");
-    assert.match(state.options, /示例数据（不读取真实单据）/);
+    assert.match(state.options, /示例数据/);
     assert.match(state.options, /SENSITIVE-REAL-DOC/);
     assert.equal(state.value, "", "document selection must remain empty until the user explicitly picks an option");
 });
@@ -625,7 +625,7 @@ test("company-scoped samples are not auto-selected when preview opens", () => {
         : new JQueryStub(selector, states);
     studio._populateSampleDocs();
     assert.equal(states.value, "");
-    assert.match(states.options, /示例数据（不读取真实单据）/);
+    assert.match(states.options, /示例数据/);
 });
 
 
@@ -761,7 +761,7 @@ test("new template title uses modal input rather than editing a phantom template
 
 test("the blank sample option remains the zero-selection default", () => {
     const source = fs.readFileSync(sourcePath, "utf8");
-    assert.match(source, /'<option value="">示例数据（不读取真实单据）<\/option>'/);
+    assert.match(source, /'<option value="">示例数据<\/option>'/);
     assert.doesNotMatch(source, /this\.activePreviewDoc\s*=\s*this\.sampleDocs\[0\]\.name/);
 });
 
@@ -798,4 +798,43 @@ test("every unsaved real preview carries the selected company scope verbatim", a
     await studio._loadRealPreviewIntoStage();
     assert.equal(sentArgs.company, "");
     assert.equal(sentArgs.template_name, "Global Template");
+});
+
+test("the editor keeps direct tools visible, paper settings closed and document loading in preview", () => {
+    const studio = makeStudio();
+    const oldUi = frappe.ui;
+    const oldIcon = frappe.utils.icon;
+    let html = "";
+    studio.$body = { html: value => { html = value; } };
+    try {
+        frappe.ui = {button: {html: opts => `<button id="${opts.attrs.id}"></button>`}};
+        frappe.utils.icon = () => "";
+        studio.renderShell();
+    } finally {
+        frappe.ui = oldUi;
+        frappe.utils.icon = oldIcon;
+    }
+    const identifiers = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+    assert.equal(new Set(identifiers).size, identifiers.length);
+    for (const key of ["undo", "redo", "bold", "align-l", "align-r", "merge"]) {
+        assert.ok(html.indexOf(`id="pts-btn-${key}"`) > html.indexOf('class="pts-quick"'));
+        assert.ok(html.indexOf(`id="pts-btn-${key}"`) < html.indexOf('id="pts-format-ribbon"'));
+    }
+    assert.match(html, /class="pts-side pts-hidden" id="pts-inspector-disclosure"/);
+    assert.match(html, /class="pts-review-tools"[\s\S]*id="pts-load-docs"/);
+    assert.doesNotMatch(html, /按纸宽排版|可用宽度|格式与表格工具/);
+});
+
+test("cell keyboard editing follows the focused merged cell rather than a previous selection", () => {
+    const studio = makeStudio();
+    studio.schema = {rows: [{}, {}], cols: [{}, {}], cells: [{r: 0, c: 1, rs: 2, cs: 1}]};
+    studio.selection = {anchorR: 1, anchorC: 0};
+    studio._refreshSelectionHighlight = () => {};
+    let target;
+    studio._clearSelectedCells = () => { target = studio.selection; };
+    studio._handleCanvasCellKeydown({ key: "Delete", target: {}, preventDefault() {},
+        currentTarget: {getAttribute: name => name === "data-r" ? "0" : "1"} });
+    assert.equal(target.anchorC, 1);
+    assert.equal(target.anchorR, 0);
+    assert.equal(target.r2, 1);
 });
