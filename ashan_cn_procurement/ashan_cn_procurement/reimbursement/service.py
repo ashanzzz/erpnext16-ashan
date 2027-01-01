@@ -7,7 +7,7 @@ from collections.abc import Iterable
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import cint, flt
 
 
 ACTIVE_RESERVATION_STATUSES = ("Draft", "Submitted")

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +59,21 @@ class SettlementTestCase(unittest.TestCase):
         for fragment in fragments:
             self.assertIn(fragment, message)
         return message
+
+
+class TestSettlementCandidateLines(SettlementTestCase):
+    def test_paid_and_free_lines_keep_exact_quota(self):
+        """Paid and zero-value lines survive selection without double counting."""
+        common = dict(item_name="Item", description="Spec", qty=2, uom="Kg")
+        paid = SimpleNamespace(name="L1", amount=50, custom_tax_amount=6.50, **common)
+        free = SimpleNamespace(name="L2", amount=0, is_free_item="1", **common)
+        invoice = SimpleNamespace(name="PI1", bill_no="B1", supplier="S1", outstanding_amount=56.50,
+                                  items=[paid, free])
+        quota = {"available_amount": 56.50}
+        rows = self.service._make_candidates(invoice, invoice.items, set(), quota)
+        self.assertEqual([(r["row"]["is_free_item"], r["row"]["amount"]) for r in rows], [(0, 56.50), (1, 0)])
+        self.assertEqual(rows[1]["row"]["rate"], 0)
+        self.assertEqual(self.service._make_candidates(invoice, invoice.items, {"L1", "L2"}, quota), [])
 
 
 class TestAuthoritativeInvoiceType(SettlementTestCase):
