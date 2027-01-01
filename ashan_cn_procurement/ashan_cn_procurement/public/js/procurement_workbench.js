@@ -3607,7 +3607,7 @@ class ProcurementOrderPickerCenter {
             };
         }
         if (doc.doctype === "Purchase Receipt") {
-            if (["Completed"].includes(st)) return null;
+            if (!doc.can_invoice_source || ["Completed"].includes(st)) return null;
             return {
                 label: "登记采购发票",
                 action: (d) => this.open_create_pi_from_pr_dialog([{ pr_name: d.name, company: d.company }], d.company, d),
@@ -3636,12 +3636,14 @@ class ProcurementOrderPickerCenter {
             primaryActionsHtml: (doc) => {
                 const nextStep = self.build_detail_next_step_config(doc);
                 const canQuickNoInvoicePr = (
+                    doc.can_quick_no_invoice === true &&
                     doc.doctype === "Purchase Receipt"
                     && Number(doc.docstatus) === 1
                     && doc.status !== "Completed"
                     && !Number(doc.custom_no_invoice_supplier || 0)
                 );
                 const canDirectPoBill = (
+                    doc.can_invoice_source === true &&
                     doc.doctype === "Purchase Order"
                     && Number(doc.docstatus) === 1
                     && !["Cancelled", "Stopped", "Closed", "Completed", "To Bill"].includes(doc.status || "")
@@ -4904,10 +4906,11 @@ class ProcurementOrderPickerCenter {
                             <input type="date" class="ashan-po-input" id="field-pr-posting-date" value="${default_posting_date}">
                         </div>
                     </div>
+                    ${doc.can_quick_no_invoice ? `
                     <label class="ashan-smart-toggle-box" id="field-pr-no-invoice-wrap">
                         <input type="checkbox" id="field-pr-no-invoice-supplier" ${Number(doc.custom_no_invoice_supplier || 0) ? "checked" : ""} />
                         <span><strong>无票供应商</strong>：保存生效后自动生成入库同日、供应商为「无票供应商」的无票采购发票</span>
-                    </label>
+                    </label>` : ""}
                 </div>
 
                 <!-- 2. 实收物料明细工作表 -->
@@ -4957,7 +4960,8 @@ class ProcurementOrderPickerCenter {
             primary_action_label: doc.docstatus === 1 ? __("保存修改并重新生效") : __("保存修改并正式发布"),
             primary_action: async () => {
                 const posting_date = ($wrap.find("#field-pr-posting-date").val() || "").trim();
-                const no_invoice_supplier = $wrap.find("#field-pr-no-invoice-supplier").is(":checked") ? 1 : 0;
+                const no_invoice_supplier = doc.can_quick_no_invoice
+                    ? ($wrap.find("#field-pr-no-invoice-supplier").is(":checked") ? 1 : 0) : null;
                 if (!posting_date) {
                     frappe.msgprint(__("请选择实际入库日期。"));
                     return;
