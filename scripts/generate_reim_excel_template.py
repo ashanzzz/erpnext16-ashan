@@ -1,5 +1,7 @@
 """Generate the canonical & editable 17-column (A..Q) Reimbursement Excel template."""
 
+import json
+import sys
 from pathlib import Path
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, Side
@@ -263,11 +265,19 @@ def build_reimbursement_workbook() -> openpyxl.Workbook:
 
 def main() -> None:
     """Save canonical print_engine template and editable workspace Excel template."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ashan_cn_procurement"))
+    from ashan_cn_procurement.print_engine.schema_renderer import get_factory_reimbursement_schema
+
     wb = build_reimbursement_workbook()
     for path in (CANONICAL_TEMPLATE_PATH, USER_EDITABLE_PATH):
         path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(path)
         print(f"Saved Excel print template: {path}")
+    # Include a data-free, reproducible factory layout in clean installs, without committing Excel files.
+    schema = get_factory_reimbursement_schema()
+    snapshot = CANONICAL_TEMPLATE_PATH.with_suffix(".json")
+    output = json.dumps(schema, ensure_ascii=False, separators=(",", ":")).replace("},{", "},\n{")
+    snapshot.write_text(output + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ HTML (without inline ``style=`` attributes) for browser preview and printing.
 from __future__ import annotations
 
 import html
-import math
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from pathlib import Path
 from typing import Any
@@ -50,53 +50,63 @@ _BORDER_RANK = {
 }
 
 
-def amount_to_chinese_upper(amount: float | int | str) -> str:
-    """Convert numeric RMB amount into uppercase Chinese financial text."""
+def print_amount(amount: Decimal | float | int | str | None) -> Decimal:
+    """Normalize the printed RMB value once, without changing ledger or tax calculations."""
     try:
-        val = float(amount or 0)
-    except (TypeError, ValueError):
-        val = 0.0
-    if not math.isfinite(val):
-        val = 0.0
-    digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
-    units = [["元", "万", "亿"], ["", "拾", "佰", "仟"]]
-    head = "负" if val < 0 else ""
-    total_cents = round(abs(val) * 100)
-    if total_cents == 0:
+        value = Decimal(str(amount if amount not in (None, "") else 0).strip().replace(",", ""))
+        if not value.is_finite() or value.adjusted() >= 16:
+            raise ValueError("打印金额不是有效数值或超出大写金额范围。")
+        value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation as exc:
+        raise ValueError("打印金额格式无效。") from exc
+    if value.adjusted() >= 16:
+        raise ValueError("打印金额超出大写金额范围。")
+    return value if value else Decimal("0.00")
+
+
+def amount_to_chinese_upper(amount: Decimal | float | int | str) -> str:
+    """Render four-digit groups separately so integer zeros cannot consume fractional digits."""
+    value = print_amount(amount)
+    if not value:
         return "零元整"
-
-    jiao = (total_cents // 10) % 10
-    fen = total_cents % 10
-    suffix = ""
-    if jiao > 0:
-        suffix += digits[jiao] + "角"
-    if fen > 0:
-        if jiao == 0 and total_cents >= 100:
-            suffix += "零"
-        suffix += digits[fen] + "分"
-    if not suffix:
-        suffix = "整"
-
-    int_part = total_cents // 100
-    sections = []
-    for unit_name in units[0]:
-        if int_part <= 0:
-            break
-        sec = ""
-        for small_unit in units[1]:
-            if int_part <= 0:
-                break
-            sec = digits[int_part % 10] + small_unit + sec
-            int_part //= 10
-        sec = re.sub(r"(零.)*零$", "", sec) or "零"
-        sections.insert(0, sec + unit_name)
-
-    res = head + "".join(sections) + suffix
-    res = re.sub(r"(零.)*零元", "元", res)
-    res = re.sub(r"(零.)+", "零", res)
-    if res == "整":
-        return "零元整"
-    return res
+    digits = "零壹贰叁肆伍陆柒捌玖"
+    yuan, cents = divmod(int(abs(value) * 100), 100)
+    jiao, fen = divmod(cents, 10)
+    groups = []
+    while yuan:
+        yuan, group = divmod(yuan, 10000)
+        groups.append(group)
+    parts = []
+    skipped = False
+    for index in reversed(range(len(groups))):
+        group = groups[index]
+        if not group:
+            skipped = True
+            continue
+        if parts and (skipped or group < 1000):
+            parts.append("零")
+        skipped = False
+        section = []
+        for place in (3, 2, 1, 0):
+            digit = group // 10 ** place % 10
+            if digit:
+                if section and section[-1] is None:
+                    section[-1] = "零"
+                section.append(digits[digit] + ("", "拾", "佰", "仟")[place])
+            elif section and section[-1] is not None:
+                section.append(None)
+        parts.append("".join(word for word in section if word) + ("", "万", "亿", "万亿")[index])
+    if parts:
+        parts.append("元")
+    if jiao:
+        parts.append(digits[jiao] + "角")
+    if fen:
+        if not jiao and groups:
+            parts.append("零")
+        parts.append(digits[fen] + "分")
+    if not cents:
+        parts.append("整")
+    return ("负" if value < 0 else "") + "".join(parts)
 
 
 def _apply_tint(hex_color: str, tint: float | None) -> str:
