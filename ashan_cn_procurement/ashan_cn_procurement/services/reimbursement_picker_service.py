@@ -2468,6 +2468,10 @@ def _build_merged_voucher_and_invoice_pdf(
     paper_size: str = "A4",
     orientation: str = "landscape",
     require_voucher: bool = True,
+    paper_width_mm: float | None = None,
+    paper_height_mm: float | None = None,
+    margins_mm: dict | None = None,
+    expected_pages: int | None = None,
 ) -> tuple[bytes, int]:
     """Assemble optional voucher sheet PNG page(s) and original Tax Invoice PDFs into one merged PDF."""
     import pypdf
@@ -2477,18 +2481,29 @@ def _build_merged_voucher_and_invoice_pdf(
     voucher_list = list(voucher_pages_bytes or [])
     if require_voucher and not voucher_list:
         frappe.throw(_("未收到整算单打印页面，无法生成合集 PDF。"))
+    if require_voucher and expected_pages is not None and len(voucher_list) != expected_pages:
+        frappe.throw(_("整算单页数与当前模板不一致，请重新预览后再打印。"))
     if not ready_pdfs:
         frappe.throw(_("未找到可合并的发票原件 PDF。"))
 
-    _paper_label, _paper_orientation, pw_mm, ph_mm = _resolve_paper_dims(paper_size, orientation)
+    if paper_size == "Custom" and (not paper_width_mm or not paper_height_mm):
+        frappe.throw(_("缺少自定义纸张尺寸，请重新生成预览。"))
+    _paper_label, _paper_orientation, pw_mm, ph_mm = _resolve_paper_dims(
+        paper_size, orientation, paper_width_mm, paper_height_mm
+    )
     dpi = 200.0
-    page_w_px = max(400, int(round(pw_mm / 25.4 * dpi)))
-    page_h_px = max(400, int(round(ph_mm / 25.4 * dpi)))
-    margin_x_px = int(round(7.6 / 25.4 * dpi))
-    margin_top_px = int(round(7.6 / 25.4 * dpi))
-    margin_bot_px = int(round(11.4 / 25.4 * dpi))
-    avail_w = max(100, page_w_px - 2 * margin_x_px)
-    avail_h = max(100, page_h_px - margin_top_px - margin_bot_px)
+    margins = margins_mm or {}
+
+    def pixels(mm: float) -> int:
+        return int(round(mm / 25.4 * dpi))
+
+    page_w_px, page_h_px = pixels(pw_mm), pixels(ph_mm)
+    margin_left_px = pixels(margins.get("left", 7.6))
+    margin_top_px = pixels(margins.get("top", 7.6))
+    avail_w = page_w_px - margin_left_px - pixels(margins.get("right", 7.6))
+    avail_h = page_h_px - margin_top_px - pixels(margins.get("bottom", 11.4))
+    if avail_w <= 0 or avail_h <= 0:
+        frappe.throw(_("页边距超出纸张范围，请调整打印模板。"))
 
     writer = pypdf.PdfWriter()
 
@@ -2509,7 +2524,7 @@ def _build_merged_voucher_and_invoice_pdf(
         new_h = max(1, int(round(rgb.height * scale)))
         resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
         canvas = Image.new("RGB", (page_w_px, page_h_px), (255, 255, 255))
-        canvas.paste(resized, ((page_w_px - new_w) // 2, margin_top_px))
+        canvas.paste(resized, (margin_left_px + (avail_w - new_w) // 2, margin_top_px))
 
         page_pdf_buf = io.BytesIO()
         canvas.save(page_pdf_buf, format="PDF", resolution=dpi)
@@ -3467,6 +3482,10 @@ def record_reimbursement_print(
                 ready_pdfs,
                 paper_size=str(pre_excel.get("paper_size") or "A4"),
                 orientation=str(pre_excel.get("orientation") or "landscape"),
+                paper_width_mm=pre_excel.get("paper_width_mm"),
+                paper_height_mm=pre_excel.get("paper_height_mm"),
+                margins_mm=pre_excel.get("margins_mm"),
+                expected_pages=cint((pre_excel.get("template_meta") or {}).get("pages")),
                 require_voucher=True,
             )
             merged_pdf_filename = f"{rr.name}_含{invoice_pdf_count}张发票.pdf"

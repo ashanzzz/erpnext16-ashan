@@ -227,14 +227,22 @@ def run_print_with_invoices_tests() -> dict:
             ]),
         )
         rr_sub = r_sub["rr_name"]
+        try:
+            record_reimbursement_print(rr_name=rr_sub, include_invoices=1,
+                                       voucher_pages_b64=_make_sample_png_b64(num_pages=2))
+        except frappe.ValidationError as exc:
+            assert "页数" in str(exc)
+        else:
+            raise AssertionError("Unexpected second voucher page was accepted")
+        assert int(frappe.db.get_value("Reimbursement Request", rr_sub, "print_count") or 0) == 0
         res_sub = record_reimbursement_print(
             rr_name=rr_sub,
             include_invoices=1,
-            voucher_pages_b64=_make_sample_png_b64(num_pages=2),
+            voucher_pages_b64=_make_sample_png_b64(num_pages=1),
         )
         assert res_sub.get("counted") is True, res_sub
         assert int(res_sub.get("print_count") or 0) == 1, res_sub
-        assert res_sub.get("merged_page_count") == 3, res_sub
+        assert res_sub.get("merged_page_count") == 2, res_sub
         assert int(frappe.db.get_value("Reimbursement Request", rr_sub, "print_count") or 0) == 1
         assert frappe.db.exists(
             "Access Log",
@@ -587,6 +595,30 @@ def run_print_with_invoices_tests() -> dict:
 
 class TestReimbursementPrintWithInvoices(FrappeTestCase):
     """FrappeTestCase wrapper for combined reimbursement + Tax Invoice PDF printing."""
+
+    def test_custom_voucher_pages_and_original_invoice_dimensions(self):
+        from tempfile import TemporaryDirectory
+        from ashan_cn_procurement.services.reimbursement_picker_service import _build_merged_voucher_and_invoice_pdf
+
+        with TemporaryDirectory() as folder:
+            original = Path(folder) / "invoice.pdf"
+            original.write_bytes(_make_blank_pdf_bytes(num_pages=2))
+            raw = base64.b64decode(_make_sample_png_b64()[0].split(",", 1)[1])
+            args = dict(paper_size="Custom", paper_width_mm=238.5, paper_height_mm=172.0,
+                        margins_mm={"left": 5.0, "right": 12.0}, expected_pages=1)
+            sources = [{"pdf_path": original}]
+            with self.assertRaises(frappe.ValidationError):
+                _build_merged_voucher_and_invoice_pdf([raw, raw], sources, **args)
+            with self.assertRaises(frappe.ValidationError):
+                _build_merged_voucher_and_invoice_pdf([raw], sources, **dict(args, expected_pages=2))
+            data, count = _build_merged_voucher_and_invoice_pdf([raw], sources, **args)
+            pdf = PdfReader(io.BytesIO(data))
+            self.assertEqual((count, len(pdf.pages)), (3, 3))
+            for axis, expected in (("width", 238.5), ("height", 172.0)):
+                self.assertAlmostEqual(float(getattr(pdf.pages[0].mediabox, axis)) * 25.4 / 72, expected, delta=0.1)
+            for page in pdf.pages[1:]:
+                self.assertAlmostEqual(float(page.mediabox.width), 595.3, places=1)
+                self.assertAlmostEqual(float(page.mediabox.height), 396.9, places=1)
 
     def test_print_with_invoices_bundle_and_guards(self):
         result = run_print_with_invoices_tests()
