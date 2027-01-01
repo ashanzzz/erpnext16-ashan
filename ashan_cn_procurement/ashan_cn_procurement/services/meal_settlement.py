@@ -194,9 +194,20 @@ def save_meal_workbench_data(settlement_month, records, default_meal_price=15.0,
 	if isinstance(records, str):
 		records = json.loads(records)
 
+	try:
+		period = datetime.date.fromisoformat(f"{settlement_month}-01").strftime("%Y-%m")
+		dates = [datetime.date.fromisoformat(str(row.get("dining_date"))) for row in records if isinstance(row, dict)]
+	except (TypeError, ValueError):
+		frappe.throw(_("请核对工作餐结算月份及用餐日期。"))
+	if (not isinstance(records, list) or len(set(dates)) != len(records) or period != settlement_month
+			or any(day.strftime("%Y-%m") != period for day in dates)):
+		frappe.throw(_("用餐日期重复或不属于当前结算月份，未保存。"))
+
 	doc_name = f"MEAL-{settlement_month}"
 	if frappe.db.exists("Ashan Monthly Meal Settlement", doc_name):
 		doc = frappe.get_doc("Ashan Monthly Meal Settlement", doc_name)
+		if doc.status == "已核定":
+			frappe.throw(_("当前月份已核定，不能覆盖工作餐明细。"))
 	else:
 		doc = frappe.new_doc("Ashan Monthly Meal Settlement")
 		doc.settlement_month = settlement_month
