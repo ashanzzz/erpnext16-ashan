@@ -21,9 +21,12 @@ Reduce the first-use complexity of the existing Print Template Studio and close 
 - Keep company templates and snapshots separate. Never auto-bind an unscoped payroll template or use a missing historical salary field as a zero value.
 
 ## UX scope
-- Keep save as the single primary action; group preview/test print together and progressively disclose low-frequency management and formatting controls.
+- During editing, keep Save as the primary action. During preview, surface Test Print and Return to Editing. Keep sample data selected until explicit document selection.
 - Make grid cells keyboard focusable; arrows move selection, Enter/F2 edit, Delete clears only when grid has focus; editable inputs are protected.
 - Preserve current schema, printer output data, page routes, and standard print output.
+
+- Show frequent cell tools directly. Separate screen zoom from changes to saved column widths. Place document fields and page controls in mutually exclusive panes. Show paper warnings only on exceptions.
+- On keyboard edit, the focus, selection and entry bar must identify the same cell. Escape cancels the current edit, Enter confirms it, and inserting a field respects the selected text. Keep an accessible way to reopen a dirty editor from the list.
 
 ## Tests
 - Node behavior tests: create-only undo/redo, grid keyboard navigation and editable-target guard, preview carries template/company and defaults to sample, latest version response is ignored on template switch.
