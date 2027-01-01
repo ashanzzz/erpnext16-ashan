@@ -74,6 +74,7 @@ def load_page_module(settlement):
     assert spec and spec.loader
     with patch.dict(sys.modules, stubs):
         spec.loader.exec_module(module)
+        frappe.db.get_table_columns = Mock(return_value=module._PROFILE_FIELDS)
         return module, frappe
 
 
@@ -176,6 +177,44 @@ class TestPayrollLegacySettlementLock(unittest.TestCase):
         self.assertIn("sync_settlement_action_states", script)
         self.assertIn("if (this.is_settlement_locked())", script)
         self.assertNotIn('id="btn-finalize"', script)
+
+    def test_incompatible_profile_does_not_calculate_or_output_zero_payslips(self):
+        settlement = FakeSettlement()
+        module, frappe = load_page_module(settlement)
+        frappe.db.exists.return_value = False
+        frappe.db.get_table_columns.return_value = ["name", "employee_no"]
+        frappe.get_all = Mock(return_value=[])
+        args = (settlement.period_month, settlement.company)
+        state = module.get_payroll_workbench_data(*args)
+        self.assertTrue(state["legacy_unavailable"])
+        self.assertNotIn("summary", state)
+        self.assertNotIn("items", state)
+        for fn in (module.get_payslip_print_data, module.export_payroll_excel):
+            with self.assertRaisesRegex(ValidationError, "档案字段"):
+                fn(*args)
+        with self.assertRaisesRegex(ValidationError, "档案字段"):
+            module.save_payroll_settlement({"company": settlement.company, "period_month": settlement.period_month})
+        with self.assertRaisesRegex(ValidationError, "档案字段"):
+            module.upload_boss_payroll_file("invalid", "test.xlsx", *args)
+        settlement.save.assert_not_called()
+        self.assertTrue(all(call.args[0] == "Ashan Holiday Calendar" for call in frappe.get_all.call_args_list))
+
+    def test_locked_snapshot_works_without_current_profile_columns(self):
+        settlement = FakeSettlement(status="已发放")
+        settlement.check_permission = Mock()
+        settlement.full_work_days, settlement.full_work_hours, settlement.fixed_work_hours = 20, 160, 172
+        settlement.tax_cycle_start_month = "2025-12"
+        settlement.settlement_items = [SimpleNamespace(as_dict=lambda: {"net_pay": 1.05})]
+        module, frappe = load_page_module(settlement)
+        frappe.get_all = Mock(return_value=[])
+        args = (settlement.period_month, settlement.company)
+        data = module.get_payroll_workbench_data(*args)
+        self.assertEqual(data["summary"]["total_net_pay"], 1.05)
+        self.assertEqual(data["full_work_days"], 20)
+        self.assertTrue(data["locked"])
+        settlement.check_permission.assert_called_once_with("read")
+        self.assertEqual(module.get_payslip_print_data(*args)["items"], data["items"])
+        frappe.db.get_table_columns.assert_not_called()
 
     def test_unlocked_draft_is_not_marked_locked(self):
         module, _frappe = load_page_module(FakeSettlement(status="草稿"))

@@ -10,7 +10,7 @@
     color: #1e293b;
 }
 
-/* 1. 严格统一单行全能控制栏 (Single-line Header Bar) */
+/* Keep period and company controls usable on small Desk viewports. */
 .payroll-unified-header-bar {
     display: flex;
     align-items: center;
@@ -22,7 +22,7 @@
     margin-bottom: 12px;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
     gap: 8px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     overflow: visible;
     position: relative;
     z-index: 100;
@@ -33,8 +33,29 @@
 .payroll-header-right {
     display: flex;
     align-items: center;
-    gap: 8px;
-    white-space: nowrap;
+    gap: var(--ashan-space-2);
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+}
+
+.payroll-workbench-wrapper :is(.payroll-company-tabs, .payroll-period-select) {
+    max-width: 100%;
+    min-width: 0;
+}
+.payroll-workbench-wrapper .payroll-period-select:focus-visible {
+    outline: 2px solid var(--ashan-color-blue-700);
+}
+@media (max-width: 46rem) {
+    .payroll-workbench-wrapper .payroll-unified-header-bar { padding: var(--ashan-space-2); }
+    .payroll-workbench-wrapper .payroll-header-center { width: 100%; }
+    .payroll-workbench-wrapper .ashan-period-navigator { flex-wrap: wrap; max-width: 100%; }
+    .payroll-workbench-wrapper :is(.ashan-nav-btn, .ashan-nav-today-btn, .ashan-period-display-btn, .payroll-period-select) {
+        min-height: 2.75rem;
+        min-width: 2.75rem;
+    }
+    .payroll-workbench-wrapper .ashan-period-mount { max-width: 100%; }
+    .payroll-workbench-wrapper .payroll-period-capsule { order: 2; }
 }
 
 .payroll-header-title {
