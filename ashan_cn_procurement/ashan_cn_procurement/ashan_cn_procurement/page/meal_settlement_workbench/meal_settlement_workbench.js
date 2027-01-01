@@ -89,128 +89,51 @@ class MealSettlementWorkbench {
 
     render_layout() {
         this.$wrapper = $(`
-            <div class="meal-workbench-container">
-                <!-- ❶ 顶部统一单行控制栏 -->
-                <div class="meal-top-bar">
-                    <div class="meal-bar-left">
-                        <div class="meal-page-title">
-                            <strong>吉众 & 祺富 员工工作餐月结</strong>
+            <div class="meal-workbench-container" id="meal-desk">
+                <div class="meal-tools">
+                    <div id="mount-period-selector"></div>
+                    <div id="mount-save-indicator" role="status"></div>
+                    <button class="btn btn-default" id="meal-reload" hidden>重试</button>
+                    <button class="btn btn-default" id="btn-upload-excel">导入 Excel</button>
+                    <button class="btn btn-default" id="btn-print-summary">打印</button>
+                    <details id="meal-actions">
+                        <summary>更多</summary>
+                        <div class="meal-menu">
+                            <button class="btn btn-default" id="btn-save-draft" title="Ctrl+S">保存草稿</button>
+                            <button class="btn btn-default" id="btn-export-excel">导出 Excel</button>
+                            <button class="btn btn-default text-danger" id="btn-clear-month">清空本月</button>
                         </div>
-
-                        <!-- 稳态零位移自动保存指示器 (AshanUI Kit 挂载点) -->
-                        <div id="mount-save-indicator"></div>
-
-                        <!-- 统一年月账期选择器 (AshanUI Kit 挂载点) -->
-                        <div id="mount-period-selector"></div>
-
-                        <!-- 基准单价控制区 (带显式保存应用按钮) -->
-                        <div class="meal-price-control-box">
-                            <span class="meal-price-label">基准单价:</span>
-                            <div class="meal-price-input-wrap">
-                                <input type="number" step="0.5" id="inp-base-price" class="inp-base-price" value="15.0" />
-                                <span class="meal-price-unit">元/份</span>
-                            </div>
-                            <button class="btn-apply-base-price" id="btn-apply-base-price" title="保存基准单价并同步重新核算全月日明细">
-                                保存并应用
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="meal-bar-right">
-                        <button class="btn-meal-outline" id="btn-upload-excel">
-                            导入订餐 Excel
-                        </button>
-                        <button class="btn-meal-outline" id="btn-export-excel">
-                            导出 1:1 Excel
-                        </button>
-                        <button class="btn-meal-outline" id="btn-print-summary">
-                            单证预览/打印
-                        </button>
-                        <button class="btn-meal-danger" id="btn-clear-month" title="清空当月所有用餐明细数据">
-                            清空本月
-                        </button>
-                        <button class="btn-meal-primary" id="btn-save-draft" title="手动保存当前草稿 (快捷键: Ctrl+S)">
-                            保存草稿
-                        </button>
-                        <button class="btn-meal-primary" id="btn-finalize-settlement" style="background: #059669; border-color: #047857;">
-                            完成本月核定
-                        </button>
-                    </div>
+                    </details>
+                    <button class="btn btn-primary" id="btn-finalize-settlement">核定本月</button>
                 </div>
-
-                <!-- ❷ KPI 统计卡片看板 -->
-                <div class="meal-kpi-grid">
-                    <div class="meal-kpi-card qifu">
-                        <div class="meal-kpi-label">
-                            <span>祺富机械用餐</span>
-                            <span id="kpi-qifu-price-tag">¥15.00/份</span>
+                <div class="meal-totals">
+                    <div>全月餐费<strong id="kpi-total-amount"></strong><span id="kpi-total-count"></span></div>
+                    <div>祺富<strong id="kpi-qifu-amount"></strong><span id="kpi-qifu-count"></span></div>
+                    <div>吉众<strong id="kpi-jizhong-amount"></strong><span id="kpi-jizhong-count"></span></div>
+                    <div>日均餐费<strong id="kpi-avg-amount"></strong></div>
+                    <details id="meal-price">
+                        <summary>基准单价 <span id="meal-unit-price"></span></summary>
+                        <div class="meal-menu">
+                            <label for="inp-base-price">全月单价（元/份）</label>
+                            <input type="number" step="0.01" min="0.01" id="inp-base-price" class="form-control">
+                            <button class="btn btn-default" id="btn-apply-base-price">应用到全月</button>
                         </div>
-                        <div class="meal-kpi-count" id="kpi-qifu-count">0 份</div>
-                        <div class="meal-kpi-amount">餐费合计: <strong id="kpi-qifu-amount" style="color: #1d4ed8;">¥ 0.00</strong></div>
-                    </div>
-                    <div class="meal-kpi-card jizhong">
-                        <div class="meal-kpi-label">
-                            <span>吉众机电用餐</span>
-                            <span id="kpi-jizhong-price-tag">¥15.00/份</span>
-                        </div>
-                        <div class="meal-kpi-count" id="kpi-jizhong-count">0 份</div>
-                        <div class="meal-kpi-amount">餐费合计: <strong id="kpi-jizhong-amount" style="color: #047857;">¥ 0.00</strong></div>
-                    </div>
-                    <div class="meal-kpi-card total">
-                        <div class="meal-kpi-label">
-                            <span>两公司总用餐</span>
-                            <span>全月合计</span>
-                        </div>
-                        <div class="meal-kpi-count" id="kpi-total-count">0 份</div>
-                        <div class="meal-kpi-amount">支出总额: <strong id="kpi-total-amount" style="color: #ea580c;">¥ 0.00</strong></div>
-                    </div>
-                    <div class="meal-kpi-card avg">
-                        <div class="meal-kpi-label">
-                            <span>日均餐费支出</span>
-                            <span>均摊标准</span>
-                        </div>
-                        <div class="meal-kpi-count" id="kpi-avg-amount">¥ 0.00</div>
-                        <div class="meal-kpi-amount">经办权限: <span style="color: #10b981; font-weight: 600;">吉众/祺富互通</span></div>
-                    </div>
+                    </details>
                 </div>
-
-                <!-- ❸ 每日明细录入表格 -->
-                <div class="meal-table-card">
-                    <div class="meal-table-wrap">
-                        <table class="meal-table" id="table-meal-records">
-                            <thead>
-                                <tr>
-                                    <th style="width: 110px;">日期</th>
-                                    <th style="width: 70px;">星期</th>
-                                    <th style="width: 95px;">节假日/类型</th>
-                                    <th style="width: 105px; background: #eff6ff; color: #1e40af;">祺富数量</th>
-                                    <th style="width: 105px; background: #ecfdf5; color: #065f46;">吉众数量</th>
-                                    <th style="width: 90px;">餐费单价</th>
-                                    <th style="width: 110px; text-align: right;">祺富金额</th>
-                                    <th style="width: 110px; text-align: right;">吉众金额</th>
-                                    <th style="width: 105px;">用餐数量合计</th>
-                                    <th style="width: 120px; text-align: right; font-weight: 700;">金额合计</th>
-                                    <th style="min-width: 150px; text-align: left;">备注</th>
-                                </tr>
-                            </thead>
-                            <tbody id="tbody-meal-records">
-                                <tr><td colspan="11" style="text-align: center; padding: 40px; color: #94a3b8;">正在加载餐费数据...</td></tr>
-                            </tbody>
-                            <tfoot id="tfoot-meal-records">
-                                <tr>
-                                    <td colspan="3" style="text-align: center; font-weight: 700;">全月合计</td>
-                                    <td id="foot-qifu-count" style="color: #1d4ed8; font-weight: 700;">0</td>
-                                    <td id="foot-jizhong-count" style="color: #047857; font-weight: 700;">0</td>
-                                    <td>—</td>
-                                    <td id="foot-qifu-amount" style="text-align: right; font-weight: 700; color: #1d4ed8;">¥ 0.00</td>
-                                    <td id="foot-jizhong-amount" style="text-align: right; font-weight: 700; color: #047857;">¥ 0.00</td>
-                                    <td id="foot-total-count" style="font-weight: 700;">0</td>
-                                    <td id="foot-total-amount" style="text-align: right; font-weight: 700; color: #ea580c;">¥ 0.00</td>
-                                    <td></td>
-                                </tr>
-                            </tfoot>
-                        </table>
-                    </div>
+                <div class="meal-table-wrap" role="region" aria-label="每日工作餐" tabindex="0">
+                    <table class="meal-table ashan-layout-managed" data-ashan-layout="page" id="table-meal-records" aria-label="每日工作餐">
+                        <colgroup><col><col span="3"><col span="2"><col><col><col></colgroup>
+                        <thead><tr>
+                            <th>日期</th><th>祺富（份）</th><th>吉众（份）</th><th>单价（元）</th>
+                            <th>祺富金额</th><th>吉众金额</th><th>合计份数</th><th>餐费合计</th><th>备注</th>
+                        </tr></thead>
+                        <tbody id="tbody-meal-records"><tr><td colspan="9">加载中…</td></tr></tbody>
+                        <tfoot id="tfoot-meal-records"><tr>
+                            <td>全月合计</td><td id="foot-qifu-count"></td><td id="foot-jizhong-count"></td><td>—</td>
+                            <td id="foot-qifu-amount"></td><td id="foot-jizhong-amount"></td>
+                            <td id="foot-total-count"></td><td id="foot-total-amount"></td><td></td>
+                        </tr></tfoot>
+                    </table>
                 </div>
             </div>
         `);
@@ -282,7 +205,23 @@ class MealSettlementWorkbench {
     bind_events() {
         const self = this;
 
-        // 基准单价【💾 保存并应用】按钮
+        this.$wrapper.find('#meal-reload').on('click', () => self.load_data(self.current_month));
+        const $menus = this.$wrapper.find('#meal-actions, #meal-price');
+        $menus.on('keydown', e => {
+            if (e.key !== 'Escape') return;
+            e.currentTarget.open = false;
+            e.currentTarget.querySelector('summary').focus();
+        });
+        this.$wrapper.on('click', e => {
+            for (const menu of $menus) {
+                if (!menu.contains(e.target) || e.target.closest('button')) menu.open = false;
+            }
+        });
+        this.$wrapper.find('#meal-price').on('toggle', e => {
+            if (e.currentTarget.open && self.workbench_data) {
+                self.$wrapper.find('#inp-base-price').val(self.workbench_data.default_meal_price);
+            }
+        });
         this.$wrapper.find('#btn-apply-base-price').on('click', () => {
             self.apply_base_price_to_all();
         });
@@ -291,7 +230,7 @@ class MealSettlementWorkbench {
         this.$wrapper.find('#inp-base-price').on('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
-                self.apply_base_price_to_all();
+                self.$wrapper.find('#btn-apply-base-price').trigger('click');
             }
         });
 
@@ -401,6 +340,9 @@ class MealSettlementWorkbench {
         if (this._isLoading || this.hasPendingChanges || this.is_saving) return;
         this._isLoading = true;
         this.$wrapper.find('.meal-input-count, .meal-input-remark').prop('disabled', true);
+        this.$wrapper.find('.meal-table-wrap, .meal-totals').prop('hidden', true);
+        this.saveIndicator?.setDraft?.('加载中…');
+        this.$wrapper.find('#meal-reload').prop('hidden', true);
         frappe.call({
             method: 'ashan_cn_procurement.services.meal_settlement.get_meal_workbench_data',
             args: { settlement_month: month },
@@ -412,13 +354,17 @@ class MealSettlementWorkbench {
                     self.workbench_data = r.message;
                     self.render_data();
                 } else {
-                    frappe.msgprint(__('返回的餐费账期不一致，请刷新后重试。'));
+                    self.workbench_data = null;
+                    self.saveIndicator?.setError('账期不符');
+                    self.$wrapper.find('#meal-reload').prop('hidden', false);
                 }
             },
             error: () => {
                 self._isLoading = false;
                 if (month !== self.current_month) return self.load_data(self.current_month);
-                frappe.show_alert({ message: __('加载餐费月结数据失败，请刷新重试'), indicator: 'red' });
+                self.workbench_data = null;
+                self.saveIndicator?.setError('加载失败');
+                self.$wrapper.find('#meal-reload').prop('hidden', false);
             }
         });
     }
@@ -428,32 +374,24 @@ class MealSettlementWorkbench {
         if (!data) return;
 
         const defaultPrice = flt(data.default_meal_price || 15.0);
+        this.$wrapper.find('.meal-table-wrap, .meal-totals').prop('hidden', false);
         this.$wrapper.find('#inp-base-price').val(defaultPrice.toFixed(2));
-        this.$wrapper.find('#kpi-qifu-price-tag, #kpi-jizhong-price-tag').text(`¥${defaultPrice.toFixed(2)}/份`);
+        this.$wrapper.find('#meal-unit-price').text(AshanUI.formatMoney(defaultPrice, true, '/份'));
 
         const isFinalized = data.status === '已核定';
 
         if (this.saveIndicator) {
             if (isFinalized) {
-                this.saveIndicator.setLocked('已核定锁定');
+                this.saveIndicator.setLocked('已核定');
             } else {
-                this.saveIndicator.setSaved();
+                this.saveIndicator.setDraft('草稿');
             }
         }
 
-        if (isFinalized) {
-            this.$wrapper.find('#btn-finalize-settlement')
-                .text('取消核定 (重新录入)')
-                .css({ 'background': '#64748b', 'border-color': '#475569' });
-            this.$wrapper.find('#inp-base-price, #btn-apply-base-price, #btn-clear-month, #btn-upload-excel, #btn-save-draft')
-                .prop('disabled', true).css('opacity', '0.6');
-        } else {
-            this.$wrapper.find('#btn-finalize-settlement')
-                .text('完成本月核定')
-                .css({ 'background': '#059669', 'border-color': '#047857' });
-            this.$wrapper.find('#inp-base-price, #btn-apply-base-price, #btn-clear-month, #btn-upload-excel, #btn-save-draft')
-                .prop('disabled', false).css('opacity', '1');
-        }
+        this.$wrapper.find('#btn-finalize-settlement').text(isFinalized ? '取消核定' : '核定本月');
+        this.$wrapper.find('#inp-base-price, #btn-apply-base-price, #btn-clear-month, #btn-upload-excel, #btn-save-draft')
+            .prop('disabled', isFinalized);
+        this.$wrapper.find('#meal-price').prop('open', false);
 
         this.render_kpis(data.kpis);
         this.render_table(data.daily_records, isFinalized);
@@ -472,7 +410,7 @@ class MealSettlementWorkbench {
         this.$wrapper.find('#kpi-total-count').text(`${kpis.grand_total_count || 0} 份`);
         this.$wrapper.find('#kpi-total-amount').text(fmt(kpis.grand_total_amount || 0));
 
-        this.$wrapper.find('#kpi-avg-amount').text(`${fmt(kpis.average_daily_amount || 0)} / 天`);
+        this.$wrapper.find('#kpi-avg-amount').text(fmt(kpis.average_daily_amount || 0));
 
         // 表尾汇总
         this.$wrapper.find('#foot-qifu-count').text(kpis.qifu_total_count || 0);
@@ -490,49 +428,27 @@ class MealSettlementWorkbench {
         $tbody.empty();
 
         if (!records || !records.length) {
-            $tbody.html('<tr><td colspan="11" style="text-align: center; padding: 40px; color: #94a3b8;">本月暂无订餐数据</td></tr>');
+            $tbody.html('<tr><td colspan="9">本月暂无订餐数据</td></tr>');
             return;
         }
 
         records.forEach((r, idx) => {
-            const isWeekend = r.day_of_week === '周六' || r.day_of_week === '周日';
-            const rowClass = r.is_holiday ? 'row-holiday' : (isWeekend ? 'row-weekend' : '');
-            let typeBadge = '<span style="color:#64748b; font-size:11px;">工作日</span>';
-            if (r.is_holiday) {
-                typeBadge = `<span style="background:#fef3c7; color:#b45309; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600;">${r.holiday_name || '节假日'}</span>`;
-            } else if (isWeekend) {
-                typeBadge = '<span style="background:#f1f5f9; color:#64748b; padding:2px 6px; border-radius:4px; font-size:11px;">周末</span>';
-            }
-
-            const disabledAttr = isFinalized ? 'disabled' : '';
-
+            const date = mealEsc(r.dining_date);
+            const holiday = r.is_holiday ? mealEsc(r.holiday_name || '节假日') : '';
+            const disabled = isFinalized ? 'disabled' : '';
             const $tr = $(`
-                <tr class="${rowClass}" data-idx="${idx}">
-                    <td><strong>${mealEsc(r.dining_date)}</strong></td>
-                    <td style="color: ${isWeekend ? '#ef4444' : '#475569'}; font-weight: ${isWeekend ? '600' : 'normal'};">${r.day_of_week}</td>
-                    <td>${typeBadge}</td>
-                    <td>
-                        <input type="number" min="0" class="meal-input-count inp-qifu" data-field="qifu_count" value="${r.qifu_count}" ${disabledAttr} />
-                    </td>
-                    <td>
-                        <input type="number" min="0" class="meal-input-count inp-jizhong" data-field="jizhong_count" value="${r.jizhong_count}" ${disabledAttr} />
-                    </td>
-                    <td>
-                        <input type="number" step="0.5" class="meal-input-count inp-price" data-field="meal_price" value="${r.meal_price}" style="width: 55px; font-size: 12px;" ${disabledAttr} />
-                    </td>
-                    <td style="text-align: right; color: #1d4ed8; font-weight: 600;" class="cell-qifu-amt">${fmt(r.qifu_amount)}</td>
-                    <td style="text-align: right; color: #047857; font-weight: 600;" class="cell-jizhong-amt">${fmt(r.jizhong_amount)}</td>
-                    <td style="font-weight: 700;" class="cell-total-cnt">${r.total_count}</td>
-                    <td style="text-align: right; font-weight: 700; color: #ea580c;" class="cell-total-amt">${fmt(r.total_amount)}</td>
-                    <td>
-                        <input type="text" class="meal-input-remark inp-remark" data-field="remark" value="${mealEsc(r.remark || '')}" placeholder="点击添加备注..." ${disabledAttr} />
-                    </td>
+                <tr data-idx="${idx}">
+                    <td><time datetime="${date}">${date.slice(5)} ${mealEsc(r.day_of_week)}</time>${holiday ? `<small>${holiday}</small>` : ''}</td>
+                    <td data-label="祺富（份）"><input type="number" min="0" class="meal-input-count inp-qifu" aria-label="${date} 祺富份数" data-field="qifu_count" value="${mealEsc(r.qifu_count)}" ${disabled}></td>
+                    <td data-label="吉众（份）"><input type="number" min="0" class="meal-input-count inp-jizhong" aria-label="${date} 吉众份数" data-field="jizhong_count" value="${mealEsc(r.jizhong_count)}" ${disabled}></td>
+                    <td data-label="单价（元）"><input type="number" step="0.01" class="meal-input-count inp-price" aria-label="${date} 单价" data-field="meal_price" value="${mealEsc(r.meal_price)}" ${disabled}></td>
+                    <td data-label="祺富金额" class="cell-qifu-amt">${fmt(r.qifu_amount)}</td>
+                    <td data-label="吉众金额" class="cell-jizhong-amt">${fmt(r.jizhong_amount)}</td>
+                    <td data-label="合计份数" class="cell-total-cnt">${mealEsc(r.total_count)}</td>
+                    <td data-label="餐费合计" class="cell-total-amt">${fmt(r.total_amount)}</td>
+                    <td data-label="备注"><input type="text" class="meal-input-remark inp-remark" aria-label="${date} 备注" data-field="remark" value="${mealEsc(r.remark || '')}" ${disabled}></td>
                 </tr>
             `);
-            $tr.find('td').eq(1).text(r.day_of_week || '');
-            if (r.is_holiday) {
-                $tr.find('td').eq(2).find('span').text(r.holiday_name || '节假日');
-            }
 
             // 输入监听与防抖自动保存
             $tr.find('.meal-input-count, .meal-input-remark').on('input change', function() {
@@ -549,12 +465,13 @@ class MealSettlementWorkbench {
                 self.trigger_auto_save();
             });
 
-            // 回车跳到下一行同列输入框
-            $tr.find('.meal-input-count').on('keydown', function(e) {
-                if (e.key === 'Enter') {
+            // Enter moves down the current column. Shift+Enter moves up.
+            $tr.find('.meal-input-count').on('focus', function() { this.select(); });
+            $tr.find('.meal-input-count, .meal-input-remark').on('keydown', function(e) {
+                if (e.key === 'Enter' && !e.originalEvent?.isComposing) {
                     e.preventDefault();
                     const field = $(this).attr('data-field');
-                    const nextTr = $tr.next('tr');
+                    const nextTr = e.shiftKey ? $tr.prev('tr') : $tr.next('tr');
                     if (nextTr.length) {
                         nextTr.find(`input[data-field="${field}"]`).focus().select();
                     }
@@ -613,7 +530,7 @@ class MealSettlementWorkbench {
         this.editVersion = (this.editVersion || 0) + 1;
         clearTimeout(this.save_timeout);
         if (this.saveIndicator) {
-            this.saveIndicator.setSaving('正在自动保存...');
+            this.saveIndicator.setSaving('保存中…');
         }
 
         this.save_timeout = setTimeout(() => {
@@ -648,7 +565,7 @@ class MealSettlementWorkbench {
             args: {
                 settlement_month: self.current_month,
                 records: JSON.stringify(self.workbench_data.daily_records || []),
-                default_meal_price: flt(self.$wrapper.find('#inp-base-price').val()) || 15.0
+                default_meal_price: self.workbench_data.default_meal_price
             },
             callback: (r) => {
                 self.is_saving = false;
@@ -677,7 +594,7 @@ class MealSettlementWorkbench {
                         self.render_data();
                     }
                     if (self.saveIndicator) {
-                        self.saveIndicator.setSaved();
+                        self.saveIndicator.setDraft('草稿 · 已保存');
                     }
                     if (show_alert) {
                         frappe.show_alert({ message: __('草稿保存成功 (Ctrl+S)'), indicator: 'green' });
@@ -748,28 +665,24 @@ class MealSettlementWorkbench {
     open_upload_dialog() {
         if (!this.month_ready()) return;
         const self = this;
+        const month = self.current_month;
         let selectedFile = null;
 
         let isUploading = false;
 
         const dlg = new frappe.ui.Dialog({
-            title: __('导入员工订餐 Excel 记录'),
-            fields: [
-                {
-                    fieldtype: 'HTML',
-                    fieldname: 'drop_html',
-                    options: `
-                        <div class="tax-dropzone-container" style="position: relative;">
-                            <input type="file" id="meal-file-input" accept=".xlsx,.xls" style="position: absolute; top:0; left:0; width:100%; height:100%; opacity:0; cursor:pointer;" />
-                            <div style="font-size: 14px; font-weight: 600; color: #1e293b;" id="meal-dropzone-text">点击或拖拽《订餐记录.xlsx》到此处</div>
-                            <div class="ashan-fs-12 ashan-text-muted ashan-mt-2">系统将自动精准识别 <b>${mealEsc(self.current_month)}</b> 对应 Sheet 并智能提取祺富/吉众用餐数据</div>
-                        </div>
-                    `
-                }
-            ],
-            primary_action_label: __('开始智能解析并导入'),
+            title: `${mealEsc(month)} 导入工作餐`,
+            fields: [{
+                fieldtype: 'HTML', fieldname: 'drop_html',
+                options: `<label for="meal-file-input">订餐记录（.xlsx）</label>
+                    <input type="file" id="meal-file-input" class="form-control" accept=".xlsx">
+                    <p class="text-muted mt-3">导入后将替换本月明细。</p>`,
+            }],
+            secondary_action_label: __('取消'),
+            secondary_action: () => { if (!isUploading) dlg.hide(); },
+            primary_action_label: __('导入'),
             primary_action: () => {
-                if (isUploading) return;
+                if (isUploading || month !== self.current_month || !self.month_ready()) return;
                 if (!selectedFile) {
                     frappe.msgprint(__('请先选择要上传的 Excel 文件！'));
                     return;
@@ -816,7 +729,7 @@ class MealSettlementWorkbench {
                     if (r.message && (r.message.ok || r.message.status === 'ok')) {
                         dlg.hide();
                         const wbData = r.message.workbench_data || r.message.data;
-                        if (wbData) {
+                        if (wbData && wbData.settlement_month === self.current_month) {
                             self.workbench_data = wbData;
                             self.render_data();
                         }
@@ -856,10 +769,7 @@ class MealSettlementWorkbench {
         dlg.show();
 
         dlg.$wrapper.find('#meal-file-input').on('change', function(e) {
-            if (this.files && this.files[0]) {
-                selectedFile = this.files[0];
-                dlg.$wrapper.find('#meal-dropzone-text').html(`已选择: <b>${mealEsc(selectedFile.name)}</b> (${(selectedFile.size / 1024).toFixed(1)} KB)`);
-            }
+            selectedFile = this.files?.[0] || null;
         });
     }
 
