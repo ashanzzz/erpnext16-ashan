@@ -115,7 +115,7 @@ def _resolve_invoice_amounts(
     """Resolve net amount, tax amount, and grand total cleanly from authoritative records."""
     bill_no = str(pi_doc.get("bill_no") or "").strip()
     inv_type = resolved_inv_type or _resolve_pi_invoice_type(pi_doc, tax_inv)
-    grand_total = round(flt(pi_doc.get("grand_total") or pi_doc.get("net_total")), 2)
+    grand_total = round(flt(pi_doc.get("grand_total") if pi_doc.get("grand_total") is not None else pi_doc.get("net_total")), 2)
 
     if _is_reimbursement_bill_no(bill_no) or inv_type in ("无发票", "无票", "未开票") or (not bill_no and not tax_inv):
         return grand_total, 0.0, grand_total
@@ -123,10 +123,10 @@ def _resolve_invoice_amounts(
     if tax_inv and (flt(tax_inv.get("amount_without_tax")) > 0 or flt(tax_inv.get("tax_amount")) > 0):
         net_amt = round(flt(tax_inv.get("amount_without_tax")), 2)
         tax_amt = round(flt(tax_inv.get("tax_amount")), 2)
-        payable = round(
-            flt(tax_inv.get("payable_total") if tax_inv.get("payable_total") is not None else tax_inv.get("invoice_grand_total")),
-            2,
-        ) or grand_total
+        source_total = tax_inv.get("payable_total")
+        if source_total is None:
+            source_total = tax_inv.get("invoice_grand_total")
+        payable = round(flt(source_total), 2) if source_total is not None else grand_total
         return net_amt, tax_amt, payable
 
     doc_tax = round(flt(pi_doc.get("total_taxes_and_charges")), 2)
@@ -207,6 +207,7 @@ def get_monthly_purchase_invoices(
         SELECT
             pi.name AS pi_name,
             pi.company,
+            pi.currency,
             pi.supplier,
             COALESCE(pi.supplier_name, pi.supplier) AS supplier_name,
             COALESCE(pi.bill_no, '') AS bill_no,
@@ -414,6 +415,7 @@ def get_monthly_purchase_invoices(
         enriched_all.append({
             "pi_name": pi_name,
             "company": pi["company"],
+            "currency": pi.get("currency"),
             "posting_date": str(pi["posting_date"] or ""),
             "bill_date": str(pi.get("bill_date") or (ti.get("issue_date") if ti else "") or pi["posting_date"] or ""),
             "bill_no": display_bill_no,
@@ -511,9 +513,9 @@ _FONT_TITLE = Font(name="Microsoft YaHei", size=13, bold=True, color="FFFFFF")
 _FONT_HEADER = Font(name="Microsoft YaHei", size=10, bold=True, color="1E293B")
 _FONT_BODY = Font(name="Microsoft YaHei", size=10, color="0F172A")
 _FONT_TOTAL = Font(name="Microsoft YaHei", size=10, bold=True, color="0F172A")
-_ALIGN_CENTER = Alignment(horizontal="center", vertical="center")
-_ALIGN_LEFT = Alignment(horizontal="left", vertical="center")
-_ALIGN_RIGHT = Alignment(horizontal="right", vertical="center")
+_ALIGN_CENTER = Alignment(horizontal="center", vertical="center", shrink_to_fit=True)
+_ALIGN_LEFT = Alignment(horizontal="left", vertical="center", shrink_to_fit=True)
+_ALIGN_RIGHT = Alignment(horizontal="right", vertical="center", shrink_to_fit=True)
 
 EXPORT_HEADERS = [
     "序号", "发票号码", "发票日期", "发票类型", "发票项目",
@@ -556,10 +558,12 @@ def export_monthly_purchase_invoices_excel(
         search_text=search_text,
     )
     rows = data.get("rows") or []
+    if any(row.get("currency") != "CNY" for row in rows):
+        frappe.throw(_("清单包含非人民币或币种不明的发票，请按原单币种核对。"))
     start_ym = data["period_month"]
     end_ym = data["end_month"]
     period_label = f"{start_ym}~{end_ym}" if data.get("is_range") else start_ym
-    comp_label = company if (company and company != "All") else "全公司"
+    comp_label = company if (company and company != "All") else "授权范围内的公司"
 
     wb = Workbook()
     ws = wb.active
@@ -607,6 +611,8 @@ def export_monthly_purchase_invoices_excel(
         ]
         for c_idx, val in enumerate(vals, 1):
             c = ws.cell(row=r_offset, column=c_idx, value=val)
+            if isinstance(val, str):
+                c.data_type = "s"
             c.font = _FONT_BODY
             c.border = _BORDER
             if c_idx in (6, 7, 8):
@@ -649,6 +655,8 @@ def export_monthly_purchase_invoices_excel(
     for c_idx, w in enumerate(col_widths, 1):
         ws.column_dimensions[get_column_letter(c_idx)].width = w
 
+    ws.print_title_rows = "1:2"
+    ws.print_area = f"A1:{get_column_letter(max_col)}{total_row_idx}"
     ws.freeze_panes = "A3"
     ws.auto_filter.ref = f"A2:{get_column_letter(max_col)}{max(2, total_row_idx - 1)}"
 
