@@ -196,5 +196,76 @@ class TestPrintTemplateServiceContract(unittest.TestCase):
 
 
 
+class TestPrintOutput(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(SERVICE_PATH.parents[2]), *sys.path]):
+            from ashan_cn_procurement.print_engine import excel_template_renderer, schema_renderer
+        cls.excel = excel_template_renderer
+        cls.schema = schema_renderer
+
+    def test_upper_amount_uses_the_same_printed_cents(self):
+        cases = {
+            "0": "零元整", "0.05": "伍分", "1.01": "壹元零壹分", "1.05": "壹元零伍分",
+            "-101.01": "负壹佰零壹元零壹分", "10000": "壹万元整", "100000001.10": "壹亿零壹元壹角",
+            "100010001.05": "壹亿零壹万零壹元零伍分", "1000000000000": "壹万亿元整",
+            "2.675": "贰元陆角捌分", "-0.004": "零元整",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(self.excel.amount_to_chinese_upper(value), expected)
+        self.assertEqual(self.schema._format_cell_value("2.675", "money"), "2.68")
+        self.assertEqual(self.schema._format_cell_value("-0.004", "money_yen"), "¥0.00")
+        for value in ("1e18", "Infinity", "NaN", "invalid", "1,2", "1,,234"):
+            with self.assertRaises(ValueError):
+                self.excel.amount_to_chinese_upper(value)
+
+    def test_missing_workbook_uses_the_same_factory_and_each_line_once(self):
+        import tempfile
+        from unittest.mock import patch
+
+        import runpy
+        import shutil
+
+        factory = runpy.run_path(str(SERVICE_PATH.parents[3] / "scripts/generate_reim_excel_template.py"))
+        folder_source = self.schema.TEMPLATE_DIR
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.schema, "TEMPLATE_DIR", Path(folder)):
+            with self.assertRaises(ValueError):
+                self.schema.get_factory_reimbursement_schema()
+            shutil.copyfile(folder_source / "reimbursement_voucher.json", Path(folder) / "reimbursement_voucher.json")
+            schema = self.schema.get_factory_reimbursement_schema()
+            self.assertEqual((len(schema["cols"]), len(schema["rows"])), (17, 22))
+            factory["build_reimbursement_workbook"]().save(Path(folder) / "reimbursement_voucher.xlsx")
+            self.assertEqual(schema, self.schema.get_factory_reimbursement_schema())
+            for n, pages in ((0, 1), (1, 1), (11, 1), (12, 2), (22, 2), (23, 3)):
+                lines = [{"物料名称": f"LINE-{j:04}", "合计金额": "1.05"} for j in range(n)]
+                result = self.schema.render_schema_template(schema, {}, lines)
+                self.assertEqual(result["template_meta"]["pages"], pages)
+                self.assertEqual(result["html"].count("LINE-"), n)
+                self.assertEqual([result["html"].index(r["物料名称"]) for r in lines],
+                                 sorted(result["html"].index(r["物料名称"]) for r in lines))
+
+    def test_custom_print_dimensions_reach_pdf_assembly(self):
+        schema = self.schema.get_factory_reimbursement_schema()
+        schema.update(paper_size="Custom", paper_width_mm=238.5, paper_height_mm=172.0)
+        result = self.schema.render_schema_template(schema)
+        self.assertEqual((result["paper_width_mm"], result["paper_height_mm"]), (238.5, 172.0))
+        self.assertEqual(result["margins_mm"], schema["margins_mm"])
+
+    def test_authoritative_header_is_never_replaced_or_allocated_to_a_line(self):
+        schema = self.schema.get_factory_reimbursement_schema()
+        schema["footer"]["left"] = "{{金额小写}}|{{金额大写}}|{{总计.合计金额}}|{{总计.合计大写}}|{{本页.合计金额}}"
+        rows = [{"金额": 10, "合计金额": 0}] + [{"金额": 10} for _ in range(11)]
+        for header, display, upper in [(0, "0.00", "零元整"), ("113.05", "113.05", "壹佰壹拾叁元零伍分"),
+                                       ("-1.01", "-1.01", "负壹元零壹分")]:
+            result = self.schema.render_schema_template(schema, {"金额小写": header, "金额大写": "stale"}, rows)
+            for subtotal in ("100.00", "10.00"):
+                self.assertIn(f"{display}|{upper}|{display}|{upper}|{subtotal}", result["html"])
+            self.assertNotIn("stale", result["html"])
+
+
 if __name__ == '__main__':
     unittest.main()

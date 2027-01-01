@@ -13,6 +13,7 @@ import io
 import json
 import math
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from ashan_cn_procurement.print_engine.excel_template_renderer import (
     ExcelPrintTemplate,
     TEMPLATE_DIR,
     amount_to_chinese_upper,
+    print_amount,
 )
 
 _TOKEN_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
@@ -98,16 +100,15 @@ PRINT_PAGE_BAND_FIELDS: list[dict[str, str]] = [
 ]
 
 
-def _parse_money(val: Any) -> float:
-    if val is None or val == "":
-        return 0.0
-    if isinstance(val, (int, float)):
-        return float(val)
-    cleaned = re.sub(r"[^0-9.\-]", "", str(val))
-    try:
-        return float(cleaned) if cleaned else 0.0
-    except ValueError:
-        return 0.0
+def _print_total(source: dict, keys: tuple[str, ...], fallback: Decimal) -> Decimal:
+    """Keep explicit zero and negative amounts. Fall back only for absent values."""
+    for key in keys:
+        raw = source.get(key)
+        if raw is not None and str(raw).strip():
+            value = str(raw).strip().lstrip("¥￥").strip()
+            return print_amount(value)
+    return fallback
+
 
 BORDER_CSS_MAP = {
     "none": "none",
@@ -144,12 +145,12 @@ PRINT_DOCTYPE_FIELD_CATALOG: dict[str, dict[str, Any]] = {
             {"token": "{{公司名称}}", "label": "公司全称", "sample": "天津吉众科技有限公司"},
             {"token": "{{公司简称}}", "label": "公司简称", "sample": "吉众"},
             {"token": "{{制单人}}", "label": "制单人姓名", "sample": "孟祥山"},
-            {"token": "{{金额大写}}", "label": "整单大写", "sample": "柒仟壹佰叁拾陆元整"},
-            {"token": "{{金额小写}}", "label": "整单小写 (千分位无¥)", "sample": "7,136.00"},
-            {"token": "{{本页.合计大写}}", "label": "本页金额大写", "sample": "柒仟壹佰叁拾陆元整"},
-            {"token": "{{本页.合计金额}}", "label": "本页金额小写", "sample": "7,136.00"},
-            {"token": "{{总计.合计大写}}", "label": "全单总计大写", "sample": "柒仟壹佰叁拾陆元整"},
-            {"token": "{{总计.合计金额}}", "label": "全单总计小写", "sample": "7,136.00"},
+            {"token": "{{金额大写}}", "label": "整单大写", "sample": "肆仟柒佰肆拾捌元整"},
+            {"token": "{{金额小写}}", "label": "整单小写 (千分位无¥)", "sample": "4,748.00"},
+            {"token": "{{本页.合计大写}}", "label": "本页金额大写", "sample": "肆仟柒佰肆拾捌元整"},
+            {"token": "{{本页.合计金额}}", "label": "本页金额小写", "sample": "4,748.00"},
+            {"token": "{{总计.合计大写}}", "label": "全单总计大写", "sample": "肆仟柒佰肆拾捌元整"},
+            {"token": "{{总计.合计金额}}", "label": "全单总计小写", "sample": "4,748.00"},
             {"token": "{{供应商}}", "label": "供应商摘要", "sample": "其他供应商（天津栢源梧桐餐饮有限公司）"},
             {"token": "{{支给区分}}", "label": "支给区分勾选行", "sample": "☑︎ 报销        □ 现金        □ 电汇"},
             {"token": "{{整算标题}}", "label": "整算标题", "sample": "招待餐费"},
@@ -164,7 +165,7 @@ PRINT_DOCTYPE_FIELD_CATALOG: dict[str, dict[str, Any]] = {
             {"token": "{{明细.物料名称}}", "label": "物料名称", "sample": "招待餐费"},
             {"token": "{{明细.规格型号}}", "label": "规格型号", "sample": "桌餐"},
             {"token": "{{明细.数量}}", "label": "数量", "sample": "1.00"},
-            {"token": "{{明细.单价}}", "label": "单价", "sample": "4,700.99"},
+            {"token": "{{明细.单价}}", "label": "单价", "sample": "4,748.00"},
             {"token": "{{明细.单位}}", "label": "单位", "sample": "个"},
             {"token": "{{明细.金额}}", "label": "金额 (不含税)", "sample": "4,748.00"},
             {"token": "{{明细.税额}}", "label": "税额", "sample": "0.00"},
@@ -482,11 +483,9 @@ def _format_cell_value(raw_text: str, fmt: str) -> str:
     cleaned = raw_text.strip()
     if not re.match(r"^-?[\d,]+(\.\d+)?$", cleaned):
         return raw_text
-    num = _parse_money(cleaned)
-    if fmt == "money":
-        return f"{num:,.2f}"
-    if fmt == "money_yen":
-        return f"¥{num:,.2f}"
+    if fmt in ("money", "money_yen"):
+        return ("¥" if fmt == "money_yen" else "") + f"{print_amount(cleaned):,.2f}"
+    num = Decimal(cleaned.replace(",", ""))
     if fmt == "int":
         return f"{round(num):,}"
     if fmt == "pct":
@@ -1105,39 +1104,28 @@ def render_schema_template(
     prefix = (dband or {}).get("prefix") or "明细"
     pagination_mode = schema.get("pagination_mode") or "expand"
 
-    def _sum_rows_money(rows_slice: list[dict[str, Any]]) -> tuple[float, float, float]:
-        net_s = 0.0
-        tax_s = 0.0
-        gross_s = 0.0
-        for row_it in rows_slice:
-            r_net = _parse_money(row_it.get("金额") if row_it.get("金额") is not None else row_it.get("应发工资"))
-            r_tax = _parse_money(row_it.get("税额") if row_it.get("税额") is not None else row_it.get("代扣个税"))
-            if "合计金额" in row_it and str(row_it.get("合计金额") or "").strip():
-                r_gross = _parse_money(row_it.get("合计金额"))
-            elif "实发工资" in row_it and str(row_it.get("实发工资") or "").strip():
-                r_gross = _parse_money(row_it.get("实发工资"))
-            elif "现金发放" in row_it and str(row_it.get("现金发放") or "").strip():
-                r_gross = _parse_money(row_it.get("现金发放"))
-            else:
-                r_gross = r_net + r_tax
-            net_s += r_net
-            tax_s += r_tax
-            gross_s += r_gross
-        return round(net_s, 2), round(tax_s, 2), round(gross_s, 2)
+    def _sum_rows_money(rows_slice: list[dict[str, Any]]) -> tuple[Decimal, Decimal, Decimal]:
+        net = tax = gross = Decimal(0)
+        for item in rows_slice:
+            line_net = _print_total(item, ("金额", "应发工资"), Decimal(0))
+            line_tax = _print_total(item, ("税额", "代扣个税"), Decimal(0))
+            net += line_net
+            tax += line_tax
+            gross += _print_total(item, ("合计金额", "实发工资", "现金发放"), line_net + line_tax)
+        return net, tax, gross
 
     all_net, all_tax, all_gross_items = _sum_rows_money(items)
-    header_gross = _parse_money(ctx.get("金额小写") or ctx.get("总计.实发合计"))
-    grand_gross = header_gross if (header_gross > 0 and abs(header_gross - all_gross_items) < 0.05) else (all_gross_items if items else header_gross)
-    grand_net = _parse_money(ctx.get("不含税合计") or ctx.get("总计.应发合计")) if (ctx.get("不含税合计") or ctx.get("总计.应发合计")) else all_net
-    grand_tax = _parse_money(ctx.get("税额合计") or ctx.get("总计.个税合计")) if (ctx.get("税额合计") or ctx.get("总计.个税合计")) else all_tax
-    grand_upper = str(ctx.get("金额大写") or ctx.get("总计.合计大写") or "").strip() or amount_to_chinese_upper(grand_gross)
+    grand_gross = _print_total(ctx, ("金额小写", "总计.实发合计", "总计.合计金额"), all_gross_items)
+    grand_net = _print_total(ctx, ("不含税合计", "总计.应发合计"), all_net)
+    grand_tax = _print_total(ctx, ("税额合计", "总计.个税合计"), all_tax)
+    grand_upper = amount_to_chinese_upper(grand_gross)
+    ctx["金额大写"] = grand_upper
+    ctx["金额小写"] = f"{grand_gross:,.2f}"
 
     def _build_page_ctx(page_items: list[dict[str, Any]], page_no: int, total_pages: int) -> dict[str, Any]:
         page_ctx = dict(ctx)
         if items:
             p_net, p_tax, p_gross = _sum_rows_money(page_items)
-            if total_pages == 1 and header_gross > 0 and abs(header_gross - p_gross) < 0.05:
-                p_gross = header_gross
         else:
             p_net, p_tax, p_gross = grand_net, grand_tax, grand_gross
 
@@ -1320,6 +1308,9 @@ def render_schema_template(
         "css": "\n".join(css_parts),
         "paper_size": schema["paper_size"],
         "orientation": schema["orientation"],
+        "paper_width_mm": pw_mm,
+        "paper_height_mm": ph_mm,
+        "margins_mm": dict(margins),
         "scope_class": scope_cls,
         "template_meta": {
             "source": "schema_json",
@@ -1335,16 +1326,19 @@ def render_schema_template(
 def get_factory_reimbursement_schema() -> dict[str, Any]:
     """Return canonical v1 JSON schema converted losslessly from reimbursement_voucher.xlsx with fixed_page multi-page subtotals."""
     xlsx_path = TEMPLATE_DIR / "reimbursement_voucher.xlsx"
-    if xlsx_path.is_file():
-        schema = xlsx_to_schema_json(xlsx_path, pagination_mode="fixed_page")
-        for cell in schema["cells"]:
-            if cell["text"].strip() == "{{金额大写}}":
-                cell["text"] = "{{本页.合计大写}}"
-            elif cell["text"].strip() == "{{金额小写}}":
-                cell["text"] = "{{本页.合计金额}}"
-        schema["footer"]["left"] = "单号：{{单号}}　总金额：{{总计.合计金额}}"
-        return normalize_schema(schema)
-    return normalize_schema({"version": 1, "orientation": "landscape", "pagination_mode": "fixed_page", "cols": [{"px": 80}] * 6, "rows": [{"pt": 22.0}] * 6})
+    if not xlsx_path.is_file():
+        snapshot = TEMPLATE_DIR / "reimbursement_voucher.json"
+        if not snapshot.is_file():
+            raise ValueError("未安装整算单出厂版式，请检查打印模板资源。")
+        return normalize_schema(snapshot.read_text(encoding="utf-8"))
+    schema = xlsx_to_schema_json(xlsx_path, pagination_mode="fixed_page")
+    for cell in schema["cells"]:
+        if cell["text"].strip() == "{{金额大写}}":
+            cell["text"] = "{{本页.合计大写}}"
+        elif cell["text"].strip() == "{{金额小写}}":
+            cell["text"] = "{{本页.合计金额}}"
+    schema["footer"]["left"] = "单号：{{单号}}　总金额：{{总计.合计金额}}"
+    return normalize_schema(schema)
 
 
 def build_blank_doctype_schema(target_doctype: str = "Purchase Order") -> dict[str, Any]:
