@@ -416,14 +416,17 @@ class PropertySettlementWorkbench {
         const self = this;
         if (this._isLoading) return;
         this._isLoading = true;
+        this.billRequest = null;
+        const year = self.currentYear;
+        const month = self.currentMonth;
         frappe.call({
             method: 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.get_settlement',
             args: {
-                year: self.currentYear,
-                month: self.currentMonth
+                year, month
             },
             callback(r) {
                 self._isLoading = false;
+                if (year !== self.currentYear || month !== self.currentMonth) return self.load_month_settlement();
                 if (r.message) {
                     self.data = r.message;
                     self.render_all();
@@ -431,6 +434,7 @@ class PropertySettlementWorkbench {
             },
             error() {
                 self._isLoading = false;
+                if (year !== self.currentYear || month !== self.currentMonth) return self.load_month_settlement();
                 frappe.show_alert({ message: '加载水电费月结数据失败，请刷新重试', indicator: 'red' }, 4);
             }
         });
@@ -1414,6 +1418,12 @@ class PropertySettlementWorkbench {
             return;
         }
 
+        const period = `${self.currentYear}-${String(self.currentMonth).padStart(2, '0')}`;
+        if (self._isLoading || self.data?.settlement_month?.slice(0, 7) !== period) {
+            frappe.msgprint('账期数据尚未更新，请刷新后再查看单证。');
+            return;
+        }
+        const request = this.billRequest = {};
         const method = isTotal
             ? 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.get_total_bill_data'
             : 'ashan_cn_procurement.ashan_cn_procurement.page.property_settlement_workbench.property_settlement_workbench.get_company_bill_data';
@@ -1423,11 +1433,17 @@ class PropertySettlementWorkbench {
             method: method,
             args: args,
             callback(r) {
-                if (r.message) {
-                    self.render_bill_preview_modal(r.message);
+                if (self.billRequest !== request || settleName !== (self.data?.settlement_name || self.data?.name)) return;
+                const bill = r.message;
+                if (bill && bill.settlement_name === settleName && bill.settlement_month?.slice(0, 7) === period &&
+                    (isTotal ? bill.is_total : !bill.is_total && bill.company === company)) {
+                    self.render_bill_preview_modal(bill);
+                } else {
+                    frappe.msgprint('单证与当前选择不一致，请刷新后重试。');
                 }
             },
             error() {
+                if (self.billRequest !== request) return;
                 frappe.show_alert({ message: '加载水电费单证数据失败，请重试', indicator: 'red' }, 4);
             }
         });
@@ -1437,8 +1453,13 @@ class PropertySettlementWorkbench {
         const self = this;
         const monthStr = bill.settlement_month ? bill.settlement_month.substring(0, 7) : `${self.currentYear}-${self.currentMonth < 10 ? '0' + self.currentMonth : self.currentMonth}`;
         const allCompanies = (self.data?.company_summaries || []).map(s => s.company);
-        const elecTaxRate = Math.max(0, flt(bill.electricity_tax_rate ?? self.data?.electricity_tax_rate));
-        const waterTaxRate = Math.max(0, flt(bill.water_tax_rate ?? self.data?.water_tax_rate));
+        if ([bill.electricity_tax_rate, bill.water_tax_rate].some(rate => rate == null || rate === '' || !Number.isFinite(Number(rate)) || Number(rate) < 0) ||
+            (bill.adjustments || []).some(row => !['电', '电费', '水', '水费'].includes(row.utility_type))) {
+            frappe.msgprint('结算单缺少税率或调整项目类型，暂不能打印。请刷新后核对单证。');
+            return;
+        }
+        const elecTaxRate = flt(bill.electricity_tax_rate);
+        const waterTaxRate = flt(bill.water_tax_rate);
         const elecTaxDivider = 1 + (elecTaxRate / 100);
         const waterTaxDivider = 1 + (waterTaxRate / 100);
 
@@ -1456,9 +1477,9 @@ class PropertySettlementWorkbench {
                     <td>${format_number(m.previous_reading)}</td>
                     <td>${format_number(m.current_reading)}</td>
                     <td>${format_number(m.raw_usage)}</td>
-                    <td>${m.multiplier}</td>
+                    <td>${propEsc(m.multiplier)}</td>
                     <td>${format_number(m.calculated_usage)}</td>
-                    <td>${format_number(m.unit_price || bill.electricity_price, 4)}</td>
+                    <td>${format_number(m.unit_price ?? bill.electricity_price, 4)}</td>
                     <td>${format_currency(m.amount_tax_incl)}</td>
                 </tr>
             `;
@@ -1467,11 +1488,11 @@ class PropertySettlementWorkbench {
         // 调整行
         let elecAdjUsage = 0, elecAdjAmt = 0;
         (bill.adjustments || []).forEach(a => {
-            if (a.title.includes('电')) {
+            if (['电', '电费'].includes(a.utility_type)) {
                 elecAdjUsage += flt(a.usage);
                 elecAdjAmt += flt(a.amount);
                 elecRows += `
-                    <tr style="color: #b45309; background: #fffbeb;">
+                    <tr>
                         <td>${frappe.utils.escape_html(a.title)}</td>
                         <td>—</td>
                         <td>—</td>
@@ -1502,9 +1523,9 @@ class PropertySettlementWorkbench {
                     <td>${format_number(m.previous_reading)}</td>
                     <td>${format_number(m.current_reading)}</td>
                     <td>${format_number(m.raw_usage)}</td>
-                    <td>${m.multiplier}</td>
+                    <td>${propEsc(m.multiplier)}</td>
                     <td>${format_number(m.calculated_usage)}</td>
-                    <td>${format_number(m.unit_price || bill.water_price, 4)}</td>
+                    <td>${format_number(m.unit_price ?? bill.water_price, 4)}</td>
                     <td>${format_currency(m.amount_tax_incl)}</td>
                 </tr>
             `;
@@ -1512,11 +1533,11 @@ class PropertySettlementWorkbench {
 
         let waterAdjUsage = 0, waterAdjAmt = 0;
         (bill.adjustments || []).forEach(a => {
-            if (a.title.includes('水')) {
+            if (['水', '水费'].includes(a.utility_type)) {
                 waterAdjUsage += flt(a.usage);
                 waterAdjAmt += flt(a.amount);
                 waterRows += `
-                    <tr style="color: #0369a1; background: #f0f9ff;">
+                    <tr>
                         <td>${frappe.utils.escape_html(a.title)}</td>
                         <td>—</td>
                         <td>—</td>
@@ -1533,11 +1554,16 @@ class PropertySettlementWorkbench {
         sumWaterCalc += waterAdjUsage;
         sumWaterAmount += waterAdjAmt;
 
-        // 四舍五入取整统计 (与 Excel 一致)
-        const elecRoundTot = Math.round(sumElecAmount);
-        const waterRoundTot = Math.round(sumWaterAmount);
-        const grandRoundTot = elecRoundTot + waterRoundTot;
-
+        const matches = (field, computed) => {
+            const saved = bill.summary?.[field];
+            return saved != null && saved !== '' && Number.isFinite(Number(saved)) &&
+                Math.abs(Number(saved) - computed) < 0.005;
+        };
+        if (!matches('electricity_amount', sumElecAmount) || !matches('water_amount', sumWaterAmount) ||
+            !matches('electricity_usage', sumElecCalc) || !matches('water_usage', sumWaterCalc)) {
+            frappe.msgprint('水电明细与结算汇总不一致，请核对后再打印。');
+            return;
+        }
         const elecTax = Math.round((sumElecAmount - Math.round((sumElecAmount / elecTaxDivider) * 100) / 100) * 100) / 100;
         const elecExcl = Math.round((sumElecAmount - elecTax) * 100) / 100;
 
@@ -1548,23 +1574,23 @@ class PropertySettlementWorkbench {
         const waterAvg = sumWaterCalc > 0 ? (sumWaterAmount / sumWaterCalc).toFixed(4) : '0.0000';
 
         const tabsHtml = `
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid #e2e8f0; padding-bottom:8px;">
-                <div class="btn-group" role="group">
+            <div class="d-flex flex-wrap align-items-center justify-content-between mb-3">
+                <div class="d-flex flex-wrap" role="group" aria-label="单证范围">
                     ${allCompanies.map(c => {
                         const short = c;
-                        const active = (c === bill.company) ? 'btn-primary' : 'btn-default';
-                        return `<button type="button" class="btn btn-xs ${active} tab-switch-comp" data-comp="${frappe.utils.escape_html(c)}">${propEsc(short)}</button>`;
+                        const active = c === bill.company;
+                        return `<button type="button" class="btn btn-default tab-switch-comp mr-2 mb-2 ${active ? 'active' : ''}" aria-pressed="${active}" data-comp="${frappe.utils.escape_html(c)}">${propEsc(short)}</button>`;
                     }).join('')}
-                    <button type="button" class="btn btn-xs ${bill.is_total ? 'btn-primary' : 'btn-default'} tab-switch-comp" data-comp="total">合计单证</button>
+                    <button type="button" class="btn btn-default tab-switch-comp mr-2 mb-2 ${bill.is_total ? 'active' : ''}" aria-pressed="${!!bill.is_total}" data-comp="total">合计单证</button>
                 </div>
-                <button class="btn btn-xs btn-default" id="btn-export-current-excel" style="color:#0284c7; font-weight:600;">
+                <button class="btn btn-default mb-2" type="button" data-export-bill>
                     导出当前单证 Excel
                 </button>
             </div>
         `;
 
         const dlg = new frappe.ui.Dialog({
-            title: `${bill.company} — ${monthStr} 水电费明细（单价含税）`,
+            title: `${propEsc(bill.company)} — ${propEsc(monthStr)} 水电费明细（单价含税）`,
             size: 'large',
             fields: [
                 {
@@ -1572,12 +1598,12 @@ class PropertySettlementWorkbench {
                     fieldtype: 'HTML',
                     options: `
                         ${tabsHtml}
-                        <div class="bill-dialog-wrapper" id="printable-company-bill">
+                        <div class="bill-dialog-wrapper overflow-auto" data-bill-output>
                             <div class="bill-header">
                                 <h2 class="bill-title">${frappe.utils.escape_html(bill.company)}</h2>
                                 <div class="bill-subtitle">水电费明细（单价含税）</div>
                                 <div class="bill-meta-row">
-                                    <span>所属期: <b>${monthStr}</b></span>
+                                    <span>所属期: <b>${propEsc(monthStr)}</b></span>
                                     <span>物业公司: <b>${frappe.utils.escape_html(bill.property_management_company)}</b></span>
                                 </div>
                             </div>
@@ -1589,11 +1615,11 @@ class PropertySettlementWorkbench {
                                         <th>表号</th>
                                         <th>上期表数</th>
                                         <th>本期表数</th>
-                                        <th>本期用电</th>
+                                        <th>本期用电（度）</th>
                                         <th>倍率</th>
                                         <th>核定度数</th>
-                                        <th>单价</th>
-                                        <th>总价</th>
+                                        <th>单价（元）</th>
+                                        <th>总价（元）</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1611,18 +1637,18 @@ class PropertySettlementWorkbench {
                                 </tbody>
                             </table>
 
-                            <div class="bill-sec-title" style="margin-top:14px;">水费</div>
+                            <div class="bill-sec-title">水费</div>
                             <table class="bill-table-1to1">
                                 <thead>
                                     <tr>
                                         <th>表号</th>
                                         <th>上期表数</th>
                                         <th>本期表数</th>
-                                        <th>本期用水</th>
+                                        <th>本期用水（m³）</th>
                                         <th>倍率</th>
                                         <th>核定m³</th>
-                                        <th>单价</th>
-                                        <th>总价</th>
+                                        <th>单价（元）</th>
+                                        <th>总价（元）</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1640,35 +1666,35 @@ class PropertySettlementWorkbench {
                                 </tbody>
                             </table>
 
-                            <div class="bill-sec-title" style="margin-top: 14px;">${frappe.utils.escape_html(bill.company)}水电费合计（按当期结算单保存的费率拆解）</div>
+                            <div class="bill-sec-title">${frappe.utils.escape_html(bill.company)}水电费合计（按当期结算单保存的费率拆解）</div>
                             <table class="bill-table-1to1">
                                 <thead>
                                     <tr>
-                                        <th style="width:26%;">项目</th>
-                                        <th style="width:12%;">不含税金额</th>
-                                        <th style="width:9%;">税率</th>
-                                        <th style="width:11%;">税额</th>
-                                        <th style="width:12%;">含税合计</th>
-                                        <th style="width:11%;">数量</th>
-                                        <th style="width:9%;">单价</th>
-                                        <th style="width:10%;">水电费合计</th>
+                                        <th>项目</th>
+                                        <th>不含税金额</th>
+                                        <th>税率</th>
+                                        <th>税额</th>
+                                        <th>含税合计</th>
+                                        <th>数量</th>
+                                        <th>单价（元）</th>
+                                        <th>水电费合计</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     <tr>
-                                        <td style="text-align:left; padding-left:8px;">*电力*电费（${format_number(elecTaxRate, 2)}% 税率）</td>
+                                        <td>*电力*电费（${format_number(elecTaxRate, 2)}% 税率）</td>
                                         <td>¥ ${format_currency(elecExcl)}</td>
                                         <td>${format_number(elecTaxRate, 2)}%</td>
                                         <td>¥ ${format_currency(elecTax)}</td>
                                         <td>¥ ${format_currency(sumElecAmount)}</td>
                                         <td>${format_number(sumElecCalc)} 度</td>
                                         <td>${elecAvg}</td>
-                                        <td rowspan="2" class="grand-total-large-cell" style="font-size:20px; font-weight:bold; color:#065f46; vertical-align:middle;">
+                                        <td rowspan="2" class="grand-total-large-cell">
                                             ¥ ${format_currency(sumElecAmount + sumWaterAmount)}
                                         </td>
                                     </tr>
                                     <tr>
-                                        <td style="text-align:left; padding-left:8px;">*水费*自来水（${format_number(waterTaxRate, 2)}% 税率）</td>
+                                        <td>*水费*自来水（${format_number(waterTaxRate, 2)}% 税率）</td>
                                         <td>¥ ${format_currency(waterExcl)}</td>
                                         <td>${format_number(waterTaxRate, 2)}%</td>
                                         <td>¥ ${format_currency(waterTax)}</td>
@@ -1682,48 +1708,50 @@ class PropertySettlementWorkbench {
                     `
                 }
             ],
+            secondary_action_label: '关闭',
+            secondary_action: () => dlg.hide(),
             primary_action_label: '打印当前单证',
             primary_action() {
-                const printContents = document.getElementById('printable-company-bill').innerHTML;
-                const win = window.open('', '', 'height=750,width=950');
-                win.document.write(`
-                    <html>
-                    <head>
-                        <title>${bill.company} - ${monthStr} 水电费明细（单价含税）</title>
-                        <style>
-                            body { font-family: "等线", "Microsoft YaHei", sans-serif; padding: 24px; color: #000; }
-                            .bill-header { text-align: center; margin-bottom: 12px; }
-                            .bill-title { margin: 0 0 4px 0; font-size: 20px; font-weight: bold; }
-                            .bill-subtitle { font-size: 13px; margin-bottom: 6px; }
-                            .bill-meta-row { display: flex; justify-content: space-between; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 0; font-size: 11.5px; }
-                            .bill-sec-title { text-align: center; font-size: 12px; font-weight: bold; padding: 4px; border: 1.5px solid #000; border-bottom: 1px solid #000; margin-top: 10px; }
-                            .bill-table-1to1 { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 6px; }
-                            .bill-table-1to1 th { border: 1px solid #000; border-left: 1.5px solid #000; border-right: 1.5px solid #000; padding: 4px 6px; text-align: center; font-weight: bold; }
-                            .bill-table-1to1 td { border: 1px solid #000; padding: 4px 6px; text-align: center; height: 26px; }
-                            .bill-table-1to1 tr td:first-child { border-left: 1.5px solid #000; }
-                            .bill-table-1to1 tr td:last-child { border-right: 1.5px solid #000; }
-                            .bill-table-1to1 tr.total-row td { font-weight: bold; border-bottom: 1.5px solid #000; }
-                            .grand-total-large-cell { font-size: 22px; font-weight: normal; vertical-align: middle; border: 1.5px solid #000 !important; }
-                        </style>
-                    </head>
-                    <body>
-                        ${printContents}
-                    </body>
-                    </html>
-                `);
-                win.document.close();
-                win.focus();
-                setTimeout(() => { win.print(); }, 500);
+                const $bill = dlg.$wrapper.find('[data-bill-output]');
+                if ($bill.length !== 1 || !$bill.is(':visible')) return;
+                AshanUI.printExcelPayload({
+                    html: $bill.html(),
+                    css: `
+                        @page { size: A4 landscape; margin: 10mm; }
+                        body { font-family: "等线", "Microsoft YaHei", sans-serif; padding: 24px; color: #000; }
+                        .bill-header { text-align: center; margin-bottom: 12px; }
+                        .bill-title { margin: 0 0 4px 0; font-size: 20px; font-weight: bold; }
+                        .bill-subtitle { font-size: 13px; margin-bottom: 6px; }
+                        .bill-meta-row { display: flex; justify-content: space-between; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 0; font-size: 11.5px; }
+                        .bill-sec-title { text-align: center; font-size: 12px; font-weight: bold; padding: 4px; border: 1.5px solid #000; border-bottom: 1px solid #000; margin-top: 10px; }
+                        .bill-table-1to1 { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 6px; }
+                        .bill-table-1to1 th { border: 1px solid #000; border-left: 1.5px solid #000; border-right: 1.5px solid #000; padding: 4px 6px; text-align: center; font-weight: bold; }
+                        .bill-table-1to1 td { border: 1px solid #000; padding: 4px 6px; text-align: center; height: 26px; }
+                        .bill-table-1to1 tr td:first-child { border-left: 1.5px solid #000; }
+                        .bill-table-1to1 tr td:last-child { border-right: 1.5px solid #000; }
+                        .bill-table-1to1 tr.total-row td { font-weight: bold; border-bottom: 1.5px solid #000; }
+                        .grand-total-large-cell { font-size: 22px; font-weight: normal; vertical-align: middle; border: 1.5px solid #000 !important; }
+                        tr { break-inside: avoid; }
+                        .bill-sec-title { break-after: avoid; }
+                        .bill-table-1to1 td { overflow-wrap: anywhere; }
+                    `,
+                }, `${bill.company} - ${monthStr} 水电费明细（单价含税）`);
             }
         });
 
+        dlg.$wrapper.one('hidden.bs.modal', () => dlg.$wrapper.remove());
         dlg.$wrapper.find('.tab-switch-comp').on('click', function() {
+            if (this.getAttribute('aria-pressed') === 'true') return;
             const comp = $(this).attr('data-comp');
             dlg.hide();
             self.open_single_bill_dialog(comp);
         });
 
-        dlg.$wrapper.find('#btn-export-current-excel').on('click', function() {
+        dlg.$wrapper.find('[data-export-bill]').on('click', function() {
+            if (bill.settlement_name !== (self.data?.settlement_name || self.data?.name)) {
+                frappe.msgprint('账期已变更，请重新打开单证。');
+                return;
+            }
             if (bill.is_total) {
                 self.download_excel('total');
             } else {

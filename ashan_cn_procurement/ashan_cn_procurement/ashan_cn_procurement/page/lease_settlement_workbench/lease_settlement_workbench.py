@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import json
+from decimal import Decimal
 import frappe
 from frappe.utils import flt, cint
 
@@ -13,7 +14,6 @@ from ashan_cn_procurement.services.property_settlement import (
 	finalize_monthly_settlement,
 	revert_settlement_to_draft,
 	assert_property_settlement_access,
-	calculate_settlement_matrix,
 	export_lease_settlement_excel
 )
 from ashan_cn_procurement.services.authorization_service import assert_company_access, assert_module_access
@@ -80,7 +80,6 @@ def get_company_bill_data(settlement_name, company):
 	assert_module_access("property", "read")
 	assert_company_access(company)
 	assert_property_settlement_access(doc_dict, "read")
-	calculate_settlement_matrix(doc_dict)
 
 	company_leases = [
 		l for l in doc_dict.get("lease_charges", [])
@@ -90,8 +89,10 @@ def get_company_bill_data(settlement_name, company):
 	company_summary = next(
 		(s for s in doc_dict.get("company_summaries", [])
 		 if (s.get("company") if isinstance(s, dict) else s.company) == company),
-		{}
+		None
 	)
+	if not company_summary:
+		frappe.throw("未找到所选公司的月结汇总，请核对后再打印。")
 
 	return {
 		"settlement_name": doc.name,
@@ -113,7 +114,13 @@ def get_total_bill_data(settlement_name):
 	doc = frappe.get_doc("Property Monthly Settlement", settlement_name)
 	doc_dict = doc.as_dict()
 	assert_property_settlement_access(doc_dict, "read")
-	calculate_settlement_matrix(doc_dict)
+
+	rows = doc_dict.get("company_summaries") or []
+	fields = ("rent_amount", "property_fee_amount")
+	if not rows or any(row.get(field) is None for row in rows for field in fields):
+		frappe.throw("月结单的公司汇总不完整，请核对后再打印。")
+	summary = {field: sum(Decimal(str(row[field])) for row in rows) for field in fields}
+	summary["total_amount"] = summary["rent_amount"] + summary["property_fee_amount"]
 
 	return {
 		"settlement_name": doc.name,
@@ -123,9 +130,5 @@ def get_total_bill_data(settlement_name):
 		"company": "全公司合计",
 		"is_total": True,
 		"leases": doc_dict.get("lease_charges", []),
-		"summary": {
-			"rent_amount": doc.total_rent_amount,
-			"property_fee_amount": doc.total_property_fee_amount,
-			"total_amount": flt(doc.total_rent_amount) + flt(doc.total_property_fee_amount)
-		}
+		"summary": {field: float(value) for field, value in summary.items()},
 	}
