@@ -111,6 +111,73 @@ class JQueryStub {
     }
 }
 
+test("catalog opens first, but an explicit route opens the intended editor", () => {
+    for (const [params, tab] of [[{}, "console"], [{template: "T"}, "designer"], [{doctype: "Invoice", doc: "D"}, "designer"]]) {
+        const studio = makeStudio();
+        studio._readRouteParams = () => params;
+        studio._switchStudioMode = (next) => { studio.studioTab = next; };
+        const requests = [];
+        studio.loadBootstrap = (tpl, dt, opts) => requests.push([tpl, dt, opts.requestedDoc]);
+        studio.handleRouteEntry();
+        assert.equal(studio.studioTab, tab);
+        assert.deepEqual(requests, [[params.template, params.doctype, params.doc]]);
+        studio._readRouteParams = () => ({});
+        studio.handleRouteEntry();
+        assert.equal(requests.length, 1);
+    }
+});
+
+test("catalog never builds an editor until it is opened and only builds it once", () => {
+    const studio = makeStudio();
+    let renders = 0;
+    studio._syncActionStates = studio._closeContextMenu = studio._announceStatus = () => {};
+    studio._renderConsoleView = studio._renderFieldPalette = studio._syncPageSettingsInputs = () => {};
+    studio._resetPreviewSource = studio._updateDynamicEditorCss = () => {};
+    studio._renderEditorCanvas = () => { renders++; };
+    studio._switchStudioMode("console");
+    assert.equal(renders, 0);
+    studio._switchStudioMode("designer");
+    studio._switchStudioMode("console");
+    studio._switchStudioMode("designer");
+    assert.equal(renders, 1);
+});
+
+test("late sample results cannot restore another company's document choices", async () => {
+    const studio = makeStudio();
+    let scope = "A";
+    let resolve;
+    studio._sampleLoadRequestId = 0;
+    studio.sampleDocs = [];
+    studio._getSelectedCompanyScope = () => scope;
+    studio._el = (selector) => new JQueryStub(selector, {});
+    studio._populateSampleDocs = () => {};
+    frappe.call = (opts) => new Promise((done) => { assert.equal(opts.args.company, scope); resolve = done; });
+    const first = studio._loadSourceDocuments();
+    scope = "B";
+    resolve({message: {has_access: true, docs: [{name: "A1", company: "A"}]}});
+    await first;
+    assert.equal(studio.sampleDocs.length, 0);
+    const second = studio._loadSourceDocuments();
+    resolve({message: {has_access: true, docs: [{name: "A1", company: "A"}, {name: "B1", company: "B"}]}});
+    await second;
+    assert.equal(studio.sampleDocs.length, 1);
+    assert.equal(studio.sampleDocs[0].name, "B1");
+    assert.ok(!studio.activePreviewDoc);
+});
+
+test("unbound payroll layouts cannot launch test printing or unscoped sources", () => {
+    const studio = makeStudio();
+    const states = {};
+    studio._el = (selector) => new JQueryStub(selector, states);
+    studio.activeTemplate.target_doctype = "Payroll Qifu";
+    studio._syncActionStates();
+    assert.equal(states["#pts-load-docs, #pts-btn-test-print"].disabled, true);
+    assert.equal(states["#pts-btn-toggle-preview"].disabled, true);
+    studio._el("#pts-company-select").val("Company A");
+    studio._syncActionStates();
+    assert.equal(states["#pts-btn-toggle-preview"].disabled, false);
+});
+
 test("discard confirmation aborts if the editor changes while the dialog is open", async () => {
     const studio = makeStudio();
     const result = studio._confirmDiscardChanges("切换模板");
@@ -474,8 +541,19 @@ test("low-frequency destructive actions start inside a closed disclosure", () =>
 
 test("studio console does not hide template identity and dirty-state context", () => {
     const source = fs.readFileSync(sourcePath, "utf8");
-    assert.match(source, /this\._el\(\"#pts-meta-context\"\)\.toggleClass\(\"pts-hidden\", false\)/);
-    assert.match(source, /this\._el\(\"#pts-title-input, #pts-company-select\"\)\.prop\(\"disabled\", isConsole\)/);
+    const studio = makeStudio();
+    const states = {};
+    studio._el = (selector) => new JQueryStub(selector, states);
+    studio.studioTab = "console";
+    studio._syncActionStates();
+    assert.equal(states["#pts-meta-context"].ptsHidden, false);
+    assert.equal(states["#pts-title-input, #pts-company-select"].disabled, true);
+    studio.studioTab = "designer";
+    studio._syncActionStates();
+    assert.equal(states["#pts-title-input, #pts-company-select"].disabled, false);
+    studio.capabilities = {};
+    studio._syncActionStates();
+    assert.equal(states["#pts-title-input, #pts-company-select"].disabled, true);
     assert.match(source, /<div class=\"pts-meta-controls\" id=\"pts-meta-context\">/);
 });
 
