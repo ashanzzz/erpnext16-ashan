@@ -713,6 +713,36 @@ class TestP2PTimelineAndIsolationBackend(FrappeTestCase):
             for forbidden in ("¥", "9,876.54", "456.78", "INV-SECRET-9988", "SECRET-SUPPLIER-CO"):
                 self.assertNotIn(forbidden, serialized, f"node_key={node_key} leaked {forbidden!r}")
 
+    def test_flow_payment_mode_is_optional_and_never_inferred(self):
+        service = procurement_flow_overview_service
+        caps = dict.fromkeys(("mr_read", "po_read", "pr_read", "pi_read", "rr_read", "pe_read"), True)
+        for has_mode, mode in ((False, None), (True, None), (True, "自办电汇")):
+            payment = _FakeDict(
+                docname="PE-1", company="TestCo", posting_date="2026-12-06", supplier="Supplier",
+                paid_amount=9876.54, mode_of_payment="银行转账", owner="fin@example.com", biz_mode=mode,
+            )
+            with (
+                self.subTest(has_mode=has_mode, mode=mode),
+                patch.object(service, "_assert_authenticated_overview_user", return_value=payment.owner),
+                patch.object(service, "_resolve_scope_companies", return_value=(["TestCo"], ["TestCo"], "TestCo")),
+                patch.object(service, "_get_capabilities", return_value=caps),
+                patch.object(service, "_resolve_effective_scope", return_value=("mine", False)),
+                patch.object(service, "can_view_procurement_commercial_info", return_value=True),
+                patch.object(service.frappe.db, "has_column", return_value=has_mode) as column,
+                patch.object(service.frappe.db, "sql", return_value=[payment]) as query,
+                patch.object(service, "filter_rows_by_doctype_permission", return_value=[payment]) as allowed,
+            ):
+                result = service.get_procurement_flow_node_records("pe", company="TestCo", scope="mine")
+                column.assert_called_once_with("Payment Entry", "custom_biz_mode")
+                sql, params = query.call_args.args
+                self.assertEqual("pe.custom_biz_mode" in sql, has_mode)
+                self.assertEqual(params, {"companies": ("TestCo",), "user": payment.owner, "owner_only": 1})
+                allowed.assert_called_once_with([payment], "Payment Entry", "docname")
+                row, = result["rows"]
+                self.assertEqual(row["amount"], payment.paid_amount)
+                self.assertEqual(row["biz_mode"], mode or "")
+                self.assertEqual(row["progress_text"], f"渠道: {mode}" if mode else "已付款")
+
     def test_flow_overview_node_records_redacts_all_node_keys_and_currency_formats(self):
         caps = {
             "mr_read": True, "mr_create": True,
@@ -931,6 +961,43 @@ class TestP2PNativeFormAndListJSRuntime(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         return json.loads(proc.stdout.strip())
+
+    def test_procurement_overview_discards_late_records_and_superseded_refreshes(self):
+        path = PKG / "ashan_cn_procurement/page/procurement_flow_overview/procurement_flow_overview.js"
+        script = """
+const vm = require("vm"), fs = require("fs"), assert = require("node:assert/strict");
+const queue = [];
+const frappe = {pages: {"procurement-flow-overview": {}}, call: request =>
+    new Promise(resolve => queue.push({request, resolve}))};
+const source = fs.readFileSync(SOURCE_PATH, "utf8");
+const Controller = vm.runInNewContext(source + "\\nProcurementFlowOverview", {frappe});
+const chain = new Proxy({}, {get: () => () => chain});
+const view = Object.assign(Object.create(Controller.prototype), {
+    $body: chain, selected_node: "mr", active_company: "A", scope: "mine",
+    _node_seq: 0, _overview_seq: 0, render_scope_control() {}, render_company_indicator() {},
+    render_swimlanes() {}, render_detail_table(result) {this.visible = result.rows;},
+});
+(async () => {
+    const oldRows = view.load_node_records();
+    const obsolete = view.refresh_all();
+    view.active_company = "B";
+    const latest = view.refresh_all();
+    const result = {node_key: "mr", access_mode: "operable", redacted: false};
+    const overview = {scope: "mine", nodes: {mr: {access_mode: "operable"}}};
+    queue[0].resolve({message: {...result, rows: [{docname: "A"}]}});
+    queue[1].resolve({message: overview});
+    await Promise.all([oldRows, obsolete]);
+    assert.equal(view.node_data, null);
+    assert.equal(queue.length, 3);
+    queue[2].resolve({message: overview});
+    await new Promise(setImmediate);
+    assert.equal(queue[3].request.args.company, "B");
+    queue[3].resolve({message: {...result, rows: [{docname: "B"}]}});
+    await latest;
+    console.log(JSON.stringify(view.visible));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""".replace("SOURCE_PATH", json.dumps(str(path)))
+        self.assertEqual(self._run_node(script), [{"docname": "B"}])
 
     def test_payment_entry_js_only_enables_pickers_for_pay(self):
         js_path = PUBLIC_JS / "payment_entry.js"
