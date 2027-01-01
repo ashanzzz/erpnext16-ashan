@@ -4,6 +4,7 @@
 import io
 import json
 import calendar
+from decimal import Decimal
 import frappe
 from frappe.utils import flt, cint, getdate, nowdate, now_datetime, formatdate
 
@@ -1346,7 +1347,7 @@ def _setup_ws_styles():
 		"font_data": Font(name="等线", size=11, bold=False),
 		"font_total": Font(name="等线", size=11, bold=True),
 		"font_grand_total": Font(name="等线", size=20, bold=False),
-		"align_center": Alignment(horizontal="center", vertical="center"),
+		"align_center": Alignment(horizontal="center", vertical="center", shrink_to_fit=True),
 		"align_left": Alignment(horizontal="left", vertical="center"),
 	}
 
@@ -1392,6 +1393,12 @@ def _write_header_rows(ws, company_name, sheet_type, settlement_month, prop_mgmt
 	c3.alignment = align_center
 	curr_row += 1
 
+	ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+	ws.page_setup.paperSize = ws.PAPERSIZE_A4
+	ws.sheet_properties.pageSetUpPr.fitToPage = True
+	ws.page_setup.fitToWidth = 1
+	ws.page_setup.fitToHeight = 0
+	ws.print_title_rows = "1:3"
 	return curr_row  # 4
 
 
@@ -1472,9 +1479,9 @@ def render_water_elec_sheet(ws, sheet_name, company_name, settlement_month, prop
 			curr = float(m.get("current_reading") or 0.0)
 			mult = float(m.get("multiplier") or 1.0)
 
-			raw_usage = max(0.0, curr - prev)
-			settle_u = round(raw_usage * mult, 2)
-			row_amt = round(settle_u * u_price, 2)
+			raw_usage = flt(m["raw_usage"]) if m.get("raw_usage") is not None else max(0.0, curr - prev)
+			settle_u = flt(m["calculated_usage"]) if m.get("calculated_usage") is not None else round(raw_usage * mult, 2)
+			row_amt = flt(m["amount_tax_incl"]) if m.get("amount_tax_incl") is not None else round(settle_u * u_price, 2)
 
 			tot_sec_usage += raw_usage
 			tot_sec_settle += settle_u
@@ -1554,7 +1561,7 @@ def render_water_elec_sheet(ws, sheet_name, company_name, settlement_month, prop
 			cell = ws.cell(curr_row, c)
 			cell.alignment = align_center
 			if c in [4, 6, 8]:
-				cell.number_format = "#,##0.00" if tot_sec_amount % 1 != 0 else "#,##0"
+				cell.number_format = "#,##0.00"
 			if c <= 3:
 				cell.border = b_bot_total_left if c == 1 else b_bot_total
 			elif c == 8:
@@ -1571,6 +1578,16 @@ def render_water_elec_sheet(ws, sheet_name, company_name, settlement_month, prop
 
 	tot_elec_kwh, tot_elec_amt = write_meter_section("电费", ["电", "电费"], "电")
 	tot_water_m3, tot_water_amt = write_meter_section("水费", ["水", "水费"], "水")
+	for field, actual in (("electricity_amount", tot_elec_amt), ("water_amount", tot_water_amt),
+						  ("electricity_usage", tot_elec_kwh), ("water_usage", tot_water_m3)):
+		if is_total:
+			rows = summary.get("company_summaries") or []
+			expected = sum(flt(row.get(field)) for row in rows) if rows else None
+		else:
+			expected = summary.get(field)
+		if expected is not None and abs(flt(expected) - actual) >= 0.005:
+			frappe.throw("水电明细与结算汇总不一致，请核对后再导出。")
+
 
 	# ─── 水电费合计汇总 (依据真实数电发票清单分项拆解) ───────────────────────
 	ws.row_dimensions[curr_row].height = 27.0
@@ -1664,6 +1681,8 @@ def render_water_elec_sheet(ws, sheet_name, company_name, settlement_month, prop
 		else:
 			cell.border = Border(top=cell.border.top, bottom=med_side, left=thin_side, right=thin_side)
 
+	ws.print_area = f"A1:H{ws.max_row}"
+
 
 def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt_co, leases, is_total=False):
 	"""
@@ -1729,7 +1748,7 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 			r_daily = float(l.get("rent_daily_rate") or 0)
 		rent_this_period = float(l.get("rent_amount_tax_incl") or 0)
 
-		prop_mode_label = "单独计收" if l.get("property_fee_mode") == "单独计物业费" else "含在房租中"
+		prop_mode_label = l.get("property_fee_mode") or "—"
 
 		ws.cell(curr_row, 1, str(l.get("property_name") or ""))
 		ws.cell(curr_row, 2, ann_rent)
@@ -1769,7 +1788,6 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 		if c in [2, 3, 7, 8]:
 			cell.number_format = "#,##0.00"
 		cell.border = b_bot_total_left if c == 1 else (b_bot_total_right if c == 8 else b_bot_total)
-	rent_total_row = curr_row
 	curr_row += 1
 
 	# 空行
@@ -1797,7 +1815,7 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 	curr_row += 1
 
 	prop_start = curr_row
-	prop_leases = [l for l in leases if l.get("property_fee_mode") == "单独计物业费"]
+	prop_leases = [l for l in leases if l.get("property_fee_mode") == "单独计物业费" or flt(l.get("property_fee_amount_tax_incl"))]
 
 	for l in prop_leases:
 		ws.row_dimensions[curr_row].height = 27.0
@@ -1851,7 +1869,6 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 		if c in [2, 3, 7, 8]:
 			cell.number_format = "#,##0.00"
 		cell.border = b_bot_total_left if c == 1 else (b_bot_total_right if c == 8 else b_bot_total)
-	prop_total_row = curr_row
 	curr_row += 1
 
 	# 空行
@@ -1882,56 +1899,54 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 
 	sum_start_row = curr_row
 
-	# 房租汇总行
-	ws.row_dimensions[curr_row].height = 27.0
-	ws.cell(curr_row, 1, "房租").font = font_data
-	ws.cell(curr_row, 2, f"=E{curr_row}-D{curr_row}").font = font_data
-	ws.cell(curr_row, 3, 0.09).font = font_data
-	ws.cell(curr_row, 4, f"=E{curr_row}-E{curr_row}/(C{curr_row}+1)").font = font_data
-	ws.cell(curr_row, 5, f"=H{rent_total_row}").font = font_data
-	ws.cell(curr_row, 6, f"=C{rent_total_row}").font = font_data
-	ws.cell(curr_row, 7, "㎡").font = font_data
-	for c in range(1, 8):
-		cell = ws.cell(curr_row, c)
-		cell.alignment = align_center
-		if c in [2, 4]:
-			cell.number_format = "0.00"
-		elif c == 3:
-			cell.number_format = "0%"
-		elif c in [5, 6]:
-			cell.number_format = "#,##0.00"
-		cell.border = b_left_med if c == 1 else b_all_thin
-	curr_row += 1
+	# 按原合同逐行核对，避免合并不同税率或对汇总金额重新计税。
+	groups = {}
+	for row in leases:
+		line_tax = Decimal(0)
+		for prefix, label in (("rent", "房租"), ("property_fee", "物业费")):
+			gross = flt(row.get(f"{prefix}_amount_tax_incl"))
+			if not gross:
+				continue
+			rate = row.get(f"{prefix}_tax_rate")
+			if rate is None and prefix == "rent":
+				rate = row.get("tax_rate")
+			if rate is None or flt(rate) < 0:
+				frappe.throw("租赁月结缺少有效分项税率，无法导出价税汇总。")
+			net = row.get(f"{prefix}_amount_tax_excl")
+			if net is None:
+				net = round(gross / (1 + flt(rate) / 100), 2)
+			gross = Decimal(str(gross))
+			tax = gross - Decimal(str(net))
+			line_tax += tax
+			group = groups.setdefault((label, flt(rate)), [Decimal(0), Decimal(0), Decimal(0)])
+			group[0] += gross
+			group[1] += tax
+			group[2] += Decimal(str(row.get("area") or 0))
+		if row.get("tax_amount") is not None and line_tax != Decimal(str(row["tax_amount"])):
+			frappe.throw("已保存的租赁税额与分项税率不一致，请复核历史单证后再导出。")
 
-	# 物业费汇总行
-	ws.row_dimensions[curr_row].height = 27.0
-	ws.cell(curr_row, 1, "物业费").font = font_data
-	ws.cell(curr_row, 2, f"=E{curr_row}-D{curr_row}").font = font_data
-	ws.cell(curr_row, 3, 0.09).font = font_data
-	ws.cell(curr_row, 4, f"=E{curr_row}-E{curr_row}/(C{curr_row}+1)").font = font_data
-	ws.cell(curr_row, 5, f"=H{prop_total_row}").font = font_data
-	ws.cell(curr_row, 6, f"=C{prop_total_row}").font = font_data
-	ws.cell(curr_row, 7, "㎡").font = font_data
-	for c in range(1, 8):
-		cell = ws.cell(curr_row, c)
-		cell.alignment = align_center
-		if c in [2, 4]:
-			cell.number_format = "0.00"
-		elif c == 3:
-			cell.number_format = "0%"
-		elif c in [5, 6]:
-			cell.number_format = "#,##0.00"
-		cell.border = b_left_med if c == 1 else b_all_thin
-	sum_end_row = curr_row
-	curr_row += 1
-
-	# H 列大字合计 (跨 2 行)
+	for label in ("房租", "物业费"):
+		if not any(key[0] == label for key in groups):
+			groups[(label, None)] = [Decimal(0)] * 3
+	for (label, rate), (gross, tax, area) in sorted(groups.items(), key=lambda item: (item[0][0] != "房租", item[0][1] or 0)):
+		ws.row_dimensions[curr_row].height = 27.0
+		values = (label, gross - tax, rate / 100 if rate is not None else "—", tax, gross, area, "㎡")
+		for c, value in enumerate(values, start=1):
+			cell = ws.cell(curr_row, c, value)
+			cell.font = font_data
+			cell.alignment = align_center
+			if c in (2, 4, 5, 6):
+				cell.number_format = "#,##0.00"
+			elif c == 3:
+				cell.number_format = "0.00%"
+			cell.border = b_left_med if c == 1 else b_all_thin
+		curr_row += 1
+	sum_end_row = curr_row - 1
 	ws.merge_cells(start_row=sum_start_row, start_column=8, end_row=sum_end_row, end_column=8)
-	grand_terms = "+".join([f"E{r}" for r in range(sum_start_row, sum_end_row + 1)])
-	c_grand = ws.cell(sum_start_row, 8, f"={grand_terms}")
+	c_grand = ws.cell(sum_start_row, 8, f"=SUM(E{sum_start_row}:E{sum_end_row})")
 	c_grand.font = s["font_grand_total"]
 	c_grand.alignment = align_center
-	c_grand.number_format = "#,##0"
+	c_grand.number_format = "#,##0.00"
 
 	for r in range(sum_start_row, sum_end_row + 1):
 		cell = ws.cell(r, 8)
@@ -1951,6 +1966,50 @@ def render_lease_sheet(ws, sheet_name, company_name, settlement_month, prop_mgmt
 		else:
 			cell.border = Border(top=cell.border.top, bottom=med, left=thn, right=thn)
 
+	ws.print_area = f"A1:H{ws.max_row}"
+
+
+def _settlement_export_data(year, month, mode, company):
+	"""Read a saved monthly bill without picking up later changes to active leases."""
+	assert_module_access("property", "read")
+	if year < 2000 or month < 1 or month > 12:
+		frappe.throw("结算年月无效。")
+	if mode not in ("company", "total", "all") or (mode == "company" and not company):
+		frappe.throw("请选择有效的单证范围和公司。")
+	if company:
+		assert_company_access(company)
+	name = f"PROP-SET-{year:04d}-{month:02d}-01"
+	if frappe.db.exists("Property Monthly Settlement", name):
+		data = frappe.get_doc("Property Monthly Settlement", name).as_dict()
+		assert_property_settlement_access(data, "read")
+		if str(data.get("settlement_month"))[:7] != f"{year:04d}-{month:02d}":
+			frappe.throw("所选账期与结算单不一致。")
+	else:
+		data = get_month_settlement_data(year, month)
+	assert_property_settlement_access(data, "export")
+	rows = data.get("company_summaries") or []
+	companies = {row.get("company") for row in rows}
+	if not companies or not all(companies) or len(companies) != len(rows) or (mode == "company" and company not in companies):
+		frappe.throw("未找到所选范围的公司汇总。")
+	if data.get("name"):
+		if not _property_companies_from_data(data).issubset(companies):
+			frappe.throw("结算明细与公司汇总范围不一致。")
+		lease_totals = {}
+		for row in data.get("lease_charges") or []:
+			if not row.get("company") or any(row.get(key) is None for key in ("rent_amount_tax_incl", "property_fee_amount_tax_incl", "tax_amount")):
+				frappe.throw("历史租赁单缺少公司或金额，请复核后导出。")
+			for field in ("rent_amount", "property_fee_amount"):
+				key = (row["company"], field)
+				lease_totals[key] = lease_totals.get(key, Decimal(0)) + Decimal(str(row[field + "_tax_incl"]))
+		for row in rows:
+			for field in ("rent_amount", "property_fee_amount"):
+				if row.get(field) is None or Decimal(str(row[field])) != lease_totals.get((row["company"], field), 0):
+					frappe.throw("租赁明细与公司汇总金额不一致，请核对后再导出。")
+		for row in data.get("meter_readings") or []:
+			if not row.get("company") or any(row.get(key) is None for key in ("raw_usage", "calculated_usage", "amount_tax_incl")):
+				frappe.throw("历史抄表记录缺少公司、用量或金额，请复核后导出。")
+	return data
+
 
 def generate_settlement_excel_workbook(data, company=None, property_management_company=None, mode="single"):
 	"""
@@ -1959,7 +2018,8 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 	  mode="total"    → 全公司合计: 水电费 Sheet + 房租物业 Sheet
 	  mode="all"      → 所有分公司各 2 Sheet + 合计 2 Sheet
 	"""
-	data = calculate_settlement_matrix(data)
+	if not data.get("name") and not data.get("company_summaries"):
+		data = calculate_settlement_matrix(data)
 	wb = openpyxl.Workbook()
 	wb.calculation.fullCalcOnLoad = True
 	wb.calculation.calcMode = "auto"
@@ -1984,7 +2044,7 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 				comp_adjs.append({
 					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
-					"usage": flt(a.get("usage_adjustment")),
+					"usage": flt(a.get("equivalent_usage") if a.get("equivalent_usage") is not None else a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
 					"reason": a.get("reason")
 				})
@@ -2014,7 +2074,7 @@ def generate_settlement_excel_workbook(data, company=None, property_management_c
 				total_adjs.append({
 					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
-					"usage": flt(a.get("usage_adjustment")),
+					"usage": flt(a.get("equivalent_usage") if a.get("equivalent_usage") is not None else a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
 					"reason": a.get("reason")
 				})
@@ -2064,10 +2124,9 @@ def export_settlement_excel(settlement_month, company=None, property_management_
 	"""
 	settlement_month = str(settlement_month).strip()
 	year, month = cint(settlement_month.split("-")[0]), cint(settlement_month.split("-")[1])
-	data = get_month_settlement_data(year, month)
-	assert_property_settlement_access(data, "export")
-	if company:
-		assert_company_access(company)
+	data = _settlement_export_data(year, month, mode, company)
+	if data.get("name"):
+		property_management_company = data.get("property_management_company")
 
 	if property_management_company:
 		data["property_management_company"] = property_management_company
@@ -2098,10 +2157,9 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 	"""
 	settlement_month = str(settlement_month).strip()
 	year, month = cint(settlement_month.split("-")[0]), cint(settlement_month.split("-")[1])
-	data = get_month_settlement_data(year, month)
-	assert_property_settlement_access(data, "export")
-	if company:
-		assert_company_access(company)
+	data = _settlement_export_data(year, month, mode, company)
+	if data.get("name"):
+		property_management_company = data.get("property_management_company")
 
 	prop_mgmt = str(property_management_company or data.get("property_management_company") or "").strip()
 	if not prop_mgmt:
@@ -2126,7 +2184,7 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 				comp_adjs.append({
 					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
-					"usage": flt(a.get("usage_adjustment")),
+					"usage": flt(a.get("equivalent_usage") if a.get("equivalent_usage") is not None else a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
 					"reason": a.get("reason")
 				})
@@ -2158,7 +2216,7 @@ def export_utility_settlement_excel(settlement_month, company=None, property_man
 				total_adjs.append({
 					"title": _adjustment_label(a, a.get("meter_no")),
 					"utility_type": a.get("utility_type"),
-					"usage": flt(a.get("usage_adjustment")),
+					"usage": flt(a.get("equivalent_usage") if a.get("equivalent_usage") is not None else a.get("usage_adjustment")),
 					"amount": flt(a.get("amount_adjustment")),
 					"reason": a.get("reason")
 				})
@@ -2209,10 +2267,9 @@ def export_lease_settlement_excel(settlement_month, company=None, property_manag
 	"""
 	settlement_month = str(settlement_month).strip()
 	year, month = cint(settlement_month.split("-")[0]), cint(settlement_month.split("-")[1])
-	data = get_month_settlement_data(year, month)
-	assert_property_settlement_access(data, "export")
-	if company:
-		assert_company_access(company)
+	data = _settlement_export_data(year, month, mode, company)
+	if data.get("name"):
+		property_management_company = data.get("property_management_company")
 
 	prop_mgmt = str(property_management_company or data.get("property_management_company") or "").strip()
 	if not prop_mgmt:
