@@ -19,6 +19,16 @@
 | R9 | UNVERIFIED | 各批持续采样。仅在依赖、功能等价、资源差值和回退有证据后清理 |
 | R10 | BLOCKED | 逐项复测、确认无未解释差异、交付前后图及发布回退演练。生产另批 |
 
+### 第十轮 · 本人申请、授权范围与剩余工作 · 2027-01-02
+
+| 范围和分支 | 本轮验收 | 下一项 |
+|---|---|---|
+| P01、P02、P03 [#201](https://github.com/ashanzzz/erpnext16-ashan/pull/201) `2821282` 基于 #183 | 服务端按当前账号的制单归属过滤，保留单据权限。核对部分下单、部分收货、覆盖量和混合单位 | 多供应商、退货、停止、跨单位换算、大量历史及新装字段 |
+| P01、P02、P03 [#202](https://github.com/ashanzzz/erpnext16-ashan/pull/202) `a6fe519` 基于 #200，依赖 #201 | 本人申请优先，采购待办默认授权范围。尚未收齐包含待下单部分，不应相加。进度与关联抽屉已测 | 采购及收货批量录入、跨公司返回、窄屏明细和大数值 |
+| P11 [#203](https://github.com/ashanzzz/erpnext16-ashan/pull/203) `4838667` 基于 #188 | 默认本人制单，报销人独立检索。按父单去重计算待付。隔离站用现金科目核对两次付款、逆序撤销、发票余额和总账平衡 | 银行科目、跨公司同号的共享额度引擎、代办归属政策、长单号和移动端自定义列布局 |
+
+三项均为草稿，未合并或部署。第十轮证据和未决事项见[审计记录](docs/ai/NATIVE_R0_AUDIT.md)。
+
 ### 第九轮 · 先看申请和采购进度 · 2027-01-02
 
 | 页面及依赖 | 本轮可复核结果 | 尚需验证 |
@@ -101,9 +111,9 @@
 
 | ID | 阶段 | 路由名 | 角色数 | 候选取舍与下一条验证 | 状态 |
 |---|---|---|---:|---|---|
-| P01 | R5 | `material-request-workbench` | 5 | 首次默认已提交，按整单进度筛选并查看关联单据。覆盖字段的空站安装和本人范围待核 | TESTING #179 #180 #181 |
-| P02 | R5 | `procurement-execution-workbench` | 5 | 扩展采购订单，保留跨单批选及部分执行余量 | SMOKE |
-| P03 | R5 | `material-receipt-workbench` | 3 | 扩展收货，分批、退货和仓库范围 | SMOKE |
+| P01 | R5 | `material-request-workbench` | 5 | 首次默认已提交，按整单进度筛选并查看关联单据。本人及授权范围、剩余数量已测，覆盖字段的空站安装待核 | TESTING #179 #180 #181 #200 #201 #202 |
+| P02 | R5 | `procurement-execution-workbench` | 5 | 待采购按本人或授权范围，部分执行余量已测，跨单批选待验 | TESTING #201 #202 |
+| P03 | R5 | `material-receipt-workbench` | 3 | 分批收货余量已测，退货和仓库范围待验 | TESTING #201 #202 |
 | P04 | R5 | `purchase-invoice-center` | 5 | 采购发票清单已测合成分页，逐行税差与付款关联待查 | TESTING #194 |
 | P05 | R5 | `procurement-flow-overview` | 1 | 保留流程总览，核对异常数量和源单权限 | SMOKE |
 | P06 | R5 | `contract-workbench` | 7 | 比对合同表单、归档、履约和深链接 | SMOKE |
@@ -111,7 +121,7 @@
 | P08 | R4/R5 | `stock-ledger-workbench` | 5 | 保留台账，按数量及金额独立复算，核对 Bin 和隐藏金额 | BLOCKED #176 |
 | P09 | R4/R6 | `monthly-closing-center` | 15 | 保留前置矩阵，核对锁定、解锁原因和审计 | SMOKE |
 | P10 | R6 | `monthly-settlement-picker` | 7 | 已自行采购未事先申请的月结采购补录。A02 已确认 B，继续核对重复补录和关联单据授权 | TESTING #182 #183 #184 |
-| P11 | R6 | `reimbursement-picker` | 3 | 扩展自定义整算单和原生付款，检查撤销回写 | SMOKE |
+| P11 | R6 | `reimbursement-picker` | 3 | 本人和授权范围、原生付款及撤销回写已测，银行场景待验 | TESTING #203 |
 | P12 | R6 | `wire-transfer-picker` | 3 | 保留选择器，核对重复付款防护和凭证 | BLOCKED #177 |
 | P13 | R6 | `tax-invoice-center` | 3 | 保留批量导入，核对查重、只读加载及异常重试 | SMOKE |
 | P14 | R6 | `qifu-billing-workbench` | 3 | 保留共享列布局，祺富账户、金额及期间独立对账 | TESTING #175 |
