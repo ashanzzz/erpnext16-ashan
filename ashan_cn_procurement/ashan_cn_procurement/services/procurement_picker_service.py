@@ -538,6 +538,31 @@ def search_picker_items(
 # Step 1: Material Request (采购申请 / 物料申请)
 # =========================================================================
 
+def _request_scope(filters: dict, conditions: list[str], params: dict) -> dict:
+    """Narrow the existing authorized list by creator before the SQL result limit."""
+    requested = filters.get("request_scope") or "authorized"
+    if requested not in ("mine", "authorized"):
+        frappe.throw(_("请选择有效的申请范围。"))
+    can_view_others = bool(can_view_all_mr())
+    if requested == "mine" or not can_view_others:
+        conditions.append("mr.owner = %(request_owner)s")
+        params["request_owner"] = frappe.session.user
+        requested = "mine"
+    return {"request_scope": requested, "can_view_others": can_view_others}
+
+
+def _filter_request_order_links(rows: list) -> None:
+    """Use one permission-aware lookup for the order identifiers on visible requests."""
+    names = {name for row in rows for name in (row.get("linked_po_names") or "").split("、") if name}
+    if not names:
+        return
+    allowed = permitted_document_names("Purchase Order", names) if frappe.has_permission("Purchase Order", "read") else set()
+    for row in rows:
+        row["linked_po_names"] = "、".join(
+            name for name in (row.get("linked_po_names") or "").split("、") if name in allowed
+        )
+
+
 def _apply_request_progress(filters: dict, conditions: list[str], params: dict) -> None:
     """Filter submitted purchase requests by their native document status, before paging."""
     progress = filters.get("request_progress")
@@ -572,6 +597,7 @@ def get_material_request_picker_rows(
         "mr.company IN %(companies)s",
     ]
     params: dict[str, Any] = {"companies": companies}
+    scope = _request_scope(filters, conditions, params)
 
     if status_filter == "draft":
         conditions.append("mr.docstatus = 0")
@@ -612,6 +638,7 @@ def get_material_request_picker_rows(
             mr.name AS mr_name,
             mr.company,
             mr.transaction_date,
+            mr.owner,
             COALESCE(mri.schedule_date, mr.schedule_date) AS schedule_date,
             {dept_col} AS department,
             mr.docstatus,
@@ -627,6 +654,7 @@ def get_material_request_picker_rows(
             COALESCE(mri.stock_qty, 0) AS stock_qty,
             COALESCE(mri.conversion_factor, 1.0) AS conversion_factor,
             COALESCE(mri.ordered_qty, 0) AS ordered_qty,
+            COALESCE(mri.received_qty, 0) AS received_qty,
             COALESCE(mri.custom_invoice_covered_qty, 0) AS invoice_covered_qty,
             COALESCE(mri.rate, item.standard_rate, 0) AS rate,
             COALESCE(item_def.default_supplier, item_sup.supplier, '') AS default_supplier,
@@ -635,13 +663,16 @@ def get_material_request_picker_rows(
                 SELECT GROUP_CONCAT(DISTINCT poi.parent ORDER BY poi.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Order Item` poi
                 INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-                WHERE (poi.material_request_item = mri.name OR poi.material_request = mr.name) AND po.docstatus < 2
+                WHERE poi.material_request_item = mri.name AND po.company = mr.company AND po.docstatus < 2
             ) AS linked_po_names
         FROM `tabMaterial Request Item` mri
         INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent
         LEFT JOIN `tabItem` item ON item.name = mri.item_code
         LEFT JOIN `tabItem Default` item_def ON (item_def.parent = mri.item_code AND item_def.company = mr.company)
-        LEFT JOIN `tabItem Supplier` item_sup ON item_sup.parent = mri.item_code
+        LEFT JOIN `tabItem Supplier` item_sup ON item_sup.name = (
+            SELECT MIN(candidate.name) FROM `tabItem Supplier` candidate
+            WHERE candidate.parent = mri.item_code HAVING COUNT(DISTINCT candidate.supplier) = 1
+        )
         WHERE {where_clause}
         ORDER BY mr.transaction_date DESC, mr.name DESC, mri.idx ASC
         LIMIT 1000
@@ -649,6 +680,7 @@ def get_material_request_picker_rows(
 
     raw_rows = frappe.db.sql(sql, params, as_dict=True)
     raw_rows = filter_rows_by_doctype_permission(raw_rows, "Material Request", "mr_name")
+    _filter_request_order_links(raw_rows)
 
     rows = []
     for r in raw_rows:
@@ -674,7 +706,10 @@ def get_material_request_picker_rows(
             "uom": r.uom or "",
             "qty": qty,
             "ordered_qty": flt(ordered_qty, 2),
-            "pending_qty": flt(pending_qty, 2),
+            "owner": r.owner,
+            "pending_qty": flt(pending_qty, 6),
+            "received_qty": flt(flt(r.received_qty) / cf, 6),
+            "unreceived_qty": flt(max(stock_qty - flt(r.received_qty), 0) / cf, 6),
             "rate": rate,
             "amount": flt(qty * rate, 2),
             "spec": spec,
@@ -689,6 +724,7 @@ def get_material_request_picker_rows(
         })
 
     return {
+        **scope,
         "companies": companies,
         "count": len(rows),
         "rows": rows,
@@ -722,6 +758,7 @@ def get_material_request_doc_rows(
         "mr.company IN %(companies)s",
     ]
     params: dict[str, Any] = {"companies": companies}
+    scope = _request_scope(filters, conditions, params)
 
     if status_filter == "draft":
         conditions.append("mr.docstatus = 0")
@@ -776,6 +813,12 @@ def get_material_request_doc_rows(
             CASE WHEN COUNT(DISTINCT COALESCE(NULLIF(mri.uom, ''), mri.stock_uom, '')) = 1
                 THEN MAX(COALESCE(NULLIF(mri.uom, ''), mri.stock_uom, '')) ELSE '' END AS uom,
             COUNT(mri.name) AS item_count,
+            SUM(GREATEST(mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0), 0)
+                / COALESCE(NULLIF(mri.conversion_factor, 0), 1)) AS pending_qty,
+            SUM(GREATEST(mri.stock_qty - COALESCE(mri.received_qty, 0), 0)
+                / COALESCE(NULLIF(mri.conversion_factor, 0), 1)) AS unreceived_qty,
+            SUM(CASE WHEN mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0) > 0.0001 THEN 1 ELSE 0 END) AS pending_lines,
+            SUM(CASE WHEN mri.stock_qty - COALESCE(mri.received_qty, 0) > 0.0001 THEN 1 ELSE 0 END) AS unreceived_lines,
             COALESCE(SUM(mri.qty), 0) AS total_qty,
             COALESCE(SUM(mri.ordered_qty / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0)), 0) AS total_ordered_qty,
             COALESCE(SUM(COALESCE(mri.amount, mri.qty * COALESCE(mri.rate, item.standard_rate, 0))), 0) AS total_amount,
@@ -784,7 +827,7 @@ def get_material_request_doc_rows(
                 SELECT GROUP_CONCAT(DISTINCT poi.parent ORDER BY poi.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Order Item` poi
                 INNER JOIN `tabPurchase Order` po ON po.name = poi.parent
-                WHERE poi.material_request = mr.name AND po.docstatus < 2
+                WHERE poi.material_request = mr.name AND po.company = mr.company AND po.docstatus < 2
             ) AS linked_po_names
         FROM `tabMaterial Request` mr
         LEFT JOIN `tabMaterial Request Item` mri ON mri.parent = mr.name
@@ -798,14 +841,18 @@ def get_material_request_doc_rows(
 
     docs = frappe.db.sql(sql, params, as_dict=True)
     docs = filter_rows_by_doctype_permission(docs, "Material Request", "mr_name")
+    _filter_request_order_links(docs)
     for d in docs:
         if not d.get("custom_doc_details"):
             d["custom_doc_details"] = d.get("synthesized_details") or ""
+        if not d.get("uom"):
+            d["pending_qty"] = d["unreceived_qty"] = None
         d["total_qty"] = flt(d.get("total_qty"), 2)
         d["total_amount"] = flt(d.get("total_amount"), 2)
 
     attach_full_doc_details(docs, "mr_name", "Material Request Item")
     return {
+        **scope,
         "companies": companies,
         "count": len(docs),
         "rows": docs,
@@ -1401,6 +1448,7 @@ def get_pending_material_request_items(
         "mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')",
     ]
     params: dict[str, Any] = {"companies": companies}
+    scope = _request_scope(filters, conditions, params)
 
     if match_status == "pending":
         if _meta_has("Material Request", "custom_pending_item_count"):
@@ -1452,7 +1500,7 @@ def get_pending_material_request_items(
         params["item_code"] = f"%{filters['item_code']}%"
 
     if filters.get("supplier"):
-        conditions.append("(COALESCE(item_def.default_supplier, '') = %(supplier)s OR COALESCE(item_sup.supplier, '') = %(supplier)s)")
+        conditions.append("(item_def.default_supplier = %(supplier)s OR EXISTS (SELECT 1 FROM `tabItem Supplier` alt WHERE alt.parent = mri.item_code AND alt.supplier = %(supplier)s))")
         params["supplier"] = filters["supplier"]
 
     if filters.get("from_date"):
@@ -1492,22 +1540,25 @@ def get_pending_material_request_items(
             COALESCE(mri.stock_qty, 0) AS stock_qty,
             COALESCE(mri.conversion_factor, 1.0) AS conversion_factor,
             COALESCE(mri.ordered_qty, 0) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0) AS ordered_qty,
-            GREATEST((COALESCE(mri.stock_qty, 0) - COALESCE(mri.ordered_qty, 0)) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0), 0) AS pending_qty,
+            GREATEST((COALESCE(mri.stock_qty, 0) - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0), 0) AS pending_qty,
             COALESCE(mri.rate, item.standard_rate, 0) AS rate,
-            (GREATEST((COALESCE(mri.stock_qty, 0) - COALESCE(mri.ordered_qty, 0)) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0), 0) * COALESCE(mri.rate, item.standard_rate, 0)) AS estimated_amount,
+            (GREATEST((COALESCE(mri.stock_qty, 0) - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0), 0) * COALESCE(mri.rate, item.standard_rate, 0)) AS estimated_amount,
             COALESCE(item_def.default_supplier, item_sup.supplier, '') AS default_supplier,
             COALESCE(mri.warehouse, item_def.default_warehouse, '') AS warehouse,
             (
                 SELECT GROUP_CONCAT(DISTINCT poi.parent ORDER BY poi.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Order Item` poi
                 INNER JOIN `tabPurchase Order` po_inner ON po_inner.name = poi.parent
-                WHERE poi.material_request_item = mri.name AND po_inner.docstatus < 2
+                WHERE poi.material_request_item = mri.name AND po_inner.company = mr.company AND po_inner.docstatus < 2
             ) AS linked_po_names
         FROM `tabMaterial Request Item` mri
         INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent
         LEFT JOIN `tabItem` item ON item.name = mri.item_code
         LEFT JOIN `tabItem Default` item_def ON (item_def.parent = mri.item_code AND item_def.company = mr.company)
-        LEFT JOIN `tabItem Supplier` item_sup ON item_sup.parent = mri.item_code
+        LEFT JOIN `tabItem Supplier` item_sup ON item_sup.name = (
+            SELECT MIN(candidate.name) FROM `tabItem Supplier` candidate
+            WHERE candidate.parent = mri.item_code HAVING COUNT(DISTINCT candidate.supplier) = 1
+        )
         WHERE {where_clause}
         ORDER BY mr.transaction_date DESC, mr.name DESC, mri.idx ASC
         LIMIT 1000
@@ -1515,6 +1566,7 @@ def get_pending_material_request_items(
 
     raw_items = frappe.db.sql(sql, params, as_dict=True)
     raw_items = filter_rows_by_doctype_permission(raw_items, "Material Request", "mr_name")
+    _filter_request_order_links(raw_items)
     today = str(getdate(nowdate()))
 
     rows = []
@@ -1568,6 +1620,7 @@ def get_pending_material_request_items(
         })
 
     return {
+        **scope,
         "companies": companies,
         "count": len(rows),
         "rows": rows,
@@ -1750,6 +1803,7 @@ def get_pending_material_request_docs(
         "mr.status NOT IN ('Stopped', 'Cancelled', 'Transfer', 'Completed')",
     ]
     params: dict[str, Any] = {"companies": companies}
+    scope = _request_scope(filters, conditions, params)
 
     has_pending_cache = _meta_has("Material Request", "custom_pending_item_count")
     if match_status == "pending":
@@ -1801,6 +1855,8 @@ def get_pending_material_request_docs(
             mr.docstatus,
             mr.status,
             mr.owner,
+            CASE WHEN COUNT(DISTINCT COALESCE(NULLIF(mri.uom, ''), mri.stock_uom, '')) = 1
+                THEN MAX(COALESCE(NULLIF(mri.uom, ''), mri.stock_uom, '')) ELSE '' END AS uom,
             COUNT(DISTINCT CASE WHEN (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001 THEN mri.name END) AS pending_item_count,
             COALESCE(SUM(GREATEST((mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0), 0)), 0) AS pending_qty,
             COALESCE(SUM(GREATEST((mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) / COALESCE(NULLIF(mri.conversion_factor, 0), 1.0), 0) * COALESCE(mri.rate, item.standard_rate, 0)), 0) AS estimated_amount,
@@ -1810,13 +1866,16 @@ def get_pending_material_request_docs(
                 SELECT GROUP_CONCAT(DISTINCT poi.parent ORDER BY poi.parent DESC SEPARATOR '、')
                 FROM `tabPurchase Order Item` poi
                 INNER JOIN `tabPurchase Order` po_inner ON po_inner.name = poi.parent
-                WHERE poi.material_request = mr.name AND po_inner.docstatus < 2
+                WHERE poi.material_request = mr.name AND po_inner.company = mr.company AND po_inner.docstatus < 2
             ) AS linked_po_names
         FROM `tabMaterial Request` mr
         INNER JOIN `tabMaterial Request Item` mri ON mri.parent = mr.name
         LEFT JOIN `tabItem` item ON item.name = mri.item_code
         LEFT JOIN `tabItem Default` item_def ON (item_def.parent = mri.item_code AND item_def.company = mr.company)
-        LEFT JOIN `tabItem Supplier` item_sup ON item_sup.parent = mri.item_code
+        LEFT JOIN `tabItem Supplier` item_sup ON item_sup.name = (
+            SELECT MIN(candidate.name) FROM `tabItem Supplier` candidate
+            WHERE candidate.parent = mri.item_code HAVING COUNT(DISTINCT candidate.supplier) = 1
+        )
         WHERE {where_clause}
         GROUP BY mr.name
         ORDER BY mr.transaction_date DESC, mr.name DESC
@@ -1825,6 +1884,7 @@ def get_pending_material_request_docs(
 
     docs = frappe.db.sql(sql, params, as_dict=True)
     docs = filter_rows_by_doctype_permission(docs, "Material Request", "mr_name")
+    _filter_request_order_links(docs)
     for d in docs:
         if not d.get("custom_doc_details"):
             d["custom_doc_details"] = d.get("synthesized_details") or ""
@@ -1837,6 +1897,7 @@ def get_pending_material_request_docs(
 
     attach_full_doc_details(docs, "mr_name", "Material Request Item")
     return {
+        **scope,
         "companies": companies,
         "count": len(docs),
         "rows": docs,
@@ -2729,7 +2790,9 @@ def get_pending_purchase_order_docs(
             po.docstatus,
             po.currency,
             po.grand_total,
-            COUNT(DISTINCT poi.name) AS pending_item_count,
+            COUNT(DISTINCT CASE WHEN poi.qty - COALESCE(poi.received_qty, 0) > 0.0001 THEN poi.name END) AS pending_item_count,
+            CASE WHEN COUNT(DISTINCT COALESCE(NULLIF(poi.uom, ''), poi.stock_uom, '')) = 1
+                THEN MAX(COALESCE(NULLIF(poi.uom, ''), poi.stock_uom, '')) ELSE '' END AS uom,
             COALESCE(SUM(GREATEST(poi.qty - COALESCE(poi.received_qty, 0), 0)), 0) AS pending_qty,
             COALESCE(SUM(GREATEST(poi.qty - COALESCE(poi.received_qty, 0), 0) * poi.rate), 0) AS pending_amount,
             GROUP_CONCAT(DISTINCT COALESCE(poi.warehouse, '') SEPARATOR '、') AS warehouses,
