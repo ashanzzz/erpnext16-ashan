@@ -29,6 +29,7 @@ if str(APP_ROOT) not in sys.path:
 from ashan_cn_procurement.tests.settlement_fake_site import (  # noqa: E402
     FakeFrappeError,
     FakeSite,
+    Row,
     load_module,
 )
 
@@ -208,6 +209,111 @@ class TestPaidAndUnsubmittedSources(SettlementTestCase):
             "尚未提交",
             args=(COMPANY, ["PI-1"], "报销"),
         )
+
+
+class TestCompanyQuota(SettlementTestCase):
+    """RR02 must give the same answer for a single document and a batch."""
+
+    def setUp(self):
+        super().setUp()
+        for key in ("A", "B"):
+            self.site.add_purchase_invoice(key, company=key, bill_no="11112222",
+                                           grand_total=100, outstanding_amount=100)
+        self.site.add_reimbursement_request("RR-B", company="B", total_amount=30, outstanding_amount=30)
+        self.site.add_claim("RR-B", None, 30, invoice_no=" 11112222 ")
+
+    def quota(self, names, **opts):
+        return self.service.get_purchase_invoices_quota_map(names, **opts)
+
+    def test_unlinked_claim_never_crosses_company_or_depends_on_order(self):
+        for source in (None, "", "B"):
+            self.site.reimbursement_items[0]["source_pi"] = source
+            for locked in (True, False):
+                for names in (["A"], ["B"], ["B", "A"], ["A", "B"]):
+                    result = self.quota(names, locked=locked)
+                    for key in names:
+                        self.assertEqual(result[key]["available_amount"], 70 if key == "B" else 100)
+                        self.assertEqual(len(result[key]["occupancies"]), int(key == "B"))
+                    self.assertEqual(self.site.reimbursement_items[0]["source_pi"], source)
+
+    def test_ambiguous_claim_blocks_even_when_only_one_candidate_is_loaded(self):
+        self.site.purchase_invoices["A"]["company"] = "B"
+        for status in (0, 1):
+            self.site.reimbursement_requests["RR-B"]["docstatus"] = status
+            for key in ("A", "B"):
+                row = self.quota([key])[key]
+                self.assertEqual(row["available_amount"], 0)
+                self.assertTrue(row["requires_finance_review"])
+                self.assertFalse(row["occupancies"])
+                self.assert_throws(self.service.prepare_settlement_sources, "财务", args=("B", [key], "报销"))
+        self.site.reimbursement_items[0]["source_pi"] = "B"
+        self.assertEqual(self.quota(["A"])["A"]["available_amount"], 100)
+        self.assertEqual(self.quota(["B"])["B"]["available_amount"], 70)
+
+    def test_excluded_cancelled_and_placeholder_claims_do_not_reserve(self):
+        self.assertEqual(self.quota(["B"], exclude_rr_name="RR-B")["B"]["available_amount"], 100)
+        self.site.reimbursement_requests["RR-B"]["docstatus"] = 2
+        self.assertEqual(self.quota(["B"])["B"]["available_amount"], 100)
+        self.site.reimbursement_requests["RR-B"]["docstatus"] = 1
+        self.site.purchase_invoices["B"]["bill_no"] = self.site.reimbursement_items[0]["invoice_no"] = "无票"
+        self.assertEqual(self.quota(["B"])["B"]["available_amount"], 100)
+
+    def test_wrong_explicit_company_pauses_without_returning_foreign_claim(self):
+        self.site.reimbursement_items[0]["source_pi"] = "A"
+        row = self.quota(["A"])["A"]
+        self.assertFalse(row["occupancies"])
+        self.assertEqual(row["occupied_amount"], 0)
+        self.assert_throws(self.service.prepare_settlement_sources, "财务", args=("A", ["A"], "报销"))
+
+    def test_save_links_only_the_unique_local_invoice_and_never_guesses(self):
+        item = Row(invoice_no="11112222", source_pi="", amount=10, source_pi_item="")
+        request = Row(company="B", invoice_items=[item], docstatus=0, is_new=lambda: True)
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertEqual(item.source_pi, "B")
+        item.source_pi = ""
+        self.site.purchase_invoices["A"]["company"] = "B"
+        self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
+        self.assertEqual(item.source_pi, "")
+
+    def test_locked_resolution_detects_concurrent_second_candidate(self):
+        with self.site.snapshot_isolation():
+            self.assertEqual(self.quota(["B"])["B"]["available_amount"], 70)
+            self.site.add_purchase_invoice("C", company="B", bill_no="11112222")
+            self.assert_throws(self.service.prepare_settlement_sources, "财务", args=("B", ["B"], "报销"))
+
+
+    def test_items_are_scoped_per_invoice(self):
+        self.site.reimbursement_items[0].update(source_pi="B", source_pi_item="B-line")
+        rows = self.quota(["A", "B"])
+        self.assertEqual(rows["A"]["item_occupied"], {})
+        self.assertEqual(rows["B"]["item_occupied"], {"B-line": 30})
+
+    def test_wrong_bill_or_only_foreign_candidate_never_links(self):
+        item = Row(invoice_no="11112222", source_pi="", amount=10)
+        request = Row(company="C", invoice_items=[item], docstatus=0, is_new=lambda: True)
+        self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
+        self.assertFalse(item.source_pi)
+        request.company = "B"
+        item.update(source_pi="B", invoice_no="99998888")
+        self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
+
+    def test_number_only_tax_invoice_does_not_attach_to_two_sources(self):
+        self.site.reimbursement_items.clear()
+        self.site.tax_invoices["TI"] = dict(name="TI", company="B", invoice_no="11112222",
+                                            invoice_type="专用发票", matched_purchase_invoice="")
+        self.assertEqual(self.quota(["B"])["B"]["tax_invoice"], "TI")
+        self.site.purchase_invoices["A"]["company"] = "B"
+        self.assertTrue(self.quota(["B"])["B"]["requires_finance_review"])
+        self.site.tax_invoices["TI"]["matched_purchase_invoice"] = "A"
+        self.assertFalse(self.quota(["B"])["B"]["tax_invoice"])
+        self.assertEqual(self.quota(["A"])["A"]["tax_invoice"], "TI")
+
+    def test_explicit_foreign_tax_invoice_is_not_attached(self):
+        self.site.tax_invoices["TI"] = dict(name="TI", company="B", invoice_no="11112222",
+                                            invoice_type="专用发票", matched_purchase_invoice="A")
+        row = self.quota(["A"])["A"]
+        self.assertTrue(row["requires_finance_review"])
+        self.assertFalse(row["tax_invoice"])
 
 
 class TestQuotaLocking(SettlementTestCase):
