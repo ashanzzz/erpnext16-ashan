@@ -24,6 +24,40 @@ class _Row(dict):
 class TestReimbursementReminderKpis(FrappeTestCase):
     """Verify sidebar/page reminder counts, permission gating, and pending tab purity."""
 
+    def test_invoice_links_respect_company_duplicates_and_visible_requests(self):
+        """A bill number is never a cross-company or ambiguous invoice identity."""
+        service = reimbursement_picker_service
+        rows = [dict(company=company, source_pi="PI-B", invoice_no="12345678") for company in ("A", "B", "C")]
+        candidates = [_Row(company=c, name=name, bill_no="12345678") for c, name in
+                      (("A", "PI-A1"), ("A", "PI-A2"), ("B", "PI-B"), ("C", "PI-C"))]
+        snapshots = {"PI-B": {"is_overclaimed": True, "occupancies": [{"rr_name": "visible"}, {"rr_name": "private"}]}}
+        with (
+            patch.object(service.frappe, "has_permission", return_value=True),
+            patch.object(service.frappe.db, "sql", return_value=candidates),
+            patch.object(service, "filter_rows_by_doctype_permission", side_effect=[candidates[:3], [{"rr_name": "visible"}]]),
+            patch.object(service, "get_purchase_invoices_quota_map", return_value=snapshots) as quota,
+        ):
+            mapped, result = service._visible_reimbursement_invoices(rows, "source_pi", "invoice_no")
+        quota.assert_called_once_with(["PI-B"])
+        self.assertEqual(mapped, {("B", "12345678"): "PI-B"})
+        self.assertEqual([r["source_pi"] for r in rows], ["-", "PI-B", "-"])
+        self.assertEqual(result["PI-B"]["occupancies"], [{"rr_name": "visible"}])
+
+    def test_request_scope_and_outstanding_are_per_submitted_document(self):
+        """A matched item never represents an additional payable balance."""
+        service = reimbursement_picker_service
+        with patch.object(service, "can_view_all_rr", return_value=False):
+            self.assertEqual(service._reimbursement_scope("authorized")["request_scope"], "mine")
+        with patch.object(service, "can_view_all_rr", return_value=True):
+            self.assertEqual(service._reimbursement_scope("mine")["request_scope"], "mine")
+            self.assertEqual(service._reimbursement_scope("authorized")["request_scope"], "authorized")
+        rows = [dict(rr_name="RR-1", docstatus=1, outstanding_amount=31.05, amount=100),
+                dict(rr_name="RR-1", docstatus=1, outstanding_amount=31.05, amount=20),
+                dict(rr_name="RR-2", docstatus=0, outstanding_amount=200, amount=200),
+                dict(rr_name="RR-3", docstatus=1, outstanding_amount=0.01, amount=3.75)]
+        self.assertEqual(service._reimbursement_balance(rows), 31.06)
+        self.assertEqual(service._reimbursement_balance(rows[:1]), 31.05)
+
     def test_payer_gets_submitted_unpaid_count_excluding_drafts(self):
         """Users with Payment Entry create+submit see submitted unpaid count in sidebar."""
         unpaid_rows = [
