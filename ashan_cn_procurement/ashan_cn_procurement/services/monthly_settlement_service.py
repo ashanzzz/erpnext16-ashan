@@ -70,6 +70,20 @@ def _filter_related(rows: list[dict], field: str, doctype: str) -> None:
         row[field] = "、".join(name for name in (row.get(field) or "").split("、") if name in allowed)
 
 
+def _monthly_invoice_progress(amount: float, unbilled: float) -> str:
+    """Describe partial billing without changing the existing outstanding calculation."""
+    if unbilled <= 0.0001:
+        return "已开票"
+    return "部分开票" if flt(amount) - unbilled > 0.0001 else "待开票"
+
+
+def _monthly_receipt_date(filters: dict, conditions: list, params: dict) -> None:
+    """Filter before paging, using the actual receipt posting day in both views."""
+    if filters.get("posting_date"):
+        conditions.append("pr.posting_date = %(receipt_day)s")
+        params["receipt_day"] = frappe.utils.getdate(filters["posting_date"])
+
+
 def _receiving_rows(raw: list, access: dict, *, detail: bool) -> dict:
     """Pick receiving fields only. Do not include descriptions, invoice state, hyperlinks or monetary totals."""
     allowed = monthly_receipt_names(r.pr_name for r in raw)
@@ -136,6 +150,7 @@ def get_monthly_settlement_picker_rows(
         "pr.custom_biz_mode = '月结补录'",
     ]
     params: dict[str, Any] = {"companies": companies}
+    _monthly_receipt_date(filters, conditions, params)
     if access["owner_only"]:
         conditions.append("pr.owner = %(current_user)s")
         params["current_user"] = frappe.session.user
@@ -234,7 +249,7 @@ def get_monthly_settlement_picker_rows(
     rows = []
     for idx, it in enumerate(raw_items, 1):
         unbilled = max(0.0, flt(it.unbilled_amount))
-        status_label = "待开票" if unbilled > 0.0001 else "已开票"
+        status_label = _monthly_invoice_progress(it.amount, unbilled)
 
         rows.append({
             "idx": idx,
@@ -304,6 +319,7 @@ def get_monthly_settlement_doc_summary_rows(
         "pr.custom_biz_mode = '月结补录'",
     ]
     params: dict[str, Any] = {"companies": companies}
+    _monthly_receipt_date(filters, conditions, params)
     if access["owner_only"]:
         conditions.append("pr.owner = %(current_user)s")
         params["current_user"] = frappe.session.user
@@ -416,7 +432,7 @@ def get_monthly_settlement_doc_summary_rows(
     rows = []
     for idx, d in enumerate(raw_docs, 1):
         unbilled = max(0.0, flt(d.unbilled_amount))
-        status_label = "待开票" if unbilled > 0.0001 else "已开票"
+        status_label = _monthly_invoice_progress(d.total_amount, unbilled)
 
         rows.append({
             "idx": idx,

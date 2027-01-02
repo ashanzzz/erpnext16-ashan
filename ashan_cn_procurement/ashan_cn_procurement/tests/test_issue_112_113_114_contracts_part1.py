@@ -967,6 +967,24 @@ console.log(JSON.stringify({{ results }}));
                 mismatches.append(f"{item['key']}: thead={h_cols} vs tfoot={f_cols}")
         self.assertEqual(mismatches, [], f"Procurement workbench thead/tfoot column mismatches: {mismatches}")
 
+    def test_monthly_receipt_partial_billing_and_date_scope(self):
+        """MS01 and MS02 share posting-day and partial-billing semantics across list modes."""
+        source = _read(SVC_DIR / "monthly_settlement_service.py")
+        functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
+        env = {"flt": float, "frappe": types.SimpleNamespace(utils=types.SimpleNamespace(getdate=str))}
+        helpers = [functions[key] for key in ("_monthly_invoice_progress", "_monthly_receipt_date")]
+        exec(compile(ast.Module(body=helpers, type_ignores=[]), "monthly", "exec"), env)
+        for value, label in ((50, "待开票"), (30, "部分开票"), (0, "已开票")):
+            self.assertEqual(env["_monthly_invoice_progress"](50, value), label)
+        where, params = [], {}
+        env["_monthly_receipt_date"]({"posting_date": "2026-12-31"}, where, params)
+        self.assertEqual(params, {"receipt_day": "2026-12-31"})
+        self.assertEqual(where, ["pr.posting_date = %(receipt_day)s"])
+        for key in ("get_monthly_settlement_picker_rows", "get_monthly_settlement_doc_summary_rows"):
+            body = ast.get_source_segment(source, functions[key])
+            self.assertLess(body.index("_monthly_receipt_date("), body.index("where_clause ="))
+            self.assertIn("_monthly_invoice_progress(", body)
+
     def test_request_progress_filters_both_views_before_loading(self):
         source = _read(SVC_DIR / "procurement_picker_service.py")
         functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
