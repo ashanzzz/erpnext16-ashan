@@ -967,6 +967,26 @@ console.log(JSON.stringify({{ results }}));
                 mismatches.append(f"{item['key']}: thead={h_cols} vs tfoot={f_cols}")
         self.assertEqual(mismatches, [], f"Procurement workbench thead/tfoot column mismatches: {mismatches}")
 
+    def test_request_creator_scope_precedes_limits_and_keeps_document_permissions(self):
+        source = _read(SVC_DIR / "procurement_picker_service.py")
+        functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
+        for name in ("get_material_request_picker_rows", "get_material_request_doc_rows",
+                     "get_pending_material_request_docs", "get_pending_material_request_items"):
+            body = ast.get_source_segment(source, functions[name])
+            self.assertLess(body.index("_request_scope("), body.index("where_clause ="))
+            self.assertLess(body.index("filter_rows_by_doctype_permission"), body.index("_filter_request_order_links"))
+        env = {"frappe": types.SimpleNamespace(session=types.SimpleNamespace(user="creator"))}
+        exec(compile(ast.Module(body=[functions["_request_scope"]], type_ignores=[]), "scope", "exec"), env)
+        for allow in (True, False):
+            env["can_view_all_mr"] = lambda: allow
+            for requested in ("mine", "authorized"):
+                where, params = [], {}
+                flags = env["_request_scope"]({"request_scope": requested, "owner": "another"}, where, params)
+                mine = not allow or requested == "mine"
+                self.assertEqual(flags["request_scope"], "mine" if mine else "authorized")
+                self.assertEqual(params, {"request_owner": "creator"} if mine else {})
+                self.assertEqual(bool(where), mine)
+
     def test_request_progress_filters_both_views_before_loading(self):
         source = _read(SVC_DIR / "procurement_picker_service.py")
         functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
