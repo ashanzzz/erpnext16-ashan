@@ -795,7 +795,7 @@ class ProcurementOrderPickerCenter {
 
     render_section_banner() {
         const $container = this.$body.find("#picker-section-banner");
-        if (this.allowed_stages.length <= 1) {
+        if (this.allowed_stages.length <= 1 || this.is_fulfilment()) {
             $container.hide().empty();
             return;
         }
@@ -1851,7 +1851,8 @@ class ProcurementOrderPickerCenter {
                             ? r.custom_pending_doc_details
                             : (r.custom_doc_details || "");
                         tr_html += `
-                            <td class="picker-col-docname"><a class="picker-source-docname picker-doc-clickable-link" href="/desk/material-request/${encodeURIComponent(r.mr_name)}" data-doctype="Material Request" data-name="${frappe.utils.escape_html(r.mr_name)}">${frappe.utils.escape_html(r.mr_name)}</a></td>
+                            <td class="picker-col-docname"><a class="picker-source-docname picker-doc-clickable-link" href="/desk/material-request/${encodeURIComponent(r.mr_name)}" data-doctype="Material Request" data-name="${frappe.utils.escape_html(r.mr_name)}">${frappe.utils.escape_html(r.mr_name)}</a>
+                                <small class="picker-compact-balance">待采 ${this.request_balance(r, "pending_qty", "pending_item_count")}</small></td>
                             <td class="picker-col-status">${status_badge}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${this.request_balance(r, "pending_qty", "pending_item_count")}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.estimated_amount)}</strong></td>
@@ -1930,7 +1931,8 @@ class ProcurementOrderPickerCenter {
                     if (mode === "doc") {
                         const status_badge = this.format_doc_status("Purchase Order", r.status, r.docstatus, r);
                         tr_html += `
-                            <td class="picker-col-docname"><a class="picker-source-docname picker-doc-clickable-link" href="/desk/purchase-order/${encodeURIComponent(r.po_name)}" data-doctype="Purchase Order" data-name="${frappe.utils.escape_html(r.po_name)}">${frappe.utils.escape_html(r.po_name)}</a></td>
+                            <td class="picker-col-docname"><a class="picker-source-docname picker-doc-clickable-link" href="/desk/purchase-order/${encodeURIComponent(r.po_name)}" data-doctype="Purchase Order" data-name="${frappe.utils.escape_html(r.po_name)}">${frappe.utils.escape_html(r.po_name)}</a>
+                                <small class="picker-compact-balance">待收 ${this.request_balance(r, "pending_qty", "pending_item_count")}</small></td>
                             <td class="picker-col-status">${status_badge}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${this.request_balance(r, "pending_qty", "pending_item_count")}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">${this.fmt_money(r.pending_amount)}</td>

@@ -3130,3 +3130,17 @@ tr.picker-row-completed input.picker-row-checkbox {
     .picker-fulfilment .picker-fulfilment-filters .picker-status-btn-group { flex-basis: 100%; }
     .picker-fulfilment .picker-fulfilment-actions > div { max-width: 100%; white-space: normal; }
 }
+
+.picker-fulfilment .picker-compact-balance { display: none; }
+@media (max-width: 48rem) {
+    .picker-fulfilment .picker-compact-balance {
+        display: block;
+        font-size: var(--ashan-font-size-meta);
+        line-height: var(--ashan-line-height-meta);
+        color: var(--ashan-text-secondary);
+        font-variant-numeric: tabular-nums;
+    }
+    .picker-fulfilment .picker-col-docname .picker-source-docname { line-height: var(--ashan-line-height-meta); }
+    .picker-fulfilment #picker-kpi-grid { flex-wrap: wrap; }
+    .picker-fulfilment #picker-kpi-grid .picker-kpi-card { flex: 1 1 40%; min-width: 0; }
+}
