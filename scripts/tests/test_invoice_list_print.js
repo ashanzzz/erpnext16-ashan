@@ -64,3 +64,20 @@ test('changed scope, duplicates, foreign currency and a one-cent discrepancy sto
         assert.equal(messages.length, 1);
     }
 });
+
+test('PI01 keeps submitted settlement, outstanding balance and visible payment identities separate', () => {
+    const {wb, calls, message} = setup();
+    const row = {...message.rows[0], outstanding_amount: 0.25, linked_pe_names: ['PE-1'],
+        settlement_status_label: '已整算', is_settled: true, has_submitted_rr: true};
+    calls[0].callback({message: {...message, rows: [row]}});
+    const html = wb.build_row_html(row);
+    assert.match(html, /已整算/);
+    assert.match(html, /0[.]25/);
+    assert.match(html, /data-pe="PE-1"/);
+    assert.doesNotMatch(html, /pic-btn-settle-pi/);
+    wb.selected_pis.add('QA1');
+    wb.load_data();
+    assert.equal(wb.selected_pis.size, 0);
+    assert.equal(wb.rows.length, 0);
+    assert.equal(wb._rowMap.size, 0);
+});
