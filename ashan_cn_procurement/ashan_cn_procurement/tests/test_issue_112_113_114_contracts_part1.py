@@ -967,6 +967,29 @@ console.log(JSON.stringify({{ results }}));
                 mismatches.append(f"{item['key']}: thead={h_cols} vs tfoot={f_cols}")
         self.assertEqual(mismatches, [], f"Procurement workbench thead/tfoot column mismatches: {mismatches}")
 
+    def test_fulfilment_sources_require_one_authorized_company_and_current_parent(self):
+        source = _read(SVC_DIR / "procurement_picker_service.py")
+        functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
+        def reject(message, *args):
+            raise ValueError(message)
+        env = {"_": str, "frappe": types.SimpleNamespace(throw=reject, PermissionError=PermissionError),
+               "assert_company_access": lambda company: self.assertEqual(company, "A"),
+               "permitted_document_names": lambda dt, names: set(names) - {"private"}}
+        exec(compile(ast.Module(body=[functions["_validate_fulfilment_sources"]], type_ignores=[]), "sources", "exec"), env)
+        class Row(dict):
+            __getattr__ = dict.__getitem__
+        validate = env["_validate_fulfilment_sources"]
+        for dt, line, parent in (("Material Request", "mri_name", "mr_name"), ("Purchase Order", "poi_name", "po_name")):
+            row = Row(name="line", company="A", source_docstatus=1, source_status="Pending", **{parent: "source"})
+            selection = [{line: "line"}]
+            validate(dt, "A", selection, [row])
+            for bad in ({"company": "B"}, {"source_docstatus": 0}, {"source_status": "Stopped"}, {parent: "private"}):
+                with self.assertRaises(ValueError):
+                    validate(dt, "A", selection, [Row(row, **bad)])
+            for invalid in (selection * 2, [{line: "missing"}], [{line: "line", parent: "other"}]):
+                with self.assertRaises(ValueError):
+                    validate(dt, "A", invalid, [row])
+
     def test_request_creator_scope_precedes_limits_and_keeps_document_permissions(self):
         source = _read(SVC_DIR / "procurement_picker_service.py")
         functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
