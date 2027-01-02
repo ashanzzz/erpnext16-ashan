@@ -879,41 +879,45 @@ class MonthlySettlementPicker {
         const form_html = `
             <div class="ashan-smart-modal-body">
                 <!-- Section 1: Basic Info -->
-                <div class="ashan-smart-section">
+                <div class="ashan-smart-section monthly-receipt-fields">
                     <div class="ashan-smart-grid-4">
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">所属公司 <span class="req">*</span></label>
+                            <label class="ashan-smart-field-label" for="modal-monthly-company">所属公司 <span class="req">*</span></label>
                             <select class="ashan-smart-control" id="modal-monthly-company">
                                 ${comp_options}
                             </select>
                         </div>
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">月结供应商 <span class="req">*</span></label>
+                            <label class="ashan-smart-field-label" for="modal-monthly-supplier">月结供应商 <span class="req">*</span></label>
                             <input type="text" class="ashan-smart-control" id="modal-monthly-supplier" placeholder="请输入供应商名称" aria-describedby="monthly-supplier-hint" />
+                            <small class="text-muted" id="monthly-supplier-hint">未匹配时，提交将尝试新建供应商。</small>
                         </div>
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">实际入库日期</label>
-                            <input type="date" class="ashan-smart-control" id="modal-monthly-date" value="${window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.nowdate()}" />
+                            <label class="ashan-smart-field-label" for="modal-monthly-date">实际入库日期</label>
+                            <div class="ashan-input-action-row monthly-receipt-lookup">
+                                <input type="date" class="ashan-smart-control" id="modal-monthly-date" value="${window.AshanWorkContext?.getWorkDate?.() || frappe.datetime.nowdate()}" />
+                                <button type="button" class="btn btn-default" id="monthly-check-receipts" aria-controls="monthly-check-result">核对当天入库</button>
+                            </div>
                         </div>
                         <div class="ashan-smart-field">
-                            <label class="ashan-smart-field-label">收货目标仓库</label>
+                            <label class="ashan-smart-field-label" for="modal-monthly-warehouse">收货目标仓库</label>
                             <input type="text" class="ashan-smart-control" id="modal-monthly-warehouse" placeholder="填写实际收货仓库" />
                         </div>
                     </div>
-                    <p class="text-muted" id="monthly-supplier-hint">供应商未匹配时，提交将尝试新建档案。</p>
-                    <button type="button" class="btn btn-default" id="monthly-check-receipts">核对当天入库</button>
                     <div id="monthly-check-result" role="status"></div>
-                    ${self.can_auto_issue_stock() ? `
-                    <label class="ashan-smart-toggle-box" id="modal-monthly-auto-issue-wrap">
-                        <input type="checkbox" id="modal-monthly-auto-issue" />
-                        <span><strong>即入即出（自动全部出库）</strong>：月结入库过账后，库存物料同步生成材料出库单并完成全部出库</span>
-                    </label>
-                    ` : ""}
-                    ${self.kpis.can_auto_invoice ? `
-                    <label class="ashan-smart-toggle-box" id="modal-monthly-no-invoice-wrap">
-                        <input type="checkbox" id="modal-monthly-no-invoice-supplier" />
-                        <span><strong>无票供应商</strong>：入库提交后自动生成入库同日、供应商为「无票供应商」、税率 0% 的无票采购发票</span>
-                    </label>
+                    ${self.can_auto_issue_stock() || self.kpis.can_auto_invoice ? `
+                    <div class="d-flex flex-wrap monthly-receipt-options">
+                        ${self.can_auto_issue_stock() ? `
+                        <label class="d-flex align-items-center" id="modal-monthly-auto-issue-wrap">
+                            <input type="checkbox" id="modal-monthly-auto-issue" />
+                            <span>即入即出，入库后自动将库存物料全部出库</span>
+                        </label>` : ""}
+                        ${self.kpis.can_auto_invoice ? `
+                        <label class="d-flex align-items-center" id="modal-monthly-no-invoice-wrap">
+                            <input type="checkbox" id="modal-monthly-no-invoice-supplier" />
+                            <span>以“无票供应商”自动生成入库当日的 0% 税率采购发票</span>
+                        </label>` : ""}
+                    </div>
                     ` : ""}
                 </div>
 
@@ -1006,7 +1010,9 @@ class MonthlySettlementPicker {
                 if (seq !== checkSequence) return;
                 if (!message?.can_create_receipt || !Array.isArray(message.rows)) throw new Error();
                 $result.empty();
-                if (!message.rows.length) $result.text("当前权限内未找到匹配的月结入库单。");
+                $result.text(message.rows.length
+                    ? `当天入库 · 当前可见 ${message.rows.length} 单`
+                    : "本次查询未找到可见的月结入库单。");
                 for (const row of message.rows) {
                     $("<div>").text([row.pr_name, row.supplier, row.doc_details, this.fmt_money(row.total_amount)].join("　")).appendTo($result);
                 }
