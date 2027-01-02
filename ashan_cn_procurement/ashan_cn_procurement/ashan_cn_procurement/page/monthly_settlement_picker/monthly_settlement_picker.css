@@ -692,7 +692,9 @@
 .monthly-receipt-options label { gap: var(--ashan-space-2); margin: 0; cursor: pointer; }
 .monthly-receipt-options input { flex: none; margin: 0; }
 @media (pointer: coarse), (max-width: 48rem) {
-    .monthly-receipt-fields .ashan-smart-control,
-    #monthly-check-receipts,
-    .monthly-receipt-options label { min-height: max(44px, 2.75rem) !important; }
+    .monthly-receipt-fields {
+        --ashan-button-height: max(44px, 2.75rem);
+        --ashan-modal-row-height: calc(var(--ashan-button-height) + 6px);
+    }
+    .monthly-receipt-options label { min-height: var(--ashan-button-height); }
 }
