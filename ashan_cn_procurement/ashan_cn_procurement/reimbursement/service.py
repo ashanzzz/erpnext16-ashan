@@ -1265,14 +1265,13 @@ def validate_reimbursement_request_quotas(request) -> None:
     pending = [(row, (request.company, row.invoice_no.strip())) for row in items
                if not row.get("source_pi") and is_real_invoice_no(row.get("invoice_no"))]
     candidates = _invoice_candidates({key for _, key in pending}, locked=True)
-    missing = sorted({bill for _, (company, bill) in pending if not candidates[(company, bill)]})
-    if missing and frappe.db.sql(
-        """SELECT 1 FROM `tabPurchase Invoice`
-           WHERE bill_no IN %(unresolved_bills)s AND docstatus < 2
+    missing_local = sorted({bill for _, (company, bill) in pending if not candidates[(company, bill)]})
+    if missing_local and frappe.db.sql(
+        """SELECT name FROM `tabPurchase Invoice`
+           WHERE company = %(company)s AND bill_no IN %(bills)s AND docstatus < 2
            ORDER BY name LIMIT 1 FOR UPDATE""",
-        {"unresolved_bills": missing},
+        {"company": request.company, "bills": missing_local},
     ):
-        # Keep the pre-existing duplicate safeguard without revealing foreign records.
         _require_finance_review()
     for row, key in pending:
         matches = candidates[key]
@@ -1381,8 +1380,8 @@ def validate_reimbursement_request_quotas(request) -> None:
         if existing_unlinked:
             first = existing_unlinked[0]
             frappe.throw(
-                _("发票号【{0}】已被整算单【{1}】占用（¥{2:,.2f}），禁止重复录入！").format(
-                    first.invoice_no, first.rr_name, flt(first.occupied_amount)
+                _("当前公司已有整算单【{0}】占用该发票号（已占用 ¥{1:,.2f}），已暂停重复录入。请财务核对票号和来源。").format(
+                    first.rr_name, flt(first.occupied_amount)
                 )
             )
 

@@ -265,6 +265,41 @@ class TestCompanyQuota(SettlementTestCase):
         self.assertEqual(row["occupied_amount"], 0)
         self.assert_throws(self.service.prepare_settlement_sources, "财务", args=("A", ["A"], "报销"))
 
+    def test_manual_unlinked_invoice_number_in_foreign_company_does_not_block(self):
+        self.site.add_purchase_invoice("PI-OTHER", company="C", bill_no="99999999")
+        self.site.add_reimbursement_request("RR-OTHER", company="C")
+        self.site.add_claim("RR-OTHER", None, 10, invoice_no="99999999")
+        item = Row(invoice_no="99999999", source_pi="", amount=10, source_pi_item="")
+        request = Row(company="B", invoice_items=[item], docstatus=0, is_new=lambda: True)
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertFalse(item.source_pi)
+
+    def test_same_company_legacy_manual_number_requires_finance_review(self):
+        self.site.add_reimbursement_request("RR-LOCAL", company="B", total_amount=10)
+        self.site.add_claim("RR-LOCAL", None, 10, invoice_no="77777777")
+        item = Row(invoice_no="77777777", source_pi="", amount=10)
+        request = Row(company="B", invoice_items=[item], docstatus=0, is_new=lambda: True)
+        self.assert_throws(
+            self.service.validate_reimbursement_request_quotas,
+            "请财务核对",
+            args=(request,),
+        )
+        self.assertFalse(item.source_pi)
+
+    def test_foreign_unlinked_historical_claim_does_not_block_local_manual_save(self):
+        self.site.add_reimbursement_request("RR-FOREIGN", company="C", total_amount=100)
+        self.site.add_claim("RR-FOREIGN", None, 50, invoice_no="77778888")
+        row = Row(invoice_no="77778888", source_pi="", amount=50)
+        request = Row(company="B", invoice_items=[row], docstatus=0, is_new=lambda: True)
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertFalse(row.source_pi)
+
+    def test_local_manual_invoice_number_without_purchase_source_remains_unlinked(self):
+        item = Row(invoice_no="22222222", source_pi="", amount=10, source_pi_item="")
+        request = Row(company="B", invoice_items=[item], docstatus=0, is_new=lambda: True)
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertFalse(item.source_pi)
+
     def test_save_links_only_the_unique_local_invoice_and_never_guesses(self):
         item = Row(invoice_no="11112222", source_pi="", amount=10, source_pi_item="")
         request = Row(company="B", invoice_items=[item], docstatus=0, is_new=lambda: True)
@@ -274,6 +309,17 @@ class TestCompanyQuota(SettlementTestCase):
         self.site.purchase_invoices["A"]["company"] = "B"
         self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
         self.assertEqual(item.source_pi, "")
+        self.site.purchase_invoices["A"]["company"] = "A"
+        item.update(invoice_no="99999999")
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertEqual(item.source_pi, "")
+        item.update(invoice_no="11112222")
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertEqual(item.source_pi, "B")
+        self.site.purchase_invoices["C"] = dict(self.site.purchase_invoices["B"], name="C", company="B")
+        item.source_pi = ""
+        self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
+        self.assertFalse(item.source_pi)
 
     def test_locked_resolution_detects_concurrent_second_candidate(self):
         with self.site.snapshot_isolation():
@@ -291,10 +337,16 @@ class TestCompanyQuota(SettlementTestCase):
     def test_wrong_bill_or_only_foreign_candidate_never_links(self):
         item = Row(invoice_no="11112222", source_pi="", amount=10)
         request = Row(company="C", invoice_items=[item], docstatus=0, is_new=lambda: True)
-        self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
+        self.service.validate_reimbursement_request_quotas(request)
         self.assertFalse(item.source_pi)
         request.company = "B"
-        item.update(source_pi="B", invoice_no="99998888")
+        item.update(invoice_no="99998888")
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertFalse(item.source_pi)
+        item.update(source_pi="B", invoice_no="11112222")
+        self.service.validate_reimbursement_request_quotas(request)
+        self.assertEqual(item.source_pi, "B")
+        item.update(invoice_no="99998888")
         self.assert_throws(self.service.validate_reimbursement_request_quotas, "财务", args=(request,))
 
     def test_number_only_tax_invoice_does_not_attach_to_two_sources(self):
