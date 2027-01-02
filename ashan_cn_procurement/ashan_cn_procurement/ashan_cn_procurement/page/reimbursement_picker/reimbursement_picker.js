@@ -108,6 +108,7 @@ class ReimbursementPicker {
         this.active_company = window.AshanWorkContext?.getCompany?.() || "All";
         this.companies = [];
         this.view_mode = "doc";
+        this.request_scope = "mine";
         this.match_status = "pending";
         this.expense_mode = "all";
         this._user_selected_match_status = false;
@@ -413,20 +414,27 @@ class ReimbursementPicker {
 
     render_layout() {
         const html = `
-            <div class="picker-page-container">
+            <div class="picker-page-container" data-reim-progress>
                 <!-- Top Header (Unified Unboxed Standard) -->
-                <div class="picker-top-bar ashan-clean-title-bar">
+                <div class="reim-progress-row" id="reim-header">
                     <div class="picker-title-group">
                         <h2>整算申请</h2>
                     </div>
                     <div class="ashan-title-reminder-wrap" id="reim-title-reminder-wrap"></div>
+                    <div id="reim-scope-control">
+                        <select id="reim-scope" class="picker-filter-select" aria-label="申请范围" disabled>
+                            <option value="mine">我的申请</option>
+                            <option value="authorized">授权范围</option>
+                        </select>
+                        <input type="search" id="reim-number" class="picker-filter-input" aria-label="整算单号" placeholder="整算单号">
+                    </div>
                 </div>
 
                 <!-- Filter Controls Bar -->
-                <div class="picker-filter-bar" id="reim-filter-bar">
+                <div class="reim-progress-row" id="reim-filter-bar">
                     <div class="picker-filter-group">
-                        <label>付款状态:</label>
-                        <div class="picker-status-btn-group" id="reim-status-btn-group">
+
+                        <div class="picker-status-btn-group" id="reim-status-btn-group" role="group" aria-label="付款状态">
                             <button type="button" class="picker-status-btn active" data-status="pending">
                                 <span>待结款</span>
                                 <span class="ashan-btn-count-badge is-hidden" id="reim-tab-count-pending">0</span>
@@ -440,56 +448,64 @@ class ReimbursementPicker {
                         </div>
                     </div>
                     <div class="picker-filter-group">
-                        <label>支出方式:</label>
-                        <div class="picker-status-btn-group" id="reim-expense-mode-btn-group">
+
+                        <div class="picker-status-btn-group" id="reim-expense-mode-btn-group" role="group" aria-label="支出方式">
                             <button type="button" class="picker-status-btn active" data-expense-mode="all">全部</button>
                             <button type="button" class="picker-status-btn" data-expense-mode="现金">现金</button>
                             <button type="button" class="picker-status-btn" data-expense-mode="报销">报销</button>
                             <button type="button" class="picker-status-btn" data-expense-mode="电汇">电汇</button>
                         </div>
                     </div>
+                    <details id="reim-extra-filters">
+                        <summary>更多筛选</summary>
+                        <div class="reim-progress-row">
                     <div class="picker-filter-group">
-                        <label>供应商:</label>
+                        <label>供应商</label>
                         <input type="text" class="picker-input picker-filter-input" data-filter="supplier" placeholder="搜索供应商..." />
                     </div>
                     <div class="picker-filter-group">
-                        <label>发票号码:</label>
+                        <label>发票号码</label>
                         <input type="text" class="picker-input picker-filter-input" data-filter="invoice_no" placeholder="发票号码..." />
                     </div>
                     <div class="picker-filter-group">
-                        <label>物料代码/名称:</label>
+                        <label>物料</label>
                         <input type="text" class="picker-input picker-filter-input" data-filter="item_code" placeholder="搜索物料..." />
                     </div>
                     <div class="picker-filter-group">
-                        <label>报销人/制单人:</label>
+                        <label>报销人或制单人</label>
                         <input type="text" class="picker-input picker-filter-input" data-filter="owner" placeholder="报销人或制单人..." />
                     </div>
+                        </div>
+                    </details>
                 </div>
 
                 <!-- Action Bar -->
-                <div class="picker-action-bar">
-                    <div class="picker-summary-text">
+                <div class="reim-progress-row" id="reim-actions">
+                    <div class="reim-progress-row">
                         <div class="picker-view-switch-group">
                             <button type="button" class="picker-view-btn active" data-mode="doc">单号视图</button>
                             <button type="button" class="picker-view-btn" data-mode="detail">明细视图</button>
                         </div>
                         <span>已加载: <strong class="picker-summary-highlight" id="reim-loaded-count">0</strong> 笔</span>
-                        <span>整算总额: <strong class="picker-summary-highlight" id="reim-sum-total-amt">¥ 0.00</strong></span>
-                        <span>待结款: <strong class="picker-summary-highlight" id="reim-sum-outstanding-amt">¥ 0.00</strong></span>
+                        <span><span id="reim-total-label">整算总额</span> <strong class="picker-summary-highlight" id="reim-sum-total-amt">¥ 0.00</strong></span>
+                        <span>整单待付 <strong class="picker-summary-highlight" id="reim-sum-outstanding-amt">¥ 0.00</strong></span>
                         <span class="picker-selected-summary reim-v2-hidden" id="reim-selected-summary-wrap">
                             <span>已选: <strong id="reim-selected-count">0</strong></span>
                             <span id="reim-selected-amt-wrap">(金额: <strong id="reim-selected-total-amt">¥ 0.00</strong>)</span>
                         </span>
                     </div>
 
-                    <div class="picker-btn-group">
+                    <div class="reim-progress-row">
                         <button type="button" class="picker-btn-secondary" id="reim-select-all-btn">全选本页</button>
                         <button type="button" class="picker-btn-secondary reim-v2-hidden" id="reim-clear-sel-btn">清空选择</button>
                         <button type="button" class="picker-btn-secondary reim-v2-hidden" id="reim-batch-delete-btn">
                             <span>批量删除</span>
                         </button>
-                        <button type="button" class="picker-btn-secondary" id="reim-fuel-settings-btn">油号物料设置</button>
-                        <button type="button" class="picker-btn-secondary" id="reim-manage-payees-btn">报销人管理</button>
+                        <details id="reim-settings">
+                            <summary>设置</summary>
+                            <button type="button" class="picker-btn-secondary" id="reim-fuel-settings-btn">油号物料设置</button>
+                            <button type="button" class="picker-btn-secondary" id="reim-manage-payees-btn">报销人管理</button>
+                        </details>
                         <button type="button" class="picker-btn-secondary" id="reim-refresh-btn">刷新</button>
                         <button type="button" class="picker-btn-primary" id="reim-open-create-modal-btn">
                             <span>新建整算</span>
@@ -584,7 +600,14 @@ class ReimbursementPicker {
         });
         this.get_table_runtime().bindResize();
 
-        $("#reim-status-btn-group").on("click", ".picker-status-btn", function () {
+
+        const $root = $(this.page.body);
+        $root.find("#reim-scope").on("change", function () {
+            me.request_scope = this.value;
+            me.refresh_all();
+        });
+        $root.on("click", "#reim-retry", () => me.refresh_all());
+        $root.find("#reim-status-btn-group").on("click", ".picker-status-btn", function () {
             $(this).addClass("active").siblings().removeClass("active");
             me.match_status = $(this).data("status");
             me._user_selected_match_status = true;
@@ -606,7 +629,11 @@ class ReimbursementPicker {
             me.load_rows();
         });
 
-        $("#reim-filter-bar").on("input", "input.picker-input, input.picker-filter-input", function () {
+        $root.find("#reim-extra-filters, #reim-settings").on("toggle", () => this.sync_scrollbars());
+        $root.on("input", "#reim-number, #reim-filter-bar input.picker-filter-input", function () {
+            const count = $root.find("#reim-extra-filters input").filter((_, input) => input.value.trim()).length;
+            $root.find("#reim-extra-filters summary").text(count ? `更多筛选（${count}）` : "更多筛选");
+            me.clear_rows();
             clearTimeout(me._filterTimer);
             me._filterTimer = setTimeout(() => {
                 me.clear_selection();
@@ -775,7 +802,7 @@ class ReimbursementPicker {
         if (selectedCount > 0) {
             $summaryWrap.removeClass("reim-v2-hidden");
             $clearBtn.removeClass("reim-v2-hidden");
-            $batchDelBtn.removeClass("reim-v2-hidden");
+            $batchDelBtn.toggleClass("reim-v2-hidden", !Array.from(this.selected_map.values()).every(row => row.can_delete === true));
 
             const countText = this.view_mode === "doc"
                 ? `${selectedCount} 笔`
@@ -796,6 +823,8 @@ class ReimbursementPicker {
             $batchDelBtn.addClass("reim-v2-hidden");
         }
 
+        $batchDelBtn.prop("hidden", $batchDelBtn.hasClass("reim-v2-hidden"));
+        $clearBtn.prop("hidden", !selectedCount);
         const visibleRows = this.cached_rows || [];
         if (visibleRows.length === 0 || selectedCount === 0) {
             $selectAllHeader.prop("checked", false).prop("indeterminate", false);
@@ -816,14 +845,14 @@ class ReimbursementPicker {
             const key = this.get_row_key(r);
             this.selected_map.set(key, r);
         });
-        $(".picker-row-checkbox").prop("checked", true);
+        $(this.page.body).find(".picker-row-checkbox").prop("checked", true);
         $("#reim-table-body tr").addClass("row-selected");
         this.update_selection_summary();
     }
 
     clear_selection() {
         this.selected_map.clear();
-        $(".picker-row-checkbox").prop("checked", false);
+        $(this.page.body).find(".picker-row-checkbox").prop("checked", false);
         $("#reim-table-body tr").removeClass("row-selected");
         $("#reim-select-all-header").prop("checked", false).prop("indeterminate", false);
         this.update_selection_summary();
@@ -903,7 +932,7 @@ class ReimbursementPicker {
         this._tableRuntime = AshanUI.createTableProfileRuntime({
             name: "reimbursement_picker",
             bottomMargin: 24,
-            minHeight: 360,
+            minHeight: 200,
             getSelectors: () => ({
                 scrollEl: $(me.page.body).find("#reim-main-scroll")[0],
                 thead: $(me.page.body).find("#reim-table-head")[0],
@@ -918,7 +947,7 @@ class ReimbursementPicker {
             buildRowHtml: (r, idx) => (me.view_mode === "doc" ? me.build_doc_row_html(r, idx) : me.build_detail_row_html(r, idx)),
             getEmptySpec: () => {
                 const total_cols = me.view_mode === "doc" ? 16 : 22;
-                const msg = me.view_mode === "doc" ? "当前筛选条件下暂无整算单数据" : "当前筛选条件下暂无整算明细数据";
+                const msg = me.view_mode === "doc" ? "暂无匹配的整算申请" : "暂无匹配的明细";
                 return {
                     key: `${me.view_mode}|${total_cols}`,
                     html: `
@@ -932,10 +961,16 @@ class ReimbursementPicker {
             },
             getFooterSpec: (rows) => me.build_footer_spec(rows),
             onAfterRender: () => {
+                me.sync_progress_layout();
                 me.update_selection_summary();
             },
         });
         return this._tableRuntime;
+    }
+
+    sync_progress_layout() {
+        const table = $(this.page.body).find("#reim-data-table")[0];
+        table.classList.toggle("reim-compact", this.view_mode === "doc");
     }
 
     sync_scrollbars() {
@@ -964,24 +999,47 @@ class ReimbursementPicker {
         this.sync_status_btn_ui();
     }
 
+    clear_rows() {
+        this._rows_request_id = (this._rows_request_id || 0) + 1;
+        this.cached_rows = [];
+        this.clear_selection();
+        const $root = $(this.page.body);
+        $root.find("#reim-sum-total-amt, #reim-sum-outstanding-amt, #reim-loaded-count").text("—");
+        $root.find("#reim-data-table").attr("aria-busy", "true");
+        $root.find("#reim-table-foot").empty();
+        AshanUI.keyedTable.reconcileBody($root.find("#reim-table-body")[0], [], {
+            emptyKey: "loading", emptyHtml: '<tr><td colspan="3" role="status">加载中…</td></tr>',
+        });
+    }
+
     async refresh_all(options = {}) {
-        await this.load_kpis();
-        this.auto_adapt_default_match_status();
+        const seq = this._scopeSequence = (this._scopeSequence || 0) + 1;
+        clearTimeout(this._filterTimer);
+        this.clear_rows();
+        this.kpis = {};
+        $(this.page.body).find("#reim-title-reminder-wrap").empty();
+        $(this.page.body).find("#reim-tab-count-pending, #reim-tab-count-draft").addClass("is-hidden");
+        await this.load_kpis(seq);
+        if (this.request_scope === "mine" && !this._user_selected_match_status) this.match_status = "all";
+        if (seq !== this._scopeSequence) return;
+        if (this.request_scope === "authorized") this.auto_adapt_default_match_status();
+        this.sync_status_btn_ui();
         await this.load_rows();
         if (options && options.syncSidebar) {
             window.AshanUI?.refreshSidebarBadges?.();
         }
     }
 
-    async load_kpis() {
+    async load_kpis(seq = this._scopeSequence) {
         try {
             const r = await frappe.call({
                 method: REIM_API.overview_kpis,
                 args: { company: this.active_company },
             });
+            if (seq !== this._scopeSequence) return;
             if (r.message) {
                 this.kpis = r.message;
-                this.render_kpis_reminder();
+                if (this.request_scope === "authorized") this.render_kpis_reminder();
             }
         } catch (e) {
             console.error("Failed to load reimbursement KPIs:", e);
@@ -1041,7 +1099,9 @@ class ReimbursementPicker {
     }
 
     get_filter_params() {
-        const p = { match_status: this.match_status };
+        const p = { match_status: this.match_status, request_scope: this.request_scope };
+        const number = $(this.page.body).find("#reim-number").val()?.trim();
+        if (number) p.rr_name = number;
         if (this.expense_mode && this.expense_mode !== "all") {
             p.expense_mode = this.expense_mode;
         }
@@ -1054,8 +1114,9 @@ class ReimbursementPicker {
     }
 
     async load_rows() {
-        const request_id = (this._rows_request_id || 0) + 1;
-        this._rows_request_id = request_id;
+        clearTimeout(this._filterTimer);
+        this.clear_rows();
+        const request_id = this._rows_request_id;
         const filters = this.get_filter_params();
         const method = this.view_mode === "doc" ? REIM_API.doc_summary : REIM_API.item_rows;
 
@@ -1069,8 +1130,16 @@ class ReimbursementPicker {
             });
             if (request_id !== this._rows_request_id) return;
 
-            const data = r.message || { rows: [], total_count: 0, total_amount: 0, total_outstanding: 0 };
-            this.cached_rows = data.rows || [];
+            const data = r.message;
+            if (!Array.isArray(data?.rows)) throw new Error("整算申请加载失败");
+            this.cached_rows = data.rows;
+            this.request_scope = data.request_scope || "mine";
+            if (this.request_scope === "mine") {
+                $(this.page.body).find("#reim-title-reminder-wrap").empty();
+                $(this.page.body).find("#reim-tab-count-pending, #reim-tab-count-draft").addClass("is-hidden");
+            }
+            $(this.page.body).find("#reim-scope").val(this.request_scope).prop("disabled", !data.can_view_others);
+            $(this.page.body).find("#reim-total-label").text(this.view_mode === "doc" ? "整算总额" : "明细金额");
 
             $("#reim-loaded-count").text(data.total_count || 0);
 
@@ -1080,7 +1149,11 @@ class ReimbursementPicker {
             this.get_table_runtime().render(this.cached_rows, { resetSort: true });
         } catch (e) {
             if (request_id !== this._rows_request_id) return;
-            console.error("Failed to load reimbursement rows:", e);
+            this.clear_rows();
+            $(this.page.body).find("#reim-data-table").attr("aria-busy", "false");
+            $(this.page.body).find("#reim-table-body").html('<tr><td colspan="5" role="alert">加载失败 <button type="button" class="btn btn-default" id="reim-retry">重试</button></td></tr>');
+        } finally {
+            if (request_id === this._rows_request_id) $(this.page.body).find("#reim-data-table").attr("aria-busy", "false");
         }
     }
 
@@ -1097,12 +1170,12 @@ class ReimbursementPicker {
                 <th class="picker-col-docname col-w-docname">单据编号</th>
                 <th class="picker-col-date col-w-date">单据日期</th>
                 <th class="picker-col-status col-w-status">单据状态</th>
+                <th class="picker-col-money col-w-total">待付金额</th>
+                <th class="picker-col-money col-w-total">单据总额</th>
                 <th class="picker-col-status col-w-status">支出方式</th>
                 <th class="picker-col-supplier col-w-supplier">供应商</th>
                 <th class="picker-col-bill-no col-w-bill-no">发票号码</th>
                 <th class="picker-col-doc-details col-w-fluid">单据明细</th>
-                <th class="picker-col-money col-w-money">单据总额</th>
-                <th class="picker-col-money col-w-money">待付金额</th>
                 <th class="picker-col-linked-doc col-w-linked-doc">关联采购发票</th>
                 <th class="picker-col-user col-w-user text-center">报销人</th>
                 <th class="picker-col-user col-w-user text-center">制单人</th>
@@ -1224,23 +1297,21 @@ class ReimbursementPicker {
                 </td>
                 <td class="picker-col-company">${compMeta.html}</td>
                 <td class="picker-col-docname">
-                    <span class="picker-linked-badge picker-doc-clickable-link" data-rr-name="${esc(r.rr_name)}">
-                        ${esc(r.rr_name)}
-                    </span>${listPrintTagHtml}
+                    <a class="picker-linked-badge picker-doc-clickable-link" href="/desk/reimbursement-request/${encodeURIComponent(r.rr_name)}" data-rr-name="${esc(r.rr_name)}">${esc(r.rr_name)}</a>${listPrintTagHtml}
                 </td>
                 <td class="picker-col-date">${esc(r.posting_date || "-")}</td>
                 <td class="picker-col-status">
-                    <span class="ashan-status-badge ${r.is_draft ? "ashan-status-amber" : "ashan-status-green"}">${esc(r.status_label || (r.is_draft ? "草稿" : "已生效"))}</span>${overclaimedBadge}
+                    <span class="ashan-status-badge ${r.is_draft || flt(r.outstanding_amount) > 0.0001 ? "ashan-status-amber" : "ashan-status-green"}">${esc(r.status_label || (r.is_draft ? "草稿" : "已生效"))}</span>${overclaimedBadge}
                 </td>
+                <td class="picker-col-money picker-money-cell" data-label="待付"><strong>${r.is_draft ? "—" : AshanUI.formatMoney(r.outstanding_amount)}</strong></td>
+                <td class="picker-col-money picker-money-cell" data-label="总额">${AshanUI.formatMoney(r.total_amount)}</td>
                 <td class="picker-col-status">${expModeHtml}</td>
                 <td class="picker-col-supplier"${suppSummary.attrs}>${suppSummary.html}</td>
                 <td class="picker-col-bill-no col-w-bill-no"${invSummary.attrs}>${invSummary.html}</td>
                 <td class="picker-col-doc-details col-w-fluid"${detailSummary.attrs}>${detailSummary.html}</td>
-                <td class="picker-col-money picker-money-cell"><strong>${format_currency(r.total_amount)}</strong></td>
-                <td class="picker-col-money picker-money-cell ${flt(r.outstanding_amount) > 0 ? "text-danger font-bold" : ""}"><strong>${format_currency(r.outstanding_amount)}</strong></td>
                 <td class="picker-col-linked-doc"${linkedPiSummary.attrs}>${linkedPiSummary.html}</td>
                 <td class="picker-col-user text-center text-xs">${payeeCellText}</td>
-                <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
+                <td class="picker-col-user text-center text-xs">${esc(window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-"))}</td>
                 <td class="picker-col-action col-w-action text-center">${actionHtml}</td>
             </tr>
         `;
@@ -1286,13 +1357,11 @@ class ReimbursementPicker {
                 </td>
                 <td class="picker-col-company">${compMeta.html}</td>
                 <td class="picker-col-docname">
-                    <span class="picker-linked-badge picker-doc-clickable-link" data-rr-name="${esc(r.rr_name)}">
-                        ${esc(r.rr_name)}
-                    </span>
+                    <a class="picker-linked-badge picker-doc-clickable-link" href="/desk/reimbursement-request/${encodeURIComponent(r.rr_name)}" data-rr-name="${esc(r.rr_name)}">${esc(r.rr_name)}</a>
                 </td>
                 <td class="picker-col-date">${esc(r.posting_date || "-")}</td>
                 <td class="picker-col-status">
-                    <span class="ashan-status-badge ${isDraft ? "ashan-status-amber" : "ashan-status-green"}">${esc(r.status_label || (isDraft ? "草稿" : "已生效"))}</span>${overclaimedBadge}
+                    <span class="ashan-status-badge ${isDraft || flt(r.outstanding_amount) > 0.0001 ? "ashan-status-amber" : "ashan-status-green"}">${esc(r.status_label || (isDraft ? "草稿" : "已生效"))}</span>${overclaimedBadge}
                 </td>
                 <td class="picker-col-status">${expModeHtml}</td>
                 <td class="picker-col-supplier">${esc(r.supplier || "-")}</td>
@@ -1308,7 +1377,7 @@ class ReimbursementPicker {
                 <td class="picker-col-money picker-money-cell"><strong>${format_currency(r.total_amount || r.amount)}</strong></td>
                 <td class="picker-col-linked-doc"><span class="font-mono">${esc(linkedPi)}</span></td>
                 <td class="picker-col-user text-center text-xs">${payeeCellText}</td>
-                <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
+                <td class="picker-col-user text-center text-xs">${esc(window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-"))}</td>
                 <td class="picker-col-action col-w-action text-center">${actionHtml}</td>
             </tr>
         `;
@@ -1330,10 +1399,10 @@ class ReimbursementPicker {
                 html: `
                     <tr>
                         <td colspan="${prefix_cols}" class="picker-col-sticky-foot">合计 (共 ${list.length} 笔)</td>
-                        <td colspan="7"></td>
-                        <td class="picker-money-cell"><strong>${format_currency(totalAmt)}</strong></td>
-                        <td class="picker-money-cell"><strong>${format_currency(totalOut)}</strong></td>
-                        <td colspan="4"></td>
+                        <td colspan="3"></td>
+                        <td class="picker-money-cell"><strong>${AshanUI.formatMoney(totalOut)}</strong></td>
+                        <td class="picker-money-cell"><strong>${AshanUI.formatMoney(totalAmt)}</strong></td>
+                        <td colspan="8"></td>
                     </tr>
                 `,
             };
@@ -1633,7 +1702,7 @@ class ReimbursementPicker {
         const detailPayeeText = (expModeDetailLabel === "报销" && data.reimbursement_payee) ? String(data.reimbursement_payee).trim() : "-";
         const docStatusText = isDraft
             ? "草稿"
-            : (isCancelled ? "已作废" : (flt(data.outstanding_amount) <= 0.0001 ? "已结清" : "待结款"));
+            : (isCancelled ? "已作废" : (flt(data.outstanding_amount) <= 0.0001 ? "已结清" : flt(data.paid_amount) > 0.0001 ? "部分付款" : "待结款"));
         const printCountVal = Math.max(0, parseInt(data.print_count || 0, 10) || 0);
         const printBadgeHtml = AshanUI.formatPrintCountBadge(printCountVal, data.docstatus);
         const statusBadge = (isDraft

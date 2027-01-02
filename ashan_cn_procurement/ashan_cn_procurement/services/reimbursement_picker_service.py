@@ -18,6 +18,7 @@ from ashan_cn_procurement.services.authorization_service import (
     assert_company_access,
     assert_page_access,
     can_manage_bill_folding,
+    can_view_all_rr,
     get_allowed_companies,
 )
 from ashan_cn_procurement.services.permission_query_service import (
@@ -161,6 +162,74 @@ def _get_target_companies(company: str | None = None) -> list[str]:
 # 1. Overview KPIs
 # =========================================================================
 
+def _reimbursement_scope(request_scope: str | None) -> dict:
+    """Only the session creator can narrow a query to their own requests."""
+    if request_scope not in (None, "", "mine", "authorized"):
+        frappe.throw(_("请选择有效的申请范围。"))
+    others = bool(can_view_all_rr())
+    return {"request_scope": "mine" if request_scope == "mine" or not others else "authorized",
+            "can_view_others": others}
+
+
+def _reimbursement_balance(rows: list[dict]) -> float:
+    """Count each submitted parent once, including when only some lines match."""
+    balances = {row["rr_name"]: row["outstanding_amount"] for row in rows if row["docstatus"] == 1}
+    return flt(sum(flt(amount) for amount in balances.values()), 2)
+
+
+def _filter_visible_claims(snapshots: dict) -> None:
+    """Limit links, never the server's calculation of occupied amounts."""
+    claims = [claim for snap in snapshots.values() for claim in snap.get("occupancies") or []
+              if claim.get("company") == snap.get("company")]
+    if not claims:
+        for snap in snapshots.values():
+            snap["occupancies"] = []
+        return
+    allowed = set()
+    if frappe.has_permission("Reimbursement Request", "read"):
+        allowed = {r["rr_name"] for r in filter_rows_by_doctype_permission(claims, "Reimbursement Request", "rr_name")}
+    for snap in snapshots.values():
+        snap["occupancies"] = [claim for claim in snap.get("occupancies") or []
+                               if claim.get("company") == snap.get("company") and claim.get("rr_name") in allowed]
+
+
+def _visible_reimbursement_invoices(rows: list, link_field: str, bill_field: str) -> tuple[dict, dict]:
+    """Resolve list-only invoice links within each company and the reader's permissions."""
+    if not rows:
+        return {}, {}
+    links = {value.strip() for row in rows for value in row[link_field].split("、") if value.strip() not in ("", "-")}
+    bills = {value.strip() for row in rows for value in row[bill_field].split("、") if is_real_invoice_no(value)}
+    companies = sorted({row["company"] for row in rows})
+    candidates = []
+    if (links or bills) and frappe.has_permission("Purchase Invoice", "read"):
+        candidates = frappe.db.sql(
+            """SELECT name, company, bill_no FROM `tabPurchase Invoice`
+               WHERE company IN %(companies)s AND docstatus < 2
+                 AND (name IN %(links)s OR bill_no IN %(bills)s)
+               ORDER BY company, name""",
+            {"companies": companies, "links": sorted(links) or [""], "bills": sorted(bills) or [""]},
+            as_dict=True,
+        )
+    by_bill = {}
+    for invoice in candidates:
+        key = (invoice.company, (invoice.bill_no or "").strip())
+        if key[1] in bills:
+            by_bill[key] = invoice.name if key not in by_bill else None
+    visible = filter_rows_by_doctype_permission(candidates, "Purchase Invoice", "name")
+    authorized = {(doc.company, doc.name) for doc in visible}
+    by_bill = {key: name for key, name in by_bill.items() if (key[0], name) in authorized}
+    relevant = set()
+    for row in rows:
+        company = row["company"]
+        names = [v.strip() for v in row[link_field].split("、") if (company, v.strip()) in authorized]
+        row[link_field] = "、".join(names) or "-"
+        relevant.update(names)
+        relevant.update(by_bill[(company, b.strip())] for b in row[bill_field].split("、") if (company, b.strip()) in by_bill)
+    snapshots = get_purchase_invoices_quota_map(sorted(relevant)) if relevant else {}
+    _filter_visible_claims(snapshots)
+    return by_bill, snapshots
+
+
 def get_reimbursement_reminder_summary(companies: list[str] | tuple[str, ...] | None) -> dict:
     """Compute permission-scoped unpaid and draft reminder counts for Reimbursement Request."""
     can_read_rr = bool(frappe.has_permission("Reimbursement Request", "read"))
@@ -253,25 +322,15 @@ def get_reimbursement_picker_overview_kpis(company: str | None = None) -> dict:
     comp_list = target_companies
     summary = get_reimbursement_reminder_summary(comp_list)
 
-    # 2. 关联采购发票数量 (现金报销业务)
-    pi_count = frappe.db.count(
-        "Purchase Invoice",
-        filters={
-            "company": ["in", comp_list],
-            "docstatus": 1,
-            "custom_biz_mode": "现金报销",
-        },
-    )
+    def visible_count(doctype):
+        if not frappe.has_permission(doctype, "read"):
+            return 0
+        filters = {"company": ["in", comp_list], "docstatus": 1, "custom_biz_mode": "现金报销"}
+        counts = frappe.get_list(doctype, filters=filters, fields=[{"COUNT": "name", "as": "n"}], order_by="", limit_page_length=1)
+        return cint(counts[0].n) if counts else 0
 
-    # 3. 关联入库单数量 (现金报销业务)
-    pr_count = frappe.db.count(
-        "Purchase Receipt",
-        filters={
-            "company": ["in", comp_list],
-            "docstatus": 1,
-            "custom_biz_mode": "现金报销",
-        },
-    )
+    pi_count = visible_count("Purchase Invoice")
+    pr_count = visible_count("Purchase Receipt")
 
     return {
         "pending_rr_count": summary["unpaid_rr_count"],
@@ -371,6 +430,13 @@ def get_reimbursement_picker_doc_summary_rows(
 
     where_clauses = ["rr.company IN %(comps)s", "rr.docstatus IN (0, 1)"]
     params = {"comps": target_companies}
+    scope = _reimbursement_scope(filters.get("request_scope"))
+    if scope["request_scope"] == "mine":
+        where_clauses.append("rr.owner = %(request_creator)s")
+        params["request_creator"] = frappe.session.user
+    if filters.get("rr_name"):
+        where_clauses.append("rr.name LIKE %(request_number)s")
+        params["request_number"] = f"%{str(filters['rr_name']).strip()}%"
 
     match_status = filters.get("match_status", "pending")
     if match_status == "pending":
@@ -510,7 +576,7 @@ def get_reimbursement_picker_doc_summary_rows(
             doc_status = "Draft"
             is_draft = True
         elif outstanding > 0.0001:
-            status_label = "待结款"
+            status_label = "部分付款" if flt(d.total_amount) - outstanding > 0.0001 else "待结款"
             doc_status = "Submitted"
         else:
             status_label = "已结清"
@@ -586,8 +652,8 @@ def get_reimbursement_picker_doc_summary_rows(
             "owner": d.owner,
             "item_count": int(d.item_count or 0),
             "total_amount": flt(d.total_amount, 2),
-            "outstanding_amount": outstanding,
-            "paid_amount": paid_amount,
+            "outstanding_amount": outstanding if not is_draft else 0,
+            "paid_amount": paid_amount if not is_draft else 0,
             "print_count": cint(d.get("print_count") or 0),
             "last_printed_at": str(d.get("last_printed_at") or "")[:16],
             "doc_details": details_text,
@@ -600,33 +666,12 @@ def get_reimbursement_picker_doc_summary_rows(
 
     attach_full_doc_details(rows, "rr_name", "Reimbursement Invoice Item")
 
-    all_linked_pis = list({
-        p.strip()
-        for r in rows
-        for p in str(r.get("linked_pis") or "").split("、")
-        if p.strip() and p.strip() != "-"
-    })
-    all_bill_nos = list({
-        inv.strip()
-        for r in rows
-        for inv in str(r.get("invoice_nos") or "").split("、")
-        if is_real_invoice_no(inv)
-    })
-    bill_to_pi = {}
-    if all_bill_nos:
-        for b_row in frappe.db.sql(
-            "SELECT name, bill_no FROM `tabPurchase Invoice` WHERE docstatus < 2 AND bill_no IN %(bills)s",
-            {"bills": all_bill_nos},
-            as_dict=True,
-        ):
-            bill_to_pi[b_row.bill_no.strip()] = b_row.name
-    combined_pis = list(dict.fromkeys(all_linked_pis + list(bill_to_pi.values())))
-    quota_map = get_purchase_invoices_quota_map(combined_pis) if combined_pis else {}
+    bill_to_pi, quota_map = _visible_reimbursement_invoices(rows, "linked_pis", "invoice_nos")
     for r in rows:
         pi_list = [p.strip() for p in str(r.get("linked_pis") or "").split("、") if p.strip() and p.strip() != "-"]
         for inv in str(r.get("invoice_nos") or "").split("、"):
-            if is_real_invoice_no(inv) and inv.strip() in bill_to_pi:
-                mapped_pi = bill_to_pi[inv.strip()]
+            if is_real_invoice_no(inv) and (r["company"], inv.strip()) in bill_to_pi:
+                mapped_pi = bill_to_pi[(r["company"], inv.strip())]
                 if mapped_pi not in pi_list:
                     pi_list.append(mapped_pi)
         pi_inv_types = [
@@ -658,7 +703,8 @@ def get_reimbursement_picker_doc_summary_rows(
         "rows": rows,
         "total_count": len(rows),
         "total_amount": sum(r["total_amount"] for r in rows),
-        "total_outstanding": sum(r["outstanding_amount"] for r in rows),
+        **scope,
+        "total_outstanding": _reimbursement_balance(rows),
     }
 
 
@@ -687,6 +733,13 @@ def get_reimbursement_picker_rows(
 
     where_clauses = ["rr.company IN %(comps)s", "rr.docstatus IN (0, 1)"]
     params = {"comps": target_companies}
+    scope = _reimbursement_scope(filters.get("request_scope"))
+    if scope["request_scope"] == "mine":
+        where_clauses.append("rr.owner = %(request_creator)s")
+        params["request_creator"] = frappe.session.user
+    if filters.get("rr_name"):
+        where_clauses.append("rr.name LIKE %(request_number)s")
+        params["request_number"] = f"%{str(filters['rr_name']).strip()}%"
 
     match_status = filters.get("match_status", "pending")
     if match_status == "pending":
@@ -769,7 +822,7 @@ def get_reimbursement_picker_rows(
             status_label = "待提交草稿"
             row_can_delete = can_delete_perm
         elif outstanding > 0.0001:
-            status_label = "待结款"
+            status_label = "部分付款" if paid_amount > 0.0001 else "待结款"
             row_can_delete = bool(can_delete_perm and can_cancel_perm and paid_amount <= 0.0001)
         else:
             status_label = "已结清"
@@ -788,6 +841,8 @@ def get_reimbursement_picker_rows(
             "expense_mode_label": exp_mode_label,
             "reimbursement_payee": payee_name,
             "docstatus": it.docstatus,
+            "outstanding_amount": outstanding if it.docstatus == 1 else 0,
+            "paid_amount": paid_amount if it.docstatus == 1 else 0,
             "posting_date": str(it.posting_date or ""),
             "owner": it.owner,
             "item_name": it.item_name or "-",
@@ -807,20 +862,9 @@ def get_reimbursement_picker_rows(
             "can_delete": row_can_delete,
         })
 
-    all_item_pis = list({r.get("source_pi") for r in rows if r.get("source_pi") and r.get("source_pi") != "-"})
-    all_item_bills = list({r.get("invoice_no") for r in rows if is_real_invoice_no(r.get("invoice_no"))})
-    item_bill_to_pi = {}
-    if all_item_bills:
-        for b_row in frappe.db.sql(
-            "SELECT name, bill_no FROM `tabPurchase Invoice` WHERE docstatus < 2 AND bill_no IN %(bills)s",
-            {"bills": all_item_bills},
-            as_dict=True,
-        ):
-            item_bill_to_pi[b_row.bill_no.strip()] = b_row.name
-    combined_item_pis = list(dict.fromkeys(all_item_pis + list(item_bill_to_pi.values())))
-    quota_map = get_purchase_invoices_quota_map(combined_item_pis) if combined_item_pis else {}
+    item_bill_to_pi, quota_map = _visible_reimbursement_invoices(rows, "source_pi", "invoice_no")
     for r in rows:
-        pi_key = r.get("source_pi") if (r.get("source_pi") and r.get("source_pi") != "-") else item_bill_to_pi.get(str(r.get("invoice_no") or "").strip())
+        pi_key = r["source_pi"] if r["source_pi"] != "-" else item_bill_to_pi.get((r["company"], r["invoice_no"].strip()))
         snap = quota_map.get(pi_key)
         r["is_overclaimed"] = bool(snap and snap.get("is_overclaimed"))
         if snap and snap.get("is_overclaimed"):
@@ -838,7 +882,8 @@ def get_reimbursement_picker_rows(
         "rows": rows,
         "total_count": len(rows),
         "total_amount": sum(r["amount"] for r in rows),
-        "total_outstanding": sum(flt(r["amount"]) for r in rows if r["status_label"] != "已结清"),
+        **scope,
+        "total_outstanding": _reimbursement_balance(rows),
     }
 
 
@@ -1664,7 +1709,10 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 if not frappe.db.exists("Tax Invoice", tax_invoice_no):
                     frappe.throw(_("关联的税局发票【{0}】不存在。").format(tax_invoice_no))
                 tax_inv = frappe.get_doc("Tax Invoice", tax_invoice_no)
-                if tax_inv.company and tax_inv.company != company:
+                tax_inv.check_permission("read")
+                if is_real_invoice_no(bill_no_raw) and bill_no_raw != (tax_inv.invoice_no or "").strip():
+                    frappe.throw(_("票面号码与所选税局发票不一致，请财务核对。"))
+                if not tax_inv.company or tax_inv.company != company:
                     frappe.throw(_("税局发票【{0}】属于【{1}】，与当前报销所属公司【{2}】不一致。").format(
                         tax_inv.invoice_no, tax_inv.company, company
                     ))
@@ -1692,7 +1740,7 @@ def _create_manual_multi_invoice_reimbursement_inner(
                         linked_rrs = []
                         if frappe.db.table_exists("Reimbursement Request"):
                             conds = ["TRIM(COALESCE(rii.invoice_no, '')) = %(inv_no)s"]
-                            q_args = {"inv_no": tax_inv.invoice_no}
+                            q_args = {"inv_no": tax_inv.invoice_no, "company": company}
                             if linked_pi:
                                 conds.append("rii.source_pi = %(pi_name)s")
                                 q_args["pi_name"] = linked_pi
@@ -1701,22 +1749,20 @@ def _create_manual_multi_invoice_reimbursement_inner(
                                 SELECT DISTINCT rr.name
                                 FROM `tabReimbursement Invoice Item` rii
                                 INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
-                                WHERE rr.docstatus < 2 AND ({" OR ".join(conds)})
+                                WHERE rr.docstatus < 2 AND rr.company = %(company)s AND ({" OR ".join(conds)})
                                 ORDER BY rr.docstatus DESC, rr.name DESC
                                 """,
                                 q_args,
                                 pluck=True,
                             )
-                        if linked_rrs and linked_pi:
-                            frappe.throw(_("税局发票【{0}】当前状态为【{1}】，已被整算单【{2}】（采购发票【{3}】）录入占用，无法重复录入。").format(
-                                tax_inv.invoice_no, tax_inv.business_status, "、".join(linked_rrs), linked_pi
-                            ))
                         if linked_rrs:
-                            frappe.throw(_("税局发票【{0}】当前状态为【{1}】，已被整算单【{2}】录入占用，无法重复录入。").format(
-                                tax_inv.invoice_no, tax_inv.business_status, "、".join(linked_rrs)
-                            ))
+                            frappe.throw(_("该税局发票已被整算单占用，请财务核对。"))
                         if linked_pi:
-                            linked_pi_status = frappe.db.get_value("Purchase Invoice", linked_pi, "docstatus")
+                            linked_pi_status = frappe.db.get_value(
+                                "Purchase Invoice", {"name": linked_pi, "company": company}, "docstatus"
+                            )
+                            if linked_pi_status is None or not frappe.has_permission("Purchase Invoice", "read", linked_pi):
+                                frappe.throw(_("无法确认关联采购发票，请财务核对。"))
                             if cint(linked_pi_status) == 1:
                                 frappe.throw(_("税局发票【{0}】已关联待整算采购发票【{1}】（尚未占满整算额度），请在界面重新选择该税局发票以导入关联模式加入，或从「导入未整算采购发票」中选择【{1}】。").format(
                                     tax_inv.invoice_no, linked_pi
@@ -1893,15 +1939,14 @@ def _create_manual_multi_invoice_reimbursement_inner(
                 continue
 
             if inv_type in ("专用发票", "普通发票") and is_real_invoice_no(bill_no_raw):
-                dup_pi_name = frappe.db.get_value(
-                    "Purchase Invoice",
-                    {"bill_no": bill_no_raw, "docstatus": ["<", 2]},
-                    "name",
+                existing = frappe.db.sql(
+                    """SELECT name FROM `tabPurchase Invoice`
+                       WHERE company = %(company)s AND bill_no = %(bill)s AND docstatus < 2
+                       ORDER BY name LIMIT 1 FOR UPDATE""",
+                    {"bill": bill_no_raw, "company": company},
                 )
-                if dup_pi_name:
-                    dup_snap = get_purchase_invoice_quota_snapshot(dup_pi_name)
-                    if dup_snap:
-                        frappe.throw(_build_quota_conflict_message(dup_snap))
+                if existing:
+                    frappe.throw(_("本公司已登记该发票，请从已有采购发票中选择或交财务核对。"))
 
             # --- 生成发票对应的 PR (若包含库存品，直接建单，不依赖 PO) ---
             pr_name = None
@@ -2262,6 +2307,7 @@ def _lookup_tax_invoice_for_rr_row(
     company: str,
     inv_no_str: str,
     source_ti_name: str | None = None,
+    source_pi: str | None = None,
 ) -> dict | None:
     """Look up Tax Invoice metadata by explicit link first, then exact invoice_no + company."""
     if not frappe.db.table_exists("Tax Invoice") or not frappe.has_permission("Tax Invoice", "read"):
@@ -2279,18 +2325,32 @@ def _lookup_tax_invoice_for_rr_row(
         "seller_name",
         "seller_tax_id",
     ]
-    ti_row = None
+    if not company:
+        return None
+    fields.extend(["invoice_no", "matched_purchase_invoice", "issue_date"])
+    filters = {"company": company}
     if source_ti_name:
-        candidate = frappe.db.get_value("Tax Invoice", source_ti_name, fields, as_dict=True)
-        if candidate and (not company or candidate.get("company") == company):
-            ti_row = candidate
-    if not ti_row and inv_no_str:
-        filters = {"invoice_no": inv_no_str}
-        if company:
-            filters["company"] = company
-        ti_row = frappe.db.get_value("Tax Invoice", filters, fields, as_dict=True)
-    if ti_row and not frappe.has_permission("Tax Invoice", "read", ti_row.get("name")):
-        return {"name": ti_row.get("name"), "_permission_denied": True}
+        filters["name"] = source_ti_name
+    elif is_real_invoice_no(inv_no_str):
+        filters["invoice_no"] = inv_no_str.strip()
+    else:
+        return None
+    # Count before applying per-document visibility so hidden duplicates cannot select a PDF.
+    matches = frappe.get_all("Tax Invoice", filters=filters, fields=fields,
+                             order_by="name asc", limit_page_length=2)
+    if len(matches) != 1:
+        return None
+    ti_row = matches[0]
+    if is_real_invoice_no(inv_no_str) and (ti_row.get("invoice_no") or "").strip() != inv_no_str.strip():
+        return None
+    linked = ti_row.get("matched_purchase_invoice")
+    if linked and linked != source_pi:
+        if source_pi or not source_ti_name:
+            return None
+        if frappe.db.get_value("Purchase Invoice", linked, "company") != company:
+            return None
+    if not frappe.has_permission("Tax Invoice", "read", ti_row.get("name")):
+        return {"_permission_denied": True}
     return ti_row
 
 
@@ -2349,7 +2409,8 @@ def _inspect_reimbursement_invoice_pdf_bundle(rr, invoices_list: list[dict]) -> 
             rr.company,
             inv_no,
             source_ti_name=(inv.get("tax_invoice_no") or "").strip() or None,
-        )
+            source_pi=inv.get("source_pi"),
+        ) if not inv.get("invoice_link_unresolved") else None
         reason = ""
         resolved_path: Path | None = None
         if not ti_row:
@@ -2468,6 +2529,10 @@ def _build_merged_voucher_and_invoice_pdf(
     paper_size: str = "A4",
     orientation: str = "landscape",
     require_voucher: bool = True,
+    paper_width_mm: float | None = None,
+    paper_height_mm: float | None = None,
+    margins_mm: dict | None = None,
+    expected_pages: int | None = None,
 ) -> tuple[bytes, int]:
     """Assemble optional voucher sheet PNG page(s) and original Tax Invoice PDFs into one merged PDF."""
     import pypdf
@@ -2477,18 +2542,29 @@ def _build_merged_voucher_and_invoice_pdf(
     voucher_list = list(voucher_pages_bytes or [])
     if require_voucher and not voucher_list:
         frappe.throw(_("未收到整算单打印页面，无法生成合集 PDF。"))
+    if require_voucher and expected_pages is not None and len(voucher_list) != expected_pages:
+        frappe.throw(_("整算单页数与当前模板不一致，请重新预览后再打印。"))
     if not ready_pdfs:
         frappe.throw(_("未找到可合并的发票原件 PDF。"))
 
-    _paper_label, _paper_orientation, pw_mm, ph_mm = _resolve_paper_dims(paper_size, orientation)
+    if paper_size == "Custom" and (not paper_width_mm or not paper_height_mm):
+        frappe.throw(_("缺少自定义纸张尺寸，请重新生成预览。"))
+    _paper_label, _paper_orientation, pw_mm, ph_mm = _resolve_paper_dims(
+        paper_size, orientation, paper_width_mm, paper_height_mm
+    )
     dpi = 200.0
-    page_w_px = max(400, int(round(pw_mm / 25.4 * dpi)))
-    page_h_px = max(400, int(round(ph_mm / 25.4 * dpi)))
-    margin_x_px = int(round(7.6 / 25.4 * dpi))
-    margin_top_px = int(round(7.6 / 25.4 * dpi))
-    margin_bot_px = int(round(11.4 / 25.4 * dpi))
-    avail_w = max(100, page_w_px - 2 * margin_x_px)
-    avail_h = max(100, page_h_px - margin_top_px - margin_bot_px)
+    margins = margins_mm or {}
+
+    def pixels(mm: float) -> int:
+        return int(round(mm / 25.4 * dpi))
+
+    page_w_px, page_h_px = pixels(pw_mm), pixels(ph_mm)
+    margin_left_px = pixels(margins.get("left", 7.6))
+    margin_top_px = pixels(margins.get("top", 7.6))
+    avail_w = page_w_px - margin_left_px - pixels(margins.get("right", 7.6))
+    avail_h = page_h_px - margin_top_px - pixels(margins.get("bottom", 11.4))
+    if avail_w <= 0 or avail_h <= 0:
+        frappe.throw(_("页边距超出纸张范围，请调整打印模板。"))
 
     writer = pypdf.PdfWriter()
 
@@ -2509,7 +2585,7 @@ def _build_merged_voucher_and_invoice_pdf(
         new_h = max(1, int(round(rgb.height * scale)))
         resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
         canvas = Image.new("RGB", (page_w_px, page_h_px), (255, 255, 255))
-        canvas.paste(resized, ((page_w_px - new_w) // 2, margin_top_px))
+        canvas.paste(resized, (margin_left_px + (avail_w - new_w) // 2, margin_top_px))
 
         page_pdf_buf = io.BytesIO()
         canvas.save(page_pdf_buf, format="PDF", resolution=dpi)
@@ -2662,7 +2738,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             inv_no_str = (item.invoice_no or "").strip() or source_pi_bills.get(raw_source_pi, "")
             src_ti_hint = (getattr(item, "source_tax_invoice", None) or "").strip() or None
             ti_row = (
-                _lookup_tax_invoice_for_rr_row(rr.company, inv_no_str, source_ti_name=src_ti_hint)
+                _lookup_tax_invoice_for_rr_row(rr.company, inv_no_str, source_ti_name=src_ti_hint, source_pi=raw_source_pi)
                 if (inv_no_str not in ("", "0", "无发票", "无票") or src_ti_hint)
                 else None
             )
@@ -2690,6 +2766,7 @@ def _assemble_reimbursement_detail_dict(rr) -> dict:
             has_usable_pdf = bool(raw_ti_pdf and _resolve_tax_invoice_pdf_path(raw_ti_pdf) is not None)
             invoices_map[inv_key] = {
                 "source_pi": effective_source_pi,
+                "invoice_link_unresolved": bool(src_ti_hint and not ti_row),
                 "tax_invoice_no": ti_meta.name if ti_meta else "",
                 "tax_invoice_tax_amount": flt(ti_meta.tax_amount or 0.0, 2) if ti_meta else 0.0,
                 "tax_invoice_total": flt(
@@ -3467,6 +3544,10 @@ def record_reimbursement_print(
                 ready_pdfs,
                 paper_size=str(pre_excel.get("paper_size") or "A4"),
                 orientation=str(pre_excel.get("orientation") or "landscape"),
+                paper_width_mm=pre_excel.get("paper_width_mm"),
+                paper_height_mm=pre_excel.get("paper_height_mm"),
+                margins_mm=pre_excel.get("margins_mm"),
+                expected_pages=cint((pre_excel.get("template_meta") or {}).get("pages")),
                 require_voucher=True,
             )
             merged_pdf_filename = f"{rr.name}_含{invoice_pdf_count}张发票.pdf"
@@ -3555,22 +3636,14 @@ def record_reimbursement_print(
 # 9. Bidirectional Tax Invoice <-> Unsettled Purchase Invoice Card Resolvers
 # =========================================================================
 
-def _find_tax_invoice_meta_for_pi(pi_doc) -> dict | None:
-    """Resolve matching Tax Invoice metadata for an existing Purchase Invoice."""
-    bill_no = (getattr(pi_doc, "bill_no", None) or "").strip()
-    if not bill_no or not is_real_invoice_no(bill_no):
+def _find_tax_invoice_meta_for_pi(pi_doc, snapshot: dict) -> dict | None:
+    """Read only the company-scoped tax invoice identified by the quota service."""
+    if not snapshot.get("tax_invoice"):
         return None
-    if not frappe.db.table_exists("Tax Invoice") or not frappe.has_permission("Tax Invoice", "read"):
-        return None
-    filters = {"invoice_no": bill_no}
-    if getattr(pi_doc, "company", None):
-        filters["company"] = pi_doc.company
-    return frappe.db.get_value(
-        "Tax Invoice",
-        filters,
-        ["name", "tax_amount", "payable_total", "invoice_grand_total", "invoice_pdf", "seller_name", "seller_tax_id", "business_status", "issue_date"],
-        as_dict=True,
+    row = _lookup_tax_invoice_for_rr_row(
+        pi_doc.company, pi_doc.bill_no, source_ti_name=snapshot["tax_invoice"], source_pi=pi_doc.name,
     )
+    return row if row and not row.get("_permission_denied") else None
 
 
 def _build_settlement_card_from_purchase_invoice(pi_doc, snapshot: dict | None = None, tax_inv=None) -> dict:
@@ -3583,7 +3656,7 @@ def _build_settlement_card_from_purchase_invoice(pi_doc, snapshot: dict | None =
         frappe.throw(_build_quota_conflict_message(snapshot))
 
     if tax_inv is None:
-        tax_inv = _find_tax_invoice_meta_for_pi(pi_doc)
+        tax_inv = _find_tax_invoice_meta_for_pi(pi_doc, snapshot)
 
     ti_seller_name = (getattr(tax_inv, "seller_name", None) or "").strip() if tax_inv else ""
     ti_matched = _find_exact_supplier(ti_seller_name) if ti_seller_name else None
@@ -4141,6 +4214,9 @@ def resolve_tax_invoices_for_settlement(
         if linked_pi and frappe.db.exists("Purchase Invoice", linked_pi):
             pi_doc = frappe.get_doc("Purchase Invoice", linked_pi)
             pi_doc.check_permission("read")
+            if pi_doc.company != tax_inv.company:
+                conflicts.append({"invoice_no": inv_no, "reason": _("发票所属公司不一致，请财务核对。")})
+                continue
             if int(pi_doc.docstatus or 0) == 1:
                 snapshot = get_purchase_invoice_quota_snapshot(pi_doc.name) or {}
                 avail = flt(snapshot.get("available_amount"), 2)
@@ -4164,16 +4240,16 @@ def resolve_tax_invoices_for_settlement(
                     SELECT DISTINCT rr.name
                     FROM `tabReimbursement Invoice Item` rii
                     INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
-                    WHERE rii.source_pi = %s AND rr.docstatus < 2
-                    ORDER BY rr.name DESC
+                    WHERE rii.source_pi = %s AND rr.docstatus < 2 AND rr.company = %s
+                    ORDER BY rr.name DESC LIMIT 1
                     """,
-                    (pi_doc.name,),
+                    (pi_doc.name, pi_doc.company),
                     pluck=True,
                 )
                 if draft_rrs:
                     conflicts.append({
                         "invoice_no": inv_no,
-                        "reason": _("税局发票【{0}】已被整算单草稿【{1}】关联占用。").format(inv_no, "、".join(draft_rrs)),
+                        "reason": _("该税局发票已有整算记录，请财务核对。"),
                     })
                 else:
                     conflicts.append({
@@ -4278,31 +4354,21 @@ def get_unsettled_purchase_invoices_for_picker(
 
     pi_names = [r["pi_name"] for r in raw_rows]
     quota_map = get_purchase_invoices_quota_map(pi_names)
+    _filter_visible_claims(quota_map)
 
     # Batch load matching Tax Invoice info when available
     from ashan_cn_procurement.business_center.reports.purchase_invoice_export import (
         _invoice_type as _normalize_pi_invoice_type,
         _is_reimbursement_bill_no,
     )
-    bill_nos = list({(r.get("bill_no") or "").strip() for r in raw_rows if is_real_invoice_no(r.get("bill_no"))})
-    ti_by_bill = {}
-    ti_by_pi = {}
-    if (bill_nos or pi_names) and frappe.db.table_exists("Tax Invoice") and frappe.has_permission("Tax Invoice", "read"):
-        ti_or_filters = []
-        if bill_nos:
-            ti_or_filters.append(["invoice_no", "in", bill_nos])
-        if pi_names:
-            ti_or_filters.append(["matched_purchase_invoice", "in", pi_names])
-        for ti in frappe.get_all(
-            "Tax Invoice",
-            filters={"company": company},
-            or_filters=ti_or_filters,
-            fields=["name", "invoice_no", "matched_purchase_invoice", "invoice_type", "tax_amount", "amount_without_tax", "payable_total", "invoice_pdf"],
-        ):
-            if ti.get("matched_purchase_invoice"):
-                ti_by_pi[ti["matched_purchase_invoice"]] = ti
-            if ti.get("invoice_no"):
-                ti_by_bill[(ti.invoice_no or "").strip()] = ti
+    tax_names = sorted({snap["tax_invoice"] for snap in quota_map.values() if snap.get("tax_invoice")})
+    visible_tax = {}
+    if tax_names and frappe.has_permission("Tax Invoice", "read"):
+        visible_tax = {ti.name: ti for ti in frappe.get_list(
+            "Tax Invoice", filters={"company": company, "name": ["in", tax_names]},
+            fields=["name", "invoice_type", "tax_amount", "amount_without_tax", "invoice_pdf"],
+            order_by="name asc", limit_page_length=len(tax_names),
+        )}
 
     rows = []
     for r in raw_rows:
@@ -4311,7 +4377,7 @@ def get_unsettled_purchase_invoices_for_picker(
         if snap.get("is_overclaimed") or available <= 0.01:
             continue
         bill_no = (r.get("bill_no") or "").strip()
-        ti = ti_by_pi.get(r["pi_name"]) or (ti_by_bill.get(bill_no) if bill_no else None)
+        ti = visible_tax.get(snap.get("tax_invoice"))
         resolved_type = _normalize_pi_invoice_type({
             "tax_invoice_type": ti.get("invoice_type") if ti else "",
             "custom_invoice_type": r.get("invoice_type") or "",
@@ -4396,4 +4462,3 @@ def get_purchase_invoice_cards_for_settlement(
         cards.append(_build_settlement_card_from_purchase_invoice(pi_doc, snapshot=quota_map.get(pi_doc.name)))
 
     return {"company": company, "cards": cards}
-

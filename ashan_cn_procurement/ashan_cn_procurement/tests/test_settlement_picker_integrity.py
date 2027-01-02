@@ -123,6 +123,43 @@ def _has_db_commit_call(node: ast.FunctionDef) -> bool:
     return False
 
 
+class TestSettlementAttachments(unittest.TestCase):
+    def setUp(self):
+        source = REIMBURSEMENT_PICKER_SERVICE.read_text(encoding="utf-8-sig")
+        self.rows = [dict(name="TI-B", company="B", invoice_no="1111", matched_purchase_invoice="PI-B")]
+        self.frappe = _build_frappe_stub()
+        self.frappe.db = types.SimpleNamespace(table_exists=lambda dt: True)
+        self.frappe.has_permission = lambda dt, op, doc=None: doc != "hidden"
+        self.frappe.get_all = lambda dt, filters, **kw: [
+            row for row in self.rows if all(row.get(k) == v for k, v in filters.items())]
+        env = dict(frappe=self.frappe, is_real_invoice_no=bool,
+                   filter_rows_by_doctype_permission=lambda rows, dt, key: [r for r in rows if r[key] != "hidden"])
+        for name in ("_lookup_tax_invoice_for_rr_row", "_filter_visible_claims"):
+            exec(_function_source(source, _function_node(source, name)), env)
+        self.lookup = env["_lookup_tax_invoice_for_rr_row"]
+        self.filter_claims = env["_filter_visible_claims"]
+
+    def test_wrong_link_never_falls_back_to_another_pdf(self):
+        self.rows.append(dict(name="TI-A", company="A", invoice_no="1111"))
+        self.assertIsNone(self.lookup("B", "1111", "TI-A", "PI-B"))
+        self.assertIsNone(self.lookup("B", "1111", None, "PI-C"))
+        self.assertIsNone(self.lookup("B", "2222", "TI-B", "PI-B"))
+        self.assertEqual(self.lookup("B", "1111", None, "PI-B")["name"], "TI-B")
+
+    def test_ambiguous_and_hidden_pdfs_are_never_selected_by_number(self):
+        self.rows.append(dict(name="hidden", company="B", invoice_no="1111", invoice_pdf="private"))
+        self.assertIsNone(self.lookup("B", "1111", None, "PI-B"))
+        self.assertEqual(self.lookup("B", "1111", "hidden"), {"_permission_denied": True})
+        self.assertEqual(self.lookup("B", "1111", "TI-B", "PI-B")["name"], "TI-B")
+
+    def test_filtering_claim_names_keeps_the_authoritative_balance(self):
+        data = {"PI-B": dict(company="B", available_amount=15, occupancies=[
+            dict(rr_name="hidden", company="B"), dict(rr_name="A1", company="A"), dict(rr_name="B1", company="B")])}
+        self.filter_claims(data)
+        self.assertEqual(data["PI-B"]["occupancies"], [dict(rr_name="B1", company="B")])
+        self.assertEqual(data["PI-B"]["available_amount"], 15)
+
+
 class TestInvoiceTypePurity(unittest.TestCase):
     """B) 有票 / 无票 不得混装，发票类型按权威来源归一。"""
 

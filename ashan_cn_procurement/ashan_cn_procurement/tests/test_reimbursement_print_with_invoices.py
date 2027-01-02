@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import io
 from pathlib import Path
 import uuid
+import unittest
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -227,14 +229,22 @@ def run_print_with_invoices_tests() -> dict:
             ]),
         )
         rr_sub = r_sub["rr_name"]
+        try:
+            record_reimbursement_print(rr_name=rr_sub, include_invoices=1,
+                                       voucher_pages_b64=_make_sample_png_b64(num_pages=2))
+        except frappe.ValidationError as exc:
+            assert "页数" in str(exc)
+        else:
+            raise AssertionError("Unexpected second voucher page was accepted")
+        assert int(frappe.db.get_value("Reimbursement Request", rr_sub, "print_count") or 0) == 0
         res_sub = record_reimbursement_print(
             rr_name=rr_sub,
             include_invoices=1,
-            voucher_pages_b64=_make_sample_png_b64(num_pages=2),
+            voucher_pages_b64=_make_sample_png_b64(num_pages=1),
         )
         assert res_sub.get("counted") is True, res_sub
         assert int(res_sub.get("print_count") or 0) == 1, res_sub
-        assert res_sub.get("merged_page_count") == 3, res_sub
+        assert res_sub.get("merged_page_count") == 2, res_sub
         assert int(frappe.db.get_value("Reimbursement Request", rr_sub, "print_count") or 0) == 1
         assert frappe.db.exists(
             "Access Log",
@@ -561,20 +571,27 @@ def run_print_with_invoices_tests() -> dict:
             except OSError:
                 pass
 
-    def test_merged_invoice_image_page_dimensions_match_orientation(self):
-        """Image invoice pages in combined output must match portrait/landscape orientation."""
-        service = APP_ROOT / "services" / "reimbursement_picker_service.py"
-        tree = ast.parse(service.read_text(encoding="utf-8-sig"), filename=str(service))
-        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_build_merged_voucher_and_invoice_pdf")
-        assignments = [node for node in ast.walk(function) if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "image_page_w_mm" for t in node.targets)]
-        self.assertEqual(len(assignments), 1)
-        conditional = [node for node in ast.walk(function) if isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and isinstance(node.test.left, ast.Name) and node.test.left.id == "orientation"]
-        self.assertTrue(conditional, "Raster invoice pages must orient from the selected template rather than their source aspect ratio")
 
+class TestReimbursementPrintContracts(unittest.TestCase):
+    def test_merged_invoice_image_page_dimensions_match_orientation(self):
+        """Check actual page geometry of image invoices in both orientations."""
+        from tempfile import TemporaryDirectory
+        from ashan_cn_procurement.services.reimbursement_picker_service import _build_merged_voucher_and_invoice_pdf
+
+        with TemporaryDirectory() as folder:
+            image = Path(folder) / "invoice.png"
+            Image.new("RGB", (64, 32), "white").save(image)
+            for orientation in ("portrait", "landscape"):
+                data, count = _build_merged_voucher_and_invoice_pdf(
+                    None, [{"pdf_path": image}], orientation=orientation, require_voucher=False,
+                )
+                self.assertEqual(count, 1)
+                box = PdfReader(io.BytesIO(data)).pages[0].mediabox
+                self.assertEqual(box.width > box.height, orientation == "landscape")
 
     def test_voucher_print_requires_print_permission_even_when_tax_invoice_access_is_available(self):
         """A user may not use the invoice-bundle print endpoint without parent-document print access."""
-        service = APP_ROOT / "services" / "reimbursement_picker_service.py"
+        service = Path(__file__).resolve().parents[1] / "services" / "reimbursement_picker_service.py"
         tree = ast.parse(service.read_text(encoding="utf-8-sig"), filename=str(service))
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "record_reimbursement_print")
         names = {node.func.attr for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
@@ -587,6 +604,30 @@ def run_print_with_invoices_tests() -> dict:
 
 class TestReimbursementPrintWithInvoices(FrappeTestCase):
     """FrappeTestCase wrapper for combined reimbursement + Tax Invoice PDF printing."""
+
+    def test_custom_voucher_pages_and_original_invoice_dimensions(self):
+        from tempfile import TemporaryDirectory
+        from ashan_cn_procurement.services.reimbursement_picker_service import _build_merged_voucher_and_invoice_pdf
+
+        with TemporaryDirectory() as folder:
+            original = Path(folder) / "invoice.pdf"
+            original.write_bytes(_make_blank_pdf_bytes(num_pages=2))
+            raw = base64.b64decode(_make_sample_png_b64()[0].split(",", 1)[1])
+            args = dict(paper_size="Custom", paper_width_mm=238.5, paper_height_mm=172.0,
+                        margins_mm={"left": 5.0, "right": 12.0}, expected_pages=1)
+            sources = [{"pdf_path": original}]
+            with self.assertRaises(frappe.ValidationError):
+                _build_merged_voucher_and_invoice_pdf([raw, raw], sources, **args)
+            with self.assertRaises(frappe.ValidationError):
+                _build_merged_voucher_and_invoice_pdf([raw], sources, **dict(args, expected_pages=2))
+            data, count = _build_merged_voucher_and_invoice_pdf([raw], sources, **args)
+            pdf = PdfReader(io.BytesIO(data))
+            self.assertEqual((count, len(pdf.pages)), (3, 3))
+            for axis, expected in (("width", 238.5), ("height", 172.0)):
+                self.assertAlmostEqual(float(getattr(pdf.pages[0].mediabox, axis)) * 25.4 / 72, expected, delta=0.1)
+            for page in pdf.pages[1:]:
+                self.assertAlmostEqual(float(page.mediabox.width), 595.3, places=1)
+                self.assertAlmostEqual(float(page.mediabox.height), 396.9, places=1)
 
     def test_print_with_invoices_bundle_and_guards(self):
         result = run_print_with_invoices_tests()
