@@ -563,6 +563,38 @@ def _filter_request_order_links(rows: list) -> None:
         )
 
 
+def _filter_fulfilment_document(stage: str, filters: dict, conditions: list[str], params: dict) -> None:
+    """Match a source line without narrowing the document totals or pending counts."""
+    if not filters.get("item_code") and not (stage == "request" and filters.get("supplier")) and not (
+        stage == "receipt" and filters.get("po_name")
+    ):
+        return
+    child, parent = {
+        "request": ("Material Request Item", "mr"),
+        "order": ("Purchase Order Item", "po"),
+        "receipt": ("Purchase Receipt Item", "pr"),
+    }[stage]
+    match = [f"line.parent = {parent}.name"]
+    if filters.get("match_status", "pending") == "pending":
+        if stage == "request":
+            match.append("line.stock_qty - COALESCE(line.ordered_qty, 0) - COALESCE(line.custom_invoice_covered_qty, 0) > 0.0001")
+        elif stage == "order":
+            match.append("line.qty - COALESCE(line.received_qty, 0) > 0.0001")
+    if filters.get("item_code"):
+        match.append("(line.item_code LIKE %(item_code)s OR line.item_name LIKE %(item_code)s)")
+        params["item_code"] = f"%{filters['item_code']}%"
+    if stage == "request" and filters.get("supplier"):
+        match.append("""(EXISTS (SELECT 1 FROM `tabItem Default` d WHERE d.parent = line.item_code
+                        AND d.company = mr.company AND d.default_supplier = %(supplier)s)
+                     OR EXISTS (SELECT 1 FROM `tabItem Supplier` alt WHERE alt.parent = line.item_code
+                        AND alt.supplier = %(supplier)s))""")
+        params["supplier"] = filters["supplier"]
+    if stage == "receipt" and filters.get("po_name"):
+        match.append("line.purchase_order LIKE %(po_name)s")
+        params["po_name"] = f"%{filters['po_name']}%"
+    conditions.append(f"EXISTS (SELECT 1 FROM `tab{child}` line WHERE {' AND '.join(match)})")
+
+
 def _apply_request_progress(filters: dict, conditions: list[str], params: dict) -> None:
     """Filter submitted purchase requests by their native document status, before paging."""
     progress = filters.get("request_progress")
@@ -1841,6 +1873,7 @@ def get_pending_material_request_docs(
         conditions.append("EXISTS (SELECT 1 FROM `tabPurchase Order Item` poi_flt WHERE poi_flt.material_request = mr.name AND poi_flt.parent LIKE %(linked_doc)s)")
         params["linked_doc"] = f"%{filters['linked_doc']}%"
 
+    _filter_fulfilment_document("request", filters, conditions, params)
     where_clause = " AND ".join(conditions)
 
     sql = f"""
@@ -1921,6 +1954,31 @@ def _ensure_supplier(supplier_name: str) -> str:
     return existing
 
 
+def _validate_fulfilment_sources(doctype: str, company: str | None, selected: list, rows: list) -> None:
+    """Check the whole batch against current parents before any downstream write."""
+    line_key, parent_key = {
+        "Material Request": ("mri_name", "mr_name"),
+        "Purchase Order": ("poi_name", "po_name"),
+    }[doctype]
+    by_name = {row.name: row for row in rows}
+    requested = [item.get(line_key) for item in selected]
+    if len(set(requested)) != len(requested) or set(requested) != set(by_name):
+        frappe.throw(_("所选明细重复或已变化，请刷新后重新选择。"))
+    parents = {row[parent_key] for row in rows}
+    companies = {row.company for row in rows}
+    if len(companies) != 1 or (company and company != "All" and company not in companies):
+        frappe.throw(_("请在同一公司内选择单据。"), frappe.PermissionError)
+    assert_company_access(next(iter(companies)))
+    if parents != permitted_document_names(doctype, parents):
+        frappe.throw(_("无权处理所选单据。"), frappe.PermissionError)
+    for item in selected:
+        row = by_name[item[line_key]]
+        if item.get(parent_key) and item[parent_key] != row[parent_key]:
+            frappe.throw(_("明细与来源单据不一致，请重新选择。"))
+        if row.source_docstatus != 1 or row.source_status in ("Stopped", "Closed", "Cancelled", "Completed"):
+            frappe.throw(_("来源单据已不可办理，请刷新后重新选择。"))
+
+
 def _assert_not_invoice_covered(mri_names: list[str]) -> None:
     """已开票覆盖的申请行不允许再转采购订单。
 
@@ -1981,7 +2039,11 @@ def make_purchase_orders_from_mr_items(
                 FROM `tabMaterial Request Item` mri
                 WHERE mri.parent = %s AND (mri.stock_qty - COALESCE(mri.ordered_qty, 0) - COALESCE(mri.custom_invoice_covered_qty, 0)) > 0.0001
             """, (it["mr_name"],), as_dict=True)
+            if not doc_items:
+                frappe.throw(_("所选单据已无待处理明细，请刷新后重新选择。"))
             expanded_items.extend(doc_items)
+        else:
+            frappe.throw(_("请选择有效的来源单据或明细。"))
 
     if not expanded_items:
         frappe.throw(_("所选单据中没有待采购的物料明细。"))
@@ -1990,11 +2052,12 @@ def make_purchase_orders_from_mr_items(
     if not mri_names:
         frappe.throw(_("未提供有效的需求明细行。"))
 
-    _assert_not_invoice_covered(mri_names)
     _lock_source_rows("Material Request Item", mri_names)
     db_items = frappe.db.sql(f"""
         SELECT
             mri.name,
+            mr.docstatus AS source_docstatus,
+            mr.status AS source_status,
             mri.parent AS mr_name,
             mri.item_code,
             mri.item_name,
@@ -2023,6 +2086,8 @@ def make_purchase_orders_from_mr_items(
         WHERE mri.name IN %s
     """, (mri_names,), as_dict=True)
 
+    _validate_fulfilment_sources("Material Request", company, expanded_items, db_items)
+    _assert_not_invoice_covered(mri_names)
     db_map = {r.name: r for r in db_items}
 
     # Group by (company, supplier)
@@ -2776,6 +2841,7 @@ def get_pending_purchase_order_docs(
         conditions.append("EXISTS (SELECT 1 FROM `tabPurchase Receipt Item` pri_flt WHERE pri_flt.purchase_order = po.name AND pri_flt.parent LIKE %(linked_doc)s)")
         params["linked_doc"] = f"%{filters['linked_doc']}%"
 
+    _filter_fulfilment_document("order", filters, conditions, params)
     where_clause = " AND ".join(conditions)
 
     sql = f"""
@@ -3041,7 +3107,6 @@ def make_purchase_receipts_from_po_items(
     mark_no_invoice = bool(cint(no_invoice_supplier))
     if mark_no_invoice:
         assert_standard_lifecycle_permissions("Purchase Invoice", create=True, submit=True)
-        ensure_no_invoice_supplier()
     if isinstance(selected_items, str):
         selected_items = frappe.parse_json(selected_items) or []
 
@@ -3058,7 +3123,11 @@ def make_purchase_receipts_from_po_items(
                 FROM `tabPurchase Order Item` poi
                 WHERE poi.parent = %s AND (poi.qty - COALESCE(poi.received_qty, 0)) > 0.0001
             """, (it["po_name"],), as_dict=True)
+            if not doc_items:
+                frappe.throw(_("所选单据已无待处理明细，请刷新后重新选择。"))
             expanded_items.extend(doc_items)
+        else:
+            frappe.throw(_("请选择有效的来源单据或明细。"))
 
     if not expanded_items:
         frappe.throw(_("所选订单中没有待收货的明细行。"))
@@ -3071,6 +3140,8 @@ def make_purchase_receipts_from_po_items(
     db_items = frappe.db.sql(f"""
         SELECT
             poi.name,
+            po.docstatus AS source_docstatus,
+            po.status AS source_status,
             poi.parent AS po_name,
             poi.item_code,
             poi.item_name,
@@ -3100,6 +3171,9 @@ def make_purchase_receipts_from_po_items(
         WHERE poi.name IN %s
     """, (poi_names,), as_dict=True)
 
+    _validate_fulfilment_sources("Purchase Order", company, expanded_items, db_items)
+    if mark_no_invoice:
+        ensure_no_invoice_supplier()
     db_map = {r.name: r for r in db_items}
 
     # Group by (company, supplier)
@@ -6114,6 +6188,7 @@ def get_all_purchase_order_docs(
         conditions.append("po.transaction_date <= %(to_date)s")
         params["to_date"] = filters["to_date"]
 
+    _filter_fulfilment_document("order", dict(filters, match_status="all"), conditions, params)
     where_clause = " AND ".join(conditions)
     sql = f"""
         SELECT
@@ -6196,6 +6271,10 @@ def get_all_purchase_receipt_items(
     if filters.get("item_code"):
         conditions.append("(pri.item_code LIKE %(item_code)s OR pri.item_name LIKE %(item_code)s)")
         params["item_code"] = f"%{filters['item_code']}%"
+
+    if filters.get("po_name"):
+        conditions.append("pri.purchase_order LIKE %(po_name)s")
+        params["po_name"] = f"%{filters['po_name']}%"
 
     where_clause = " AND ".join(conditions)
     sql = f"""
@@ -6293,6 +6372,7 @@ def get_all_purchase_receipt_docs(
         conditions.append("pr.posting_date <= %(to_date)s")
         params["to_date"] = filters["to_date"]
 
+    _filter_fulfilment_document("receipt", dict(filters, match_status="all"), conditions, params)
     where_clause = " AND ".join(conditions)
     sql = f"""
         SELECT
