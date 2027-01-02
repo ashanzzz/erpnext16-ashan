@@ -21,6 +21,15 @@
 
 [采购、月结与整算业务规则](docs/ai/PROCUREMENT_BUSINESS_RULES.md) 记录已确认政策、实现口径、示例和待确认事项。
 
+### 第十二轮 · 月结补录和采购发票 · 2027-01-02
+
+| 页面和分支 | 本轮结果 | 发布前仍需核对 |
+|---|---|---|
+| P10 [#206](https://github.com/ashanzzz/erpnext16-ashan/pull/206) `452d66a` 基于 #183 | 在补录处核对当天已提交的可见入库单。分开显示整单和明细开票进度。财务入口标明前往发票登记 | 送货单号和分批入库规则待确认。没有自动判重。手机明细仍需横向滚动 |
+| P04 [#207](https://github.com/ashanzzz/erpnext16-ashan/pull/207) `6a2e6e6` 基于 #194 | 分开展示整算关联、未付余额、可见付款单。隔离站核对两次现金付款和两次撤销 | 旧整算行跨公司同票号的额度归属、并发锁定、真实岗位附件下载、银行付款及逐行税差 |
+
+两个实现均为草稿，两项远程检查均成功。隔离站已停机。离线评审新增 P10 七个画面，P04 八个画面含原有四页打印样张。十个直接入口合计 63 个画面。见[本轮记录与回退](docs/ai/NATIVE_R0_AUDIT.md)及[业务判断和示例](docs/ai/PROCUREMENT_BUSINESS_RULES.md)。下一步单独复核旧整算行占用和锁定路径，继续按打印清单验证剩余出口。
+
 ### 第十一轮 · 采购订单、收货与分批处理 · 2027-01-02
 
 | 页面和分支 | 本轮结果 | 留存事项 |
@@ -125,13 +134,13 @@
 | P01 | R5 | `material-request-workbench` | 5 | 首次默认已提交，按整单进度筛选并查看关联单据。本人及授权范围、剩余数量已测，覆盖字段的空站安装待核 | TESTING #179 #180 #181 #200 #201 #202 |
 | P02 | R5 | `procurement-execution-workbench` | 5 | 筛选、授权范围、余量及批次选择已测 | TESTING #201 #202 #204 #205 |
 | P03 | R5 | `material-receipt-workbench` | 3 | 剩余、批次选择与隔离退货流程已测 | TESTING #201 #202 #204 #205 |
-| P04 | R5 | `purchase-invoice-center` | 5 | 采购发票清单已测合成分页，逐行税差与付款关联待查 | TESTING #194 |
+| P04 | R5 | `purchase-invoice-center` | 5 | 已核对整算关联、现金付款和撤销，逐行税差与旧占用待验 | TESTING #194 #207 |
 | P05 | R5 | `procurement-flow-overview` | 1 | 保留流程总览，核对异常数量和源单权限 | SMOKE |
 | P06 | R5 | `contract-workbench` | 7 | 比对合同表单、归档、履约和深链接 | SMOKE |
 | P07 | R5 | `stock-issue-workbench` | 3 | 扩展 Stock Entry，复核单位、可用量与重复提交 | SMOKE |
 | P08 | R4/R5 | `stock-ledger-workbench` | 5 | 保留台账，按数量及金额独立复算，核对 Bin 和隐藏金额 | BLOCKED #176 |
 | P09 | R4/R6 | `monthly-closing-center` | 15 | 保留前置矩阵，核对锁定、解锁原因和审计 | SMOKE |
-| P10 | R6 | `monthly-settlement-picker` | 7 | 已自行采购未事先申请的月结采购补录。A02 已确认 B，继续核对重复补录和关联单据授权 | TESTING #182 #183 #184 |
+| P10 | R6 | `monthly-settlement-picker` | 7 | A02 已确认 B。可核对当天入库及部分开票，送货凭证及分批规则待确认 | TESTING #182 #183 #184 #206 |
 | P11 | R6 | `reimbursement-picker` | 3 | 本人和授权范围、原生付款及撤销回写已测，银行场景待验 | TESTING #203 |
 | P12 | R6 | `wire-transfer-picker` | 3 | 保留选择器，核对重复付款防护和凭证 | BLOCKED #177 |
 | P13 | R6 | `tax-invoice-center` | 3 | 保留批量导入，核对查重、只读加载及异常重试 | SMOKE |
