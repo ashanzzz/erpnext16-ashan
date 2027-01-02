@@ -575,50 +575,71 @@ def lock_purchase_invoice_claim_rows(pi_names: Iterable[str] | str | None) -> li
     return names
 
 
-def _load_linked_tax_invoices(pi_rows: Iterable) -> dict[str, dict]:
-    """Bulk-load the linked Tax Invoice of each Purchase Invoice row (2 queries, no N+1).
+def _invoice_candidates(keys: set[tuple[str, str]], *, locked: bool = False) -> dict:
+    """Find all active candidates, including invoices outside the current page (RR02)."""
+    candidates = defaultdict(list)
+    if not keys:
+        return candidates
+    lock_clause = "FOR UPDATE" if locked else ""
+    rows = frappe.db.sql(
+        f"""
+        SELECT name, company, bill_no, docstatus FROM `tabPurchase Invoice`
+        WHERE bill_no IN %(candidate_bills)s AND company IN %(candidate_companies)s
+          AND docstatus < 2
+        ORDER BY name {lock_clause}
+        """,
+        {"candidate_bills": sorted({bill for _, bill in keys}),
+         "candidate_companies": sorted({company for company, _ in keys})},
+        as_dict=True,
+    )
+    for row in rows:
+        key = (row.company, (row.bill_no or "").strip())
+        if key in keys:
+            candidates[key].append(row)
+    return candidates
 
-    Returns ``{pi_name: {"name", "invoice_no", "invoice_type", ...}}`` for every
-    Purchase Invoice that has a tax-bureau invoice attached, either through
-    ``matched_purchase_invoice`` or through an identical real invoice number.
-    """
-    rows = [row for row in (pi_rows or []) if row]
-    if not rows or not frappe.db.table_exists("Tax Invoice"):
+
+def _require_finance_review() -> None:
+    """Stop ambiguous writes without disclosing another company's documents."""
+    frappe.throw(_("发票归属不明确，已暂停整算。请财务核对所属公司、发票号码和来源单据。"))
+
+
+def _load_linked_tax_invoices(pi_rows: Iterable, *, conflicts: set[str] | None = None) -> dict[str, dict]:
+    """Use a unique same-company link first, then a unique unassigned tax invoice."""
+    by_name = {row["name"]: row for row in pi_rows if row and row.get("name")}
+    if not by_name or not frappe.db.table_exists("Tax Invoice"):
         return {}
-
-    by_name = {row.get("name"): row for row in rows if row.get("name")}
     fields = ["name", "invoice_no", "invoice_type", "matched_purchase_invoice", "company"]
-    linked: dict[str, dict] = {}
-
-    if by_name:
+    direct, by_number = defaultdict(list), defaultdict(list)
+    for ti in frappe.get_all(
+        "Tax Invoice", filters={"matched_purchase_invoice": ["in", list(by_name)]},
+        fields=fields, order_by="name ASC",
+    ):
+        direct[ti.get("matched_purchase_invoice")].append(ti)
+    pending = {(row.get("bill_no") or "").strip() for name, row in by_name.items()
+               if name not in direct and is_real_invoice_no(row.get("bill_no"))}
+    if pending:
         for ti in frappe.get_all(
-            "Tax Invoice",
-            filters={"matched_purchase_invoice": ["in", list(by_name)]},
-            fields=fields,
-            order_by="name ASC",
-        ) or []:
-            pi_name = ti.get("matched_purchase_invoice")
-            if pi_name and pi_name not in linked:
-                linked[pi_name] = dict(ti)
-
-    pending_keys: dict[tuple[str, str], str] = {}
-    for pi_name, row in by_name.items():
-        if pi_name in linked:
+            "Tax Invoice", filters={"invoice_no": ["in", sorted(pending)],
+                                    "company": ["in", sorted({r["company"] for r in by_name.values()})]},
+            fields=fields, order_by="name ASC",
+        ):
+            if not ti.get("matched_purchase_invoice"):
+                by_number[(ti.get("company"), (ti.get("invoice_no") or "").strip())].append(ti)
+    # Do not attach one unassigned tax invoice to two PIs sharing a bill number.
+    fallback = _invoice_candidates(set(by_number))
+    linked = {}
+    for name, row in by_name.items():
+        key = (row.get("company"), (row.get("bill_no") or "").strip())
+        matches = direct.get(name) or by_number.get(key) or []
+        if not matches:
             continue
-        bill_no = (row.get("bill_no") or "").strip()
-        if is_real_invoice_no(bill_no):
-            pending_keys[(bill_no, row.get("company") or "")] = pi_name
-    if pending_keys:
-        for ti in frappe.get_all(
-            "Tax Invoice",
-            filters={"invoice_no": ["in", sorted({key[0] for key in pending_keys})]},
-            fields=fields,
-            order_by="name ASC",
-        ) or []:
-            key = ((ti.get("invoice_no") or "").strip(), ti.get("company") or "")
-            pi_name = pending_keys.get(key)
-            if pi_name and pi_name not in linked:
-                linked[pi_name] = dict(ti)
+        if (len(matches) != 1 or matches[0].get("company") != key[0]
+                or (name not in direct and (len(fallback[key]) != 1 or fallback[key][0].name != name))):
+            if conflicts is not None:
+                conflicts.add(name)
+            continue
+        linked[name] = dict(matches[0])
     return linked
 
 
@@ -664,23 +685,23 @@ def get_purchase_invoices_quota_map(
         # 事务早先建立的 REPEATABLE READ 一致性快照——这正是「先 FOR UPDATE
         # 再普通 SELECT」仍然读到旧额度的根因。
         lock_purchase_invoice_claim_rows(list(pi_by_name.keys()))
-    linked_tax_invoices = _load_linked_tax_invoices(pi_rows)
-    bill_no_to_pi: dict[str, str] = {}
-    real_bill_nos: list[str] = []
+    review = set()
+    linked_tax_invoices = _load_linked_tax_invoices(pi_rows, conflicts=review)
+    requested = defaultdict(set)
     for row in pi_rows:
         if int(row.docstatus or 0) < 2 and is_real_invoice_no(row.bill_no):
-            bno = row.bill_no.strip()
-            bill_no_to_pi.setdefault(bno, row.name)
-            real_bill_nos.append(bno)
-    real_bill_nos = list(dict.fromkeys(real_bill_nos))
+            requested[(row.company, row.bill_no.strip())].add(row.name)
+    real_bill_nos = sorted({number for _, number in requested})
 
     where_match = ["rii.source_pi IN %(pi_names)s"]
     params: dict = {"pi_names": list(pi_by_name.keys())}
     if real_bill_nos:
         where_match.append(
-            "((rii.source_pi IS NULL OR rii.source_pi = '') AND TRIM(COALESCE(rii.invoice_no, '')) IN %(bill_nos)s)"
+            "((rii.source_pi IS NULL OR rii.source_pi = '') AND rr.company IN %(companies)s "
+            "AND TRIM(COALESCE(rii.invoice_no, '')) IN %(bill_nos)s)"
         )
         params["bill_nos"] = real_bill_nos
+        params["companies"] = sorted({company for company, _ in requested})
 
     exclude_clause = ""
     if exclude_rr_name:
@@ -723,7 +744,31 @@ def get_purchase_invoices_quota_map(
         as_dict=True,
     )
 
-    owners = list({row.owner for row in claim_rows if row.owner})
+    # Inspect every active candidate only when there is a number-only claim.
+    legacy = {(r.company, (r.invoice_no or "").strip()) for r in claim_rows if not r.source_pi}
+    candidates = _invoice_candidates(legacy.intersection(requested), locked=locked)
+    matched_claims = []
+    for row in claim_rows:
+        target = (row.source_pi or "").strip()
+        if not target:
+            key = (row.company, (row.invoice_no or "").strip())
+            if key not in requested:
+                continue
+            matches = candidates[key]
+            if len(matches) != 1 or matches[0].docstatus != 1:
+                review.update(requested[key])
+                continue
+            target = matches[0].name
+        if target not in pi_by_name:
+            continue
+        source = pi_by_name[target]
+        if (row.company != source.company or (is_real_invoice_no(row.invoice_no)
+                and is_real_invoice_no(source.bill_no) and row.invoice_no.strip() != source.bill_no.strip())):
+            review.add(target)
+            continue
+        matched_claims.append((target, row))
+
+    owners = list({row.owner for _, row in matched_claims if row.owner})
     user_fullnames: dict[str, str] = {}
     if owners:
         for u in frappe.db.sql(
@@ -735,19 +780,14 @@ def get_purchase_invoices_quota_map(
 
     # Aggregate per (pi_name, rr_name) and per source_pi_item
     per_pi_rr: dict[str, dict[str, dict]] = defaultdict(dict)
-    item_occupied: dict[str, float] = defaultdict(float)
+    item_occupied = defaultdict(dict)
     unitemized_occupied: dict[str, float] = defaultdict(float)
 
-    for row in claim_rows:
-        target_pi = (row.source_pi or "").strip()
-        if not target_pi and is_real_invoice_no(row.invoice_no):
-            target_pi = bill_no_to_pi.get((row.invoice_no or "").strip(), "")
-        if not target_pi or target_pi not in pi_by_name:
-            continue
-
+    for target_pi, row in matched_claims:
         amt = flt(row.amount, 2)
         if row.source_pi_item:
-            item_occupied[row.source_pi_item] = flt(item_occupied[row.source_pi_item] + amt, 2)
+            amounts = item_occupied[target_pi]
+            amounts[row.source_pi_item] = flt(amounts.get(row.source_pi_item, 0.0) + amt, 2)
         else:
             unitemized_occupied[target_pi] = flt(unitemized_occupied[target_pi] + amt, 2)
 
@@ -840,11 +880,12 @@ def get_purchase_invoices_quota_map(
             "outstanding_amount": outstanding_amount,
             "occupied_amount": occupied_amount,
             "unpaid_occupied_amount": flt(unpaid_occupied_amount, 2),
-            "available_amount": 0.0 if is_overclaimed else flt(available_amount, 2),
+            "requires_finance_review": pi_name in review,
+            "available_amount": 0.0 if is_overclaimed or pi_name in review else flt(available_amount, 2),
             "is_overclaimed": is_overclaimed,
             "overclaimed_amount": overclaimed_amount,
             "occupancies": occupancies,
-            "item_occupied": item_occupied,
+            "item_occupied": item_occupied[pi_name],
             "unitemized_occupied": flt(unitemized_occupied.get(pi_name, 0.0), 2),
         }
     return snapshots
@@ -862,19 +903,17 @@ def get_purchase_invoice_quota_snapshot(
 def get_bill_no_quota_snapshot(
     bill_no: str,
     exclude_rr_name: str | None = None,
+    *,
+    company: str | None = None,
 ) -> dict | None:
-    """Resolve a real invoice number to its active Purchase Invoice quota snapshot (or unlinked RR claims)."""
-    bno = (bill_no or "").strip()
-    if not is_real_invoice_no(bno):
+    """A number alone is not a document identity. Require explicit company scope."""
+    if not company or not is_real_invoice_no(bill_no):
         return None
-    pi_name = frappe.db.get_value(
-        "Purchase Invoice",
-        {"bill_no": bno, "docstatus": ["<", 2]},
-        "name",
-    )
-    if pi_name:
-        return get_purchase_invoice_quota_snapshot(pi_name, exclude_rr_name=exclude_rr_name)
-    return None
+    key = (company, bill_no.strip())
+    matches = _invoice_candidates({key})[key]
+    if len(matches) != 1 or matches[0].docstatus != 1:
+        return None
+    return get_purchase_invoice_quota_snapshot(matches[0].name, exclude_rr_name=exclude_rr_name)
 
 
 def lock_purchase_invoices(pi_names: Iterable[str] | str | None) -> list[str]:
@@ -950,6 +989,7 @@ def get_settlement_source_snapshot(
             "occupied_amount": flt(row.get("occupied_amount"), 2),
             "available_amount": flt(row.get("available_amount"), 2),
             "is_overclaimed": bool(row.get("is_overclaimed")),
+            "requires_finance_review": bool(row.get("requires_finance_review")),
             "overclaimed_amount": flt(row.get("overclaimed_amount"), 2),
             "occupancies": list(row.get("occupancies") or []),
             "invoice_type": row.get("invoice_type") or "",
@@ -979,6 +1019,8 @@ def assert_single_company_sources(company: str, snapshot: dict[str, dict]) -> No
                 company, "、".join(invalid)
             )
         )
+    if any(row.get("requires_finance_review") for row in (snapshot or {}).values()):
+        _require_finance_review()
 
 
 def prepare_settlement_sources(
@@ -1137,7 +1179,11 @@ def assert_reimbursement_request_settlement_sources(request) -> None:
     for row in items:
         source_pi = (row.get("source_pi") or "").strip()
         if source_pi:
-            group = (snapshot.get(source_pi) or {}).get("invoice_group") or ""
+            bill = snapshot[source_pi].get("bill_no")
+            number = row.get("invoice_no")
+            if is_real_invoice_no(number) and is_real_invoice_no(bill) and number.strip() != bill.strip():
+                _require_finance_review()
+            group = snapshot[source_pi].get("invoice_group") or ""
             if group:
                 groups[source_pi] = group
             continue
@@ -1176,6 +1222,8 @@ def run_with_deadlock_retry(callback, *, attempts: int = 3, delay: float = 0.2):
 
 
 def _build_quota_conflict_message(snapshot: dict, requested_amount: float | None = None) -> str:
+    if snapshot.get("requires_finance_review"):
+        return _("发票归属不明确，已暂停整算。请财务核对所属公司、发票号码和来源单据。")
     inv_label = snapshot.get("bill_no") or snapshot.get("pi_name") or "-"
     pi_name = snapshot.get("pi_name") or "-"
     occ_text = format_occupancy_summary_lines(snapshot.get("occupancies") or [])
@@ -1211,30 +1259,30 @@ def validate_reimbursement_request_quotas(request) -> None:
     if not items:
         return
 
-    # 1. Auto-link unlinked real invoice numbers to existing active Purchase Invoice
-    for row in items:
-        if not getattr(row, "source_pi", None) and is_real_invoice_no(getattr(row, "invoice_no", None)):
-            bno = row.invoice_no.strip()
-            existing_pi = frappe.db.get_value(
-                "Purchase Invoice",
-                {"bill_no": bno, "docstatus": ["<", 2]},
-                ["name", "company", "docstatus"],
-                as_dict=True,
-            )
-            if existing_pi:
-                if existing_pi.company != request.company:
-                    frappe.throw(
-                        _("发票号【{0}】已在公司【{1}】采购发票【{2}】中登记，不能跨公司报销！").format(
-                            bno, existing_pi.company, existing_pi.name
-                        )
-                    )
-                if int(existing_pi.docstatus or 0) != 1:
-                    frappe.throw(
-                        _("发票号【{0}】对应采购发票【{1}】尚未正式提交生效，无法关联报销！").format(
-                            bno, existing_pi.name
-                        )
-                    )
-                row.source_pi = existing_pi.name
+    if not request.company:
+        _require_finance_review()
+    # Resolve only the current request. Never backfill historical claims.
+    pending = [(row, (request.company, row.invoice_no.strip())) for row in items
+               if not row.get("source_pi") and is_real_invoice_no(row.get("invoice_no"))]
+    candidates = _invoice_candidates({key for _, key in pending}, locked=True)
+    missing_local = sorted({bill for _, (company, bill) in pending if not candidates[(company, bill)]})
+    if missing_local and frappe.db.sql(
+        """SELECT name FROM `tabPurchase Invoice`
+           WHERE company = %(company)s AND bill_no IN %(bills)s AND docstatus < 2
+           ORDER BY name LIMIT 1 FOR UPDATE""",
+        {"company": request.company, "bills": missing_local},
+    ):
+        _require_finance_review()
+    for row, key in pending:
+        matches = candidates[key]
+        if not matches:
+            # Preserve manual entry, but do not use a foreign invoice as its source.
+            continue
+        if len(matches) != 1 or matches[0].docstatus != 1:
+            _require_finance_review()
+        if not frappe.has_permission("Purchase Invoice", "read", doc=matches[0].name):
+            _require_finance_review()
+        row.source_pi = matches[0].name
 
     # 1.5 来源纯度 / 权威发票类型 / 资金轨（提交与保存的最后防线）。
     # 放在自动关联之后，这样真实发票号已经挂到采购发票上，判定才有权威来源。
@@ -1292,6 +1340,10 @@ def validate_reimbursement_request_quotas(request) -> None:
             {"names": list(item_requested.keys())},
             as_dict=True,
         )
+        parents = {pii.name: pii.parent for pii in pii_rows}
+        if any(row.get("source_pi_item") and (not row.get("source_pi")
+               or parents.get(row.source_pi_item) != row.source_pi) for row in items):
+            _require_finance_review()
         for pii in pii_rows:
             snapshot = quota_map.get(pii.parent) or {}
             other_item_occ = flt((snapshot.get("item_occupied") or {}).get(pii.name, 0.0), 2)
@@ -1307,7 +1359,7 @@ def validate_reimbursement_request_quotas(request) -> None:
     # 5. Validate unlinked real invoice numbers (when no Purchase Invoice exists)
     if unlinked_invoice_nos:
         exclude_clause = "AND rr.name != %(exclude_rr)s" if exclude_name else ""
-        params: dict = {"bill_nos": list(unlinked_invoice_nos.keys())}
+        params: dict = {"bill_nos": list(unlinked_invoice_nos.keys()), "company": request.company}
         if exclude_name:
             params["exclude_rr"] = exclude_name
         existing_unlinked = frappe.db.sql(
@@ -1316,10 +1368,11 @@ def validate_reimbursement_request_quotas(request) -> None:
                    SUM(rii.amount) AS occupied_amount
             FROM `tabReimbursement Invoice Item` rii
             INNER JOIN `tabReimbursement Request` rr ON rr.name = rii.parent
-            WHERE rr.docstatus < 2
+            WHERE rr.docstatus < 2 AND rr.company = %(company)s
               {exclude_clause}
               AND TRIM(COALESCE(rii.invoice_no, '')) IN %(bill_nos)s
             GROUP BY rii.invoice_no, rr.name
+            ORDER BY rii.invoice_no, rr.name LIMIT 1 FOR UPDATE
             """,
             params,
             as_dict=True,
@@ -1327,8 +1380,8 @@ def validate_reimbursement_request_quotas(request) -> None:
         if existing_unlinked:
             first = existing_unlinked[0]
             frappe.throw(
-                _("发票号【{0}】已被整算单【{1}】占用（¥{2:,.2f}），禁止重复录入！").format(
-                    first.invoice_no, first.rr_name, flt(first.occupied_amount)
+                _("当前公司已有整算单【{0}】占用该发票号（已占用 ¥{1:,.2f}），已暂停重复录入。请财务核对票号和来源。").format(
+                    first.rr_name, flt(first.occupied_amount)
                 )
             )
 
@@ -1426,6 +1479,8 @@ def get_purchase_invoice_item_candidates(
         invoice = frappe.get_doc("Purchase Invoice", invoice_name)
         invoice.check_permission("read")
         snapshot = quota_map.get(invoice_name)
+        if snapshot and snapshot.get("requires_finance_review"):
+            _require_finance_review()
         if snapshot and snapshot["is_overclaimed"]:
             frappe.throw(_build_quota_conflict_message(snapshot))
 
@@ -2341,29 +2396,15 @@ def find_linked_tax_invoice(
     bill_no: str | None,
     company: str | None,
 ) -> dict | None:
-    """Return the Tax Invoice attached to one Purchase Invoice, if any."""
-    if not frappe.db.table_exists("Tax Invoice"):
+    """Resolve one invoice with the same precedence as the batched quota lookup."""
+    if not company or not pi_name:
         return None
-    fields = ["name", "invoice_no", "invoice_type", "company"]
-    if pi_name:
-        ti_row = frappe.db.get_value(
-            "Tax Invoice",
-            {"matched_purchase_invoice": pi_name},
-            fields,
-            as_dict=True,
-        )
-        if ti_row:
-            return dict(ti_row)
-    if is_real_invoice_no(bill_no):
-        ti_row = frappe.db.get_value(
-            "Tax Invoice",
-            {"invoice_no": (bill_no or "").strip(), "company": company},
-            fields,
-            as_dict=True,
-        )
-        if ti_row:
-            return dict(ti_row)
-    return None
+    rows = [{"name": pi_name, "company": company, "bill_no": bill_no}]
+    conflicts = set()
+    result = _load_linked_tax_invoices(rows, conflicts=conflicts)
+    if conflicts:
+        _require_finance_review()
+    return result.get(pi_name)
 
 
 def ensure_reimbursement_request_for_purchase_invoices(

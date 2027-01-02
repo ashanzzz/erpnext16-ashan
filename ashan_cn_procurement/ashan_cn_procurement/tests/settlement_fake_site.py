@@ -397,6 +397,14 @@ class FakeSite:
 
     def purchase_invoice_rows(self, params):
         table = self._data("purchase_invoices")
+        if isinstance(params, dict) and "bills" in params:
+            return [Row(name=row["name"]) for row in table.values()
+                    if row["company"] == params["company"] and row["bill_no"] in params["bills"]
+                    and row["docstatus"] < 2][:1]
+        if isinstance(params, dict) and "candidate_bills" in params:
+            return [Row(dict(row)) for row in table.values()
+                    if row["bill_no"] in params["candidate_bills"] and row["docstatus"] < 2
+                    and row["company"] in params["candidate_companies"]]
         return [
             Row(dict(table[name]))
             for name in self._names_param(params)
@@ -418,7 +426,11 @@ class FakeSite:
         rows = []
         for item in self._data("reimbursement_items"):
             rr = requests.get(item["parent"]) or {}
-            if not rr or item["source_pi"] not in names:
+            by_number = (not item["source_pi"] and isinstance(params, dict)
+                         and (item["invoice_no"] or "").strip() in params.get("bill_nos", []))
+            if not rr or (item["source_pi"] not in names and not by_number):
+                continue
+            if params.get("company") and rr.get("company") != params["company"]:
                 continue
             if _cint(rr.get("docstatus")) >= 2:
                 continue
@@ -442,6 +454,7 @@ class FakeSite:
                         "source_pi_item": item["source_pi_item"],
                         "invoice_no": item["invoice_no"],
                         "amount": _flt(item["amount"], 2),
+                        "occupied_amount": _flt(item["amount"], 2),
                     }
                 )
             )
