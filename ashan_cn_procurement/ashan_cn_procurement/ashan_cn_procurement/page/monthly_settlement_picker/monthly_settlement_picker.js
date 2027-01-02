@@ -130,7 +130,7 @@ class MonthlySettlementPicker {
                     </div>
                     <div class="picker-btn-group">
                         <button type="button" class="picker-btn-secondary monthly-selection ashan-hidden" id="monthly-clear-sel-btn">清空选择</button>
-                        <button type="button" class="picker-btn-secondary ashan-hidden" id="monthly-open-invoices">查看采购发票</button>
+                        <button type="button" class="picker-btn-secondary ashan-hidden" id="monthly-open-invoices">前往发票登记</button>
                         <button type="button" class="picker-btn-primary ashan-hidden" id="monthly-open-create-modal-btn">补录月结采购</button>
                     </div>
                 </div>

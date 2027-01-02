@@ -677,6 +677,7 @@
 }
 [data-workbench="monthly-settlement"] .monthly-filters .picker-filter-group { min-width: 0; max-width: 100%; }
 [data-workbench="monthly-settlement"] .monthly-filters input { min-width: 0; max-width: 11rem; }
+[data-workbench="monthly-settlement"] .monthly-filters .picker-filter-group:has(#monthly-day) { flex-basis: 13rem; }
 [data-workbench="monthly-settlement"] .monthly-filters label { margin: 0; }
 [data-workbench="monthly-settlement"] #monthly-reset[hidden] { display: none; }
 #monthly-check-result:not(:empty) { margin-block: var(--ashan-space-2); max-height: 22vh; overflow: auto; overflow-wrap: anywhere; }
