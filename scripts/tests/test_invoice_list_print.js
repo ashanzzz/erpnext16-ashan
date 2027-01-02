@@ -81,3 +81,16 @@ test('PI01 keeps submitted settlement, outstanding balance and visible payment i
     assert.equal(wb.rows.length, 0);
     assert.equal(wb._rowMap.size, 0);
 });
+
+test('RR02 shows review instead of a successful settlement and retains the unpaid amount in the list', () => {
+    const {wb, calls, message, prints} = setup();
+    const row = {...message.rows[0], outstanding_amount: 0.25, has_submitted_rr: true,
+        settlement_status_label: '待财务核对', requires_finance_review: true, can_settle: false};
+    calls[0].callback({message: {...message, rows: [row]}});
+    const html = wb.build_row_html(row);
+    assert.match(html, /ashan-status-amber/);
+    assert.match(html, /待财务核对<br>未付 0[.]25/);
+    assert.doesNotMatch(html, /pic-btn-settle-pi|pic-row-check|ashan-status-green/);
+    wb.print_filtered_invoice_list();
+    assert.match(prints[0].html, /待财务核对/);
+});

@@ -390,7 +390,10 @@ def get_monthly_purchase_invoices(
         linked_rrs = rr_map.get(pi_name) or []
         snap = quota_map.get(pi_name) or {}
 
-        is_settled = pi_name in occupied
+        review = bool(snap.get("requires_finance_review"))
+        if review and ti and ti.get("name") != snap.get("tax_invoice"):
+            ti = None
+        is_settled = pi_name in occupied or bool(snap.get("occupancies"))
         has_submitted_rr = any(cint(x.get("docstatus")) == 1 for x in linked_rrs)
         rii_inv_type = next(
             (str(r.get("rii_invoice_type") or "").strip() for r in linked_rrs if str(r.get("rii_invoice_type") or "").strip()),
@@ -454,7 +457,8 @@ def get_monthly_purchase_invoices(
             "payment_mode": pay_mode,
             "is_settled": is_settled,
             "has_submitted_rr": has_submitted_rr,
-            "settlement_status_label": "已整算" if has_submitted_rr else (
+            "requires_finance_review": review,
+            "settlement_status_label": "待财务核对" if review else "已整算" if has_submitted_rr else (
                 "整算草稿" if linked_rrs else ("已关联" if is_settled else "待整算")
             ),
             "linked_rr_names": [r["rr_name"] for r in linked_rrs],
@@ -463,7 +467,7 @@ def get_monthly_purchase_invoices(
             "linked_pe_names": pe_info.get("payment_entries") or [],
             "linked_tax_invoice": ti.get("name") if ti else "",
             "invoice_pdf": (ti.get("invoice_pdf") or "") if ti else "",
-            "can_settle": bool(can_create_rr and not is_settled and flt(pi.get("outstanding_amount")) > 0.0001 and available_amt > 0.01),
+            "can_settle": bool(can_create_rr and not review and not is_settled and flt(pi.get("outstanding_amount")) > 0.0001 and available_amt > 0.01),
         })
 
     # Apply requested UI filters
@@ -493,6 +497,7 @@ def get_monthly_purchase_invoices(
                 str(row["pi_name"] or ""),
                 str(row["bill_no"] or ""),
                 str(row["invoice_type"] or ""),
+                row["settlement_status_label"],
                 str(row["supplier_name"] or ""),
                 str(row["item_summary"] or ""),
                 " ".join(row["linked_rr_names"] or []),

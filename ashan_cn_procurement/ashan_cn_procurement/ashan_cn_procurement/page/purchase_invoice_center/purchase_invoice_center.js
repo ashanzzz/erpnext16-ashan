@@ -597,7 +597,7 @@ class PurchaseInvoiceCenter {
         const compHtml = row.company && AshanUI.formatCompanyShort
             ? AshanUI.formatCompanyShort(row.company).html
             : esc(row.company || "-");
-        const statusCls = row.has_submitted_rr
+        const statusCls = row.requires_finance_review ? "ashan-status-amber" : row.has_submitted_rr
             ? "ashan-status-green"
             : (row.is_settled
                 ? "ashan-status-amber"
@@ -640,7 +640,7 @@ class PurchaseInvoiceCenter {
                 <td class="picker-col-sticky-2 col-w-check ashan-cell-center">${chkHtml}</td>
                 <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">${row.seq}</td>
                 <td class="picker-col-company-sticky col-w-docname pic-col-invno">${piNoHtml}
-                    <small class="pic-mobile-balance">未付 ${balance}</small></td>
+                    <small class="pic-mobile-balance">${row.requires_finance_review ? "待财务核对<br>" : ""}未付 ${balance}</small></td>
                 <td class="col-w-company-short ashan-cell-center">${compHtml}</td>
                 <td class="col-w-invoice-no">${billNoHtml}</td>
                 <td class="col-w-status ashan-cell-center"><span class="ashan-status-badge ${statusCls}">${esc(row.settlement_status_label)}</span></td>
