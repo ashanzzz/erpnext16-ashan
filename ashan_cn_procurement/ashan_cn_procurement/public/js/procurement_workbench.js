@@ -173,7 +173,7 @@ class ProcurementOrderPickerCenter {
         if (companyChanged || this.table_data === null || this.table_data === undefined) {
             this.refresh_all();
         } else {
-            this.load_kpis().then(() => this.render_kpis());
+            this.load_kpis(false).then(() => this.render_kpis());
             this.load_table_data();
         }
     }
@@ -458,7 +458,7 @@ class ProcurementOrderPickerCenter {
             const key = $(this).attr("data-key");
             const is_checked = $(this).is(":checked");
             const row = self.table_data.find((r) => self.get_row_key(r) === key);
-            if (!row) return;
+            if (!row || !self.can_select_row(row)) { this.checked = false; return; }
 
             if (is_checked) {
                 // If in "All" mode and not locked yet, lock to this company
@@ -474,7 +474,7 @@ class ProcurementOrderPickerCenter {
                 }
 
                 const $tr = $(this).closest("tr");
-                const input_qty = flt($tr.find(".picker-input-qty").val()) || row.pending_qty || row.qty || 1;
+                const input_qty = flt($tr.find(".picker-input-qty").val() ?? row.this_qty ?? row.pending_qty ?? row.qty ?? 1);
                 row.this_qty = input_qty;
                 self.selected_map.set(key, row);
                 $tr.addClass("row-selected si-row-checked");
@@ -712,8 +712,29 @@ class ProcurementOrderPickerCenter {
         this.load_table_data();
     }
 
+    reset_fulfilment_rows() {
+        clearTimeout(this._debounce_timer);
+        this._table_request_id = (this._table_request_id || 0) + 1;
+        this.table_data = [];
+        this.selected_map.clear();
+        this.locked_company = null;
+        this.$body.find("#picker-data-table").attr("aria-busy", "true");
+        AshanUI.keyedTable.reconcileBody(this.$body.find("#picker-table-tbody")[0], [], {
+            emptyKey: "loading", emptyHtml: '<tr><td colspan="4" role="status">加载中…</td></tr>',
+        });
+        AshanUI.keyedTable.syncFooter(this.$body.find("#picker-table-tfoot")[0], "loading", "");
+        this.update_action_summary();
+    }
+
     async refresh_all() {
+        if (this.is_fulfilment()) {
+            this.reset_fulfilment_rows();
+            this.kpis = {};
+            this.render_kpis();
+        }
+        const sequence = this._refresh_seq = (this._refresh_seq || 0) + 1;
         await this.load_kpis();
+        if (sequence !== this._refresh_seq) return;
         this.render_kpis();
         this.render_section_banner();
         this.render_filter_bar();
@@ -722,15 +743,18 @@ class ProcurementOrderPickerCenter {
         await this.load_table_data();
     }
 
-    async load_kpis() {
+    async load_kpis(adapt = true) {
+        const company = this.active_company;
+        const sequence = this._kpi_seq = (this._kpi_seq || 0) + 1;
         try {
             const r = await frappe.call({
                 method: "ashan_cn_procurement.services.procurement_picker_service.get_procurement_picker_overview_kpis",
                 args: { company: this.active_company, workbench: this.profile.key },
             });
+            if (sequence !== this._kpi_seq || company !== this.active_company) return;
             if (r && r.message) {
                 this.kpis = r.message.kpis || {};
-                this.auto_adapt_default_match_status();
+                if (adapt) this.auto_adapt_default_match_status();
                 if (window.AshanUI && window.AshanUI.refreshSidebarBadges) {
                     window.AshanUI.refreshSidebarBadges();
                 }
@@ -755,15 +779,15 @@ class ProcurementOrderPickerCenter {
             const sub_text = cfg.sub_label || "";
             const has_pending = num_text > 0;
             const badge_class = has_pending ? "has-pending" : "all-done";
-            const badge_text = has_pending ? `${sub_text} ${num_text}` : "已清空";
+            const badge_text = has_pending ? `${sub_text} ${num_text}` : "";
 
             html += `
-                <div class="picker-tab-item picker-kpi-card ${is_active ? 'active' : ''}" data-stage="${key}">
+                <button type="button" class="picker-tab-item picker-kpi-card ${is_active ? 'active' : ''}" data-stage="${key}" aria-pressed="${is_active}">
                     <div class="picker-tab-left">
                         <span class="picker-tab-item-title picker-kpi-title">${cfg.name}</span>
                     </div>
-                    <span class="picker-tab-badge ${badge_class}">${badge_text}</span>
-                </div>
+                    ${badge_text ? `<span class="picker-tab-badge ${badge_class}">${badge_text}</span>` : ""}
+                </button>
             `;
         });
         $container.html(html);
@@ -771,7 +795,7 @@ class ProcurementOrderPickerCenter {
 
     render_section_banner() {
         const $container = this.$body.find("#picker-section-banner");
-        if (this.allowed_stages.length <= 1) {
+        if (this.allowed_stages.length <= 1 || this.is_fulfilment()) {
             $container.hide().empty();
             return;
         }
@@ -801,6 +825,10 @@ class ProcurementOrderPickerCenter {
         if (!$bar.length) return;
         const stage = this.active_stage;
 
+        const fulfilment = this.is_fulfilment();
+        $bar.toggleClass("picker-filter-bar", !fulfilment).toggleClass("picker-fulfilment-filters", fulfilment);
+        this.$body.find(".picker-page-container").toggleClass("picker-fulfilment", fulfilment);
+        this.$body.find("#picker-action-bar").toggleClass("picker-action-bar", !fulfilment).toggleClass("picker-fulfilment-actions", fulfilment);
         let filters_html = "";
         if (stage === "item_to_mr") {
             const ms = this.filters[stage].match_status || "submitted";
@@ -830,62 +858,28 @@ class ProcurementOrderPickerCenter {
                     <input id="mr-search-item" type="search" class="picker-filter-input" data-filter="item_code" placeholder="编码或名称" value="${frappe.utils.escape_html(this.filters[stage].item_code || '')}">
                 </div>
             `;
-        } else if (stage === "mr_to_po") {
-            const ms = this.filters[stage].match_status || "pending";
+        } else if (fulfilment) {
+            const order = stage === "mr_to_po";
+            const filters = this.filters[stage];
+            const history = filters.match_status === "all";
+            const field = (key, label, type = "search") => `<input type="${type}" class="picker-filter-input form-control"
+                aria-label="${label}" placeholder="${label}" data-filter="${key}" value="${frappe.utils.escape_html(filters[key] || "")}">`;
+            const secondary = order
+                ? [["supplier", history ? "供应商" : "建议供应商全名"], ["from_date", "起始日期", "date"], ["to_date", "截止日期", "date"]]
+                : [["supplier", "供应商"], [history ? "po_name" : "linked_doc", history ? "采购订单号" : "关联入库单号"]];
+            const count = secondary.filter(([key]) => filters[key]).length + Number(Boolean(order && !history && filters.linked_doc));
             filters_html = `
-                <div class="picker-filter-group">
-                    <label>单据范围:</label>
-                    <div class="picker-status-btn-group" data-filter="match_status">
-                        <button type="button" class="picker-status-btn ${ms === 'pending' ? 'active' : ''}" data-value="pending">待采购</button>
-                        <button type="button" class="picker-status-btn ${ms === 'all' ? 'active' : ''}" data-value="all">全部采购单</button>
-                    </div>
+                <div class="picker-status-btn-group" role="group" aria-label="单据范围" data-filter="match_status">
+                    <button type="button" class="picker-status-btn ${history ? "" : "active"}" data-value="pending" aria-pressed="${!history}">${order ? "待采购" : "待入库"}</button>
+                    <button type="button" class="picker-status-btn ${history ? "active" : ""}" data-value="all" aria-pressed="${history}">${order ? "全部采购单" : "全部入库单"}</button>
                 </div>
-                <div class="picker-filter-group">
-                    <label>关联单号/订单号:</label>
-                    <input type="text" class="picker-filter-input" data-filter="linked_doc" placeholder="搜索PO或关联单号..." value="${this.filters[stage].linked_doc || ''}">
-                </div>
-                <div class="picker-filter-group">
-                    <label>物料搜索:</label>
-                    <input type="text" class="picker-filter-input" data-filter="item_code" placeholder="输入编码或名称..." value="${this.filters[stage].item_code || ''}">
-                </div>
-                <div class="picker-filter-group">
-                    <label>建议供应商:</label>
-                    <input type="text" class="picker-filter-input" data-filter="supplier" placeholder="供应商名称..." value="${this.filters[stage].supplier || ''}">
-                </div>
-                <div class="picker-filter-group">
-                    <label>申请日期:</label>
-                    <input type="date" class="picker-filter-input" data-filter="from_date" value="${this.filters[stage].from_date || ''}">
-                    <span>至</span>
-                    <input type="date" class="picker-filter-input" data-filter="to_date" value="${this.filters[stage].to_date || ''}">
-                </div>
-            `;
-        } else if (stage === "po_to_pr") {
-            const ms = this.filters[stage].match_status || "pending";
-            filters_html = `
-                <div class="picker-filter-group">
-                    <label>入库状态:</label>
-                    <div class="picker-status-btn-group" data-filter="match_status">
-                        <button type="button" class="picker-status-btn ${ms === 'pending' ? 'active' : ''}" data-value="pending">待入库</button>
-                        <button type="button" class="picker-status-btn ${ms === 'all' ? 'active' : ''}" data-value="all">全部入库单</button>
-                    </div>
-                </div>
-                <div class="picker-filter-group">
-                    <label>关联入库单:</label>
-                    <input type="text" class="picker-filter-input" data-filter="linked_doc" placeholder="搜索关联PR单号..." value="${this.filters[stage].linked_doc || ''}">
-                </div>
-                <div class="picker-filter-group">
-                    <label>供应商:</label>
-                    <input type="text" class="picker-filter-input" data-filter="supplier" placeholder="搜索供应商..." value="${this.filters[stage].supplier || ''}">
-                </div>
-                <div class="picker-filter-group">
-                    <label>采购订单号:</label>
-                    <input type="text" class="picker-filter-input" data-filter="po_name" placeholder="PO-..." value="${this.filters[stage].po_name || ''}">
-                </div>
-                <div class="picker-filter-group">
-                    <label>物料搜索:</label>
-                    <input type="text" class="picker-filter-input" data-filter="item_code" placeholder="输入编码或名称..." value="${this.filters[stage].item_code || ''}">
-                </div>
-            `;
+                ${order ? (history ? field("linked_doc", "订单或关联单号") : field("mr_name", "申请单号")) : (history ? field("pr_name", "入库单号") : field("po_name", "采购订单号"))}
+                ${field("item_code", "物料编码或名称")}
+                <details class="picker-more-filters" ${count ? "open" : ""}>
+                    <summary>更多筛选</summary>
+                    <div>${secondary.map(args => field(...args)).join("")}${order && !history ? field("linked_doc", "关联采购订单号") : ""}</div>
+                </details>
+                <button type="button" class="btn btn-default" data-clear-fulfilment>清除筛选</button>`;
         } else if (stage === "pr_to_pi") {
             const ms = this.filters[stage].match_status || "pending";
             const srcType = this.filters[stage].source_type || "all";
@@ -980,12 +974,31 @@ class ProcurementOrderPickerCenter {
         $bar.html(filters_html);
 
         const self = this;
+        const showClear = () => $bar.find("[data-clear-fulfilment]").prop("hidden",
+            !$bar.find(".picker-filter-input").toArray().some(input => input.value));
+        if (fulfilment) {
+            showClear();
+            $bar.find("details").on("toggle", () => self.adjust_table_viewport_height());
+            $bar.find("[data-clear-fulfilment]").on("click", () => {
+                $bar.find(".picker-filter-input").each((_, input) => {
+                    self.filters[stage][input.dataset.filter] = "";
+                    input.value = "";
+                }).first().trigger("focus");
+                showClear();
+                self.load_table_data();
+            });
+        }
         $bar.find(".picker-filter-input").on("change input", function () {
             const key = $(this).attr("data-filter");
             if (stage === "item_to_mr") {
                 if (self.filters[stage][key] === this.value) return;
                 if (self.selected_map.size) self.clear_selection();
                 self._table_request_id = (self._table_request_id || 0) + 1;
+            }
+            if (fulfilment) {
+                if ((self.filters[stage][key] || "") === this.value) return;
+                self.reset_fulfilment_rows();
+                showClear();
             }
             self.filters[stage][key] = this.value;
             self.debounce_reload();
@@ -1005,6 +1018,17 @@ class ProcurementOrderPickerCenter {
             const $group = $(this).closest(".picker-status-btn-group");
             const key = $group.attr("data-filter") || "match_status";
             const val = $(this).attr("data-value");
+            if (fulfilment) {
+                if (self.filters[stage].match_status === val) return;
+                const prev = self.filters[stage];
+                self.filters[stage] = { match_status: val, _user_selected_match_status: true,
+                    request_scope: prev.request_scope, item_code: prev.item_code || "" };
+                self.render_filter_bar();
+                $bar.find("[data-value=" + val + "]").trigger("focus");
+                self.render_table_header();
+                self.load_table_data();
+                return;
+            }
             $group.find(".picker-status-btn").removeClass("active");
             $(this).addClass("active");
             self.filters[stage][key] = val;
@@ -1064,14 +1088,20 @@ class ProcurementOrderPickerCenter {
         return row[lines] == null ? "—" : `${Number(row[lines])} 项`;
     }
 
+    is_fulfilment() {
+        return ["mr_to_po", "po_to_pr"].includes(this.active_stage);
+    }
+
     async load_table_data() {
         const stage = this.active_stage;
+        const fulfilment = this.is_fulfilment();
+        if (fulfilment) this.reset_fulfilment_rows();
         const mode = this.view_modes[stage] || "doc";
         const request_id = (this._table_request_id || 0) + 1;
         this._table_request_id = request_id;
         const requestList = stage === "item_to_mr" || (stage === "mr_to_po" && this.filters[stage].match_status !== "all");
         if (!requestList) this.render_request_scope(null);
-        if (requestList) {
+        if (requestList && !fulfilment) {
             this.table_data = [];
             this.selected_map.clear();
             this.locked_company = null;
@@ -1118,7 +1148,7 @@ class ProcurementOrderPickerCenter {
                 },
             });
             if (request_id !== this._table_request_id) return;
-            if (requestList && !Array.isArray(r?.message?.rows)) throw new Error("申请列表加载失败");
+            if ((requestList || fulfilment) && !Array.isArray(r?.message?.rows)) throw new Error("申请列表加载失败");
             if (r && r.message) {
                 if (requestList) this.render_request_scope(r.message);
                 this.table_data = r.message.rows || [];
@@ -1136,7 +1166,7 @@ class ProcurementOrderPickerCenter {
             }
         } catch (e) {
             if (request_id !== this._table_request_id) return;
-            if (!requestList) console.error("Failed to load picker rows", e);
+            if (!requestList && !fulfilment) console.error("Failed to load picker rows", e);
             else this.$body.find("#picker-table-tbody").html(`<tr><td colspan="${this.$body.find("#picker-table-thead th").length}" class="ashan-empty-cell">加载失败 <button type="button" class="btn btn-default" data-retry-request>重试</button></td></tr>`);
         } finally {
             if (request_id === this._table_request_id) this.$body.find("#picker-data-table").attr("aria-busy", "false");
@@ -1278,15 +1308,15 @@ class ProcurementOrderPickerCenter {
             } else {
                 if (mode === "doc") {
                     ths += `
-                        <th class="picker-col-docname col-w-docname">单据编号</th>
-                        <th class="picker-col-date col-w-date cell-center">单据日期</th>
+                        <th class="picker-col-docname col-w-docname">申请单号</th>
                         <th class="picker-col-status col-w-status cell-center">单据状态</th>
-                        <th class="picker-col-supplier col-w-supplier">供应商</th>
-                        <th class="picker-col-dept">所属部门</th>
-                        <th class="picker-col-doc-details col-w-fluid">单据明细</th>
-                        <th class="picker-col-item-count col-w-item-count cell-center">物料项数</th>
-                        <th class="picker-col-qty-val col-w-qty cell-right">总数量</th>
+                        <th class="picker-col-qty-val col-w-qty cell-right">待采购</th>
                         <th class="picker-col-money col-w-money cell-right">预估金额</th>
+                        <th class="picker-col-doc-details col-w-fluid">单据明细</th>
+                        <th class="picker-col-supplier col-w-supplier">建议供应商</th>
+                        <th class="picker-col-date col-w-date cell-center">单据日期</th>
+                        <th class="picker-col-dept">所属部门</th>
+                        <th class="picker-col-item-count col-w-item-count cell-center">待采项数</th>
                         <th class="picker-col-linked-doc col-w-linked-doc">关联采购订单</th>
                         <th class="picker-col-user col-w-user text-center">制单人</th>
                     `;
@@ -1354,15 +1384,15 @@ class ProcurementOrderPickerCenter {
             } else {
                 if (mode === "doc") {
                     ths += `
-                        <th class="picker-col-docname col-w-docname">单据编号</th>
-                        <th class="picker-col-date col-w-date cell-center">单据日期</th>
+                        <th class="picker-col-docname col-w-docname">采购订单号</th>
                         <th class="picker-col-status col-w-status cell-center">单据状态</th>
-                        <th class="picker-col-supplier col-w-supplier">供应商</th>
-                        <th class="picker-col-warehouse">收货仓库</th>
-                        <th class="picker-col-doc-details col-w-fluid">单据明细</th>
-                        <th class="picker-col-item-count col-w-item-count cell-center">待收项数</th>
-                        <th class="picker-col-qty-val col-w-qty cell-right">待收总数</th>
+                        <th class="picker-col-qty-val col-w-qty cell-right">待收货</th>
                         <th class="picker-col-money col-w-money cell-right">待收金额</th>
+                        <th class="picker-col-doc-details col-w-fluid">单据明细</th>
+                        <th class="picker-col-supplier col-w-supplier">供应商</th>
+                        <th class="picker-col-date col-w-date cell-center">单据日期</th>
+                        <th class="picker-col-warehouse">收货仓库</th>
+                        <th class="picker-col-item-count col-w-item-count cell-center">待收项数</th>
                         <th class="picker-col-money col-w-money cell-right">单据总额</th>
                         <th class="picker-col-linked-doc col-w-linked-doc">关联入库单</th>
                         <th class="picker-col-user col-w-user text-center">制单人</th>
@@ -1616,7 +1646,7 @@ class ProcurementOrderPickerCenter {
         const col_span = this.$body.find("#picker-table-thead th").length || 10;
         const request = this.active_stage === "item_to_mr";
         const filtered = request && this.has_request_filters();
-        const empty_title = request
+        const empty_title = this.is_fulfilment() ? "暂无匹配单据" : request
             ? (filtered ? "没有匹配的申请" : "暂无物料申请")
             : "暂无符合条件的单据记录";
         const empty_html = `
@@ -1624,7 +1654,7 @@ class ProcurementOrderPickerCenter {
                 <td colspan="${col_span}" class="si-empty-box picker-empty-box ashan-empty-cell">
                     <div class="ashan-empty-state-inner">
                         <div class="si-empty-title">${empty_title}</div>
-                        ${request ? "" : '<div class="si-empty-desc">请检查公司范围和筛选条件</div>'}
+                        ${request || this.is_fulfilment() ? "" : '<div class="si-empty-desc">请检查公司范围和筛选条件</div>'}
                     </div>
                 </td>
             </tr>
@@ -1689,18 +1719,9 @@ class ProcurementOrderPickerCenter {
             const is_selected = this.selected_map.has(key);
             const is_hidden_by_lock = this.locked_company && r.company !== this.locked_company;
 
-            let is_completed = false;
-            if (stage === "mr_to_po" || stage === "po_to_pr" || stage === "pr_to_pi") {
-                is_completed = flt(r.pending_qty) <= 0.0001;
-            } else if (stage === "pi_to_rr") {
-                is_completed = flt(r.net_available_amount) <= 0.0001;
-            } else if (stage === "pi_to_pay") {
-                is_completed = flt(r.outstanding_amount) <= 0.0001;
-            }
-
-            const checkbox_attr = is_completed || !can_process
-                ? `disabled title="该单据及明细已全部处理完成"`
-                : `${is_selected ? 'checked' : ''}`;
+            const is_completed = can_process && !this.can_select_row(r);
+            const checkbox_attr = can_process && !is_completed
+                ? (is_selected ? "checked" : "") : 'disabled title="当前不可选择"';
 
             const primary_doc = {
                 item_to_mr: { doctype: "Material Request", name: r.mr_name },
@@ -1830,17 +1851,18 @@ class ProcurementOrderPickerCenter {
                             ? r.custom_pending_doc_details
                             : (r.custom_doc_details || "");
                         tr_html += `
-                            <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Material Request" data-name="${r.mr_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.mr_name)}</span></td>
-                            <td class="picker-col-date">${r.transaction_date || "-"}</td>
+                            <td class="picker-col-docname"><a class="picker-source-docname picker-doc-clickable-link" href="/desk/material-request/${encodeURIComponent(r.mr_name)}" data-doctype="Material Request" data-name="${frappe.utils.escape_html(r.mr_name)}">${frappe.utils.escape_html(r.mr_name)}</a>
+                                <small class="picker-compact-balance">待采 ${this.request_balance(r, "pending_qty", "pending_item_count")}</small></td>
                             <td class="picker-col-status">${status_badge}</td>
-                            ${render_supplier_cell(r.supplier)}
-                            <td class="picker-col-dept">${frappe.utils.escape_html(r.department || "-")}</td>
-                            ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
-                            <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || r.item_count || 0}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${this.request_balance(r, "pending_qty", "pending_item_count")}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.estimated_amount)}</strong></td>
+                            ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
+                            ${render_supplier_cell(r.supplier)}
+                            <td class="picker-col-date">${r.transaction_date || "-"}</td>
+                            <td class="picker-col-dept">${frappe.utils.escape_html(r.department || "-")}</td>
+                            <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count ?? r.item_count ?? 0}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_po_names, "purchase-order")}</td>
-                            <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
+                            <td class="picker-col-user text-center text-xs">${frappe.utils.escape_html(AshanUI.formatUser(r.owner) || "-")}</td>
                         `;
                     } else {
                         tr_html += `
@@ -1909,18 +1931,19 @@ class ProcurementOrderPickerCenter {
                     if (mode === "doc") {
                         const status_badge = this.format_doc_status("Purchase Order", r.status, r.docstatus, r);
                         tr_html += `
-                            <td class="picker-col-docname"><span class="picker-source-docname picker-doc-clickable-link" data-doctype="Purchase Order" data-name="${r.po_name}" title="点击查看详情与操作">${frappe.utils.escape_html(r.po_name)}</span></td>
-                            <td class="picker-col-date">${r.po_date || "-"}</td>
+                            <td class="picker-col-docname"><a class="picker-source-docname picker-doc-clickable-link" href="/desk/purchase-order/${encodeURIComponent(r.po_name)}" data-doctype="Purchase Order" data-name="${frappe.utils.escape_html(r.po_name)}">${frappe.utils.escape_html(r.po_name)}</a>
+                                <small class="picker-compact-balance">待收 ${this.request_balance(r, "pending_qty", "pending_item_count")}</small></td>
                             <td class="picker-col-status">${status_badge}</td>
-                            ${render_supplier_cell(r.supplier, true)}
-                            <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
-                            ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
-                            <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || 0}</td>
                             <td class="picker-col-qty-val picker-qty-cell"><strong>${this.request_balance(r, "pending_qty", "pending_item_count")}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">${this.fmt_money(r.pending_amount)}</td>
+                            ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
+                            ${render_supplier_cell(r.supplier, true)}
+                            <td class="picker-col-date">${r.po_date || "-"}</td>
+                            <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
+                            <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || 0}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.grand_total)}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_pr_names, "purchase-receipt")}</td>
-                            <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
+                            <td class="picker-col-user text-center text-xs">${frappe.utils.escape_html(AshanUI.formatUser(r.owner) || "-")}</td>
                         `;
                     } else {
                         const status_badge = this.format_doc_status("Purchase Order", r.status, r.docstatus, r);
@@ -2385,12 +2408,10 @@ class ProcurementOrderPickerCenter {
             } else {
                 if (mode === "doc") {
                     foot_html += `
-                        <td colspan="5"></td>
-                        <td></td>
-                        <td class="picker-qty-cell"></td>
+                        <td colspan="2"></td>
                         <td class="picker-qty-cell">${pendingTotal(total_qty)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
-                        <td colspan="2"></td>
+                        <td colspan="7"></td>
                     `;
                 } else {
                     foot_html += `
@@ -2427,9 +2448,10 @@ class ProcurementOrderPickerCenter {
             } else {
                 if (mode === "doc") {
                     foot_html += `
-                        <td colspan="7"></td>
+                        <td colspan="2"></td>
                         <td class="picker-qty-cell"><strong>${pendingTotal(total_qty)}</strong></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
+                        <td colspan="5"></td>
                         <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(total_grand)}</strong></td>
                         <td colspan="2"></td>
                     `;
@@ -2572,7 +2594,7 @@ class ProcurementOrderPickerCenter {
     }
 
     update_company_lock_ui(is_locking = false) {
-        if (is_locking && this.locked_company && this.active_company === "All") {
+        if (is_locking && !this.is_fulfilment() && this.locked_company && this.active_company === "All") {
             frappe.show_alert({
                 message: __("已按【{0}】锁定选单生单范围（已自动隐藏其他公司明细，取消勾选后恢复全量视图）", [frappe.utils.escape_html(this.locked_company)]),
                 indicator: "orange"
@@ -2619,7 +2641,7 @@ class ProcurementOrderPickerCenter {
         let total_sel_amt = 0;
         this.selected_map.forEach((item) => {
             const rate = flt(item.rate);
-            const qty = flt(item.this_qty || item.pending_qty || 1);
+            const qty = flt(item.this_qty ?? item.pending_qty ?? 1);
             if (item.net_available_amount !== undefined) {
                 total_sel_amt += flt(item.net_available_amount);
             } else if (item.estimated_amount !== undefined && mode === "doc") {
@@ -2683,6 +2705,28 @@ class ProcurementOrderPickerCenter {
 
         const count_unit = mode === "doc" ? "单" : "行";
         const is_all_view = this.filters[stage]?.match_status === "all";
+        if (this.is_fulfilment()) {
+            const selected = Array.from(this.selected_map.values());
+            const names = new Set(selected.map(row => stage === "mr_to_po" ? row.mr_name : row.po_name));
+            const company = this.locked_company || this.active_company;
+            const shortName = company && company !== "All" ? AshanUI.formatCompanyShort(company).shortName : "";
+            const canSelect = !is_all_view && this.table_data?.some(row => this.can_select_row(row));
+            const multiCompany = canSelect && !this.locked_company && this.active_company === "All" &&
+                new Set(this.table_data.filter(row => this.can_select_row(row)).map(row => row.company)).size > 1;
+            const summary = sel_count ? `<span role="status">${frappe.utils.escape_html(shortName)}　已选 ${names.size} 单${mode === "detail" ? ` · ${sel_count} 行` : ""}　${this.fmt_money(total_sel_amt)}</span>` : "";
+            $bar.html(`<div class="picker-summary-text">${view_switch_html}${summary}</div>
+                <div class="picker-btn-group">
+                    ${canSelect && !multiCompany ? '<button type="button" class="picker-btn-secondary" id="picker-select-all-btn">全选本页</button>' : ""}
+                    ${sel_count ? '<button type="button" class="picker-btn-secondary" id="picker-clear-sel-btn">清空选择</button>' : ""}
+                    ${sel_count && this.is_manager ? '<button type="button" class="picker-btn-secondary picker-btn-delete-action" id="picker-batch-delete-btn">删除所选</button>' : ""}
+                    <button type="button" class="picker-btn-secondary" id="picker-refresh-btn">刷新</button>
+                    ${sel_count && !is_all_view ? `<button type="button" class="picker-btn-primary" id="picker-submit-btn">${stage === "mr_to_po" ? "核对采购订单" : "核对收货"}</button>` : ""}
+                </div>`);
+            this.sync_table_layout_controls();
+            this.update_header_checkbox_state();
+            this.adjust_table_viewport_height();
+            return;
+        }
         const delete_btn_text = (stage === "item_to_mr") ? "删除单据" : (is_all_view ? "删除单据" : "删除单据/草稿");
         const delete_button = this.is_manager
             ? `<button class="picker-btn-secondary picker-btn-delete-action" id="picker-batch-delete-btn" ${sel_count === 0 ? 'disabled' : ''} title="删除所选单据（包含下级关联的连带逆序级联删除）">${delete_btn_text}</button>`
@@ -2729,13 +2773,31 @@ class ProcurementOrderPickerCenter {
         }
     }
 
+    can_select_row(row) {
+        if (!this.can_process_active_stage() || !this.get_row_key(row)) return false;
+        if (this.active_company !== "All" && row.company !== this.active_company) return false;
+        if (this.is_fulfilment()) {
+            if (this.filters[this.active_stage].match_status === "all") return false;
+            if (!row.company || (row.docstatus != null && Number(row.docstatus) !== 1)) return false;
+            if (["Stopped", "Closed", "Completed", "Cancelled"].includes(row.status)) return false;
+            return flt(row.pending_qty) > 0.0001 || Number(row.pending_item_count) > 0;
+        }
+        if (this.active_stage === "pr_to_pi") return flt(row.pending_qty) > 0.0001;
+        if (this.active_stage === "pi_to_rr") return flt(row.net_available_amount) > 0.0001;
+        if (this.active_stage === "pi_to_pay") return flt(row.outstanding_amount) > 0.0001;
+        return true;
+    }
+
     update_header_checkbox_state() {
         const $hdr_cb = this.$body.find("#picker-select-all-header");
         if (!$hdr_cb.length) return;
-        const visible_rows = (this.table_data || []).filter(r => !this.locked_company || r.company === this.locked_company);
+        const visible_rows = (this.table_data || []).filter(r => this.can_select_row(r) && (!this.locked_company || r.company === this.locked_company));
         const total_visible = visible_rows.length;
-        const sel_count = this.selected_map.size;
+        const sel_count = visible_rows.filter(row => this.selected_map.has(this.get_row_key(row))).length;
         const el = $hdr_cb[0];
+        const mixed = this.is_fulfilment() && new Set(visible_rows.map(row => row.company)).size > 1;
+        el.disabled = !total_visible || mixed;
+        el.title = mixed ? "先勾选一张单据以确定公司" : "全选或取消全选当前页";
 
         if (total_visible > 0 && sel_count >= total_visible) {
             el.checked = true;
@@ -2751,16 +2813,19 @@ class ProcurementOrderPickerCenter {
 
     select_all_visible() {
         const self = this;
+        const eligible = (this.table_data || []).filter(row => this.can_select_row(row));
+        if (!eligible.length) return;
+        if (this.is_fulfilment() && !this.locked_company && new Set(eligible.map(row => row.company)).size > 1) return;
 
         if (this.active_company === "All" && !this.locked_company) {
-            const first_visible = this.table_data.find((r) => !self.locked_company || r.company === self.locked_company);
+            const first_visible = eligible.find((r) => !self.locked_company || r.company === self.locked_company);
             if (first_visible) {
                 this.locked_company = first_visible.company;
                 this.update_company_lock_ui(true);
             }
         }
 
-        this.table_data.forEach((r) => {
+        eligible.forEach((r) => {
             if (self.locked_company && r.company !== self.locked_company) return;
             const key = self.get_row_key(r);
             self.selected_map.set(key, r);
@@ -3444,6 +3509,11 @@ class ProcurementOrderPickerCenter {
         }
 
         const target_comp = this.locked_company || (this.active_company !== "All" ? this.active_company : selected_items[0].company);
+        if (this.is_fulfilment() && selected_items.some(row => row.company !== target_comp || !this.can_select_row(row))) {
+            this.clear_selection();
+            frappe.msgprint(__("所选单据已变化，请重新选择。"));
+            return;
+        }
 
         if (stage === "mr_to_po") {
             await this.open_create_po_from_mr_dialog(selected_items, target_comp);
@@ -5842,6 +5912,7 @@ class ProcurementOrderPickerCenter {
 
     async open_create_po_from_mr_dialog(selected_items, target_comp, source_doc = null) {
         const self = this;
+        const version = this._table_request_id;
         if (!selected_items || !selected_items.length) return;
 
         const ws = AshanUI.workspaceDrawer;
@@ -5890,10 +5961,21 @@ class ProcurementOrderPickerCenter {
                 });
                 fetched_items = (res && res.message && (res.message.rows || res.message.items)) || [];
             } catch (e) {
-                console.error("Failed to fetch pending MR items", e);
+                if (ws.isCurrentSeq(opened.seq)) {
+                    ws.close();
+                    frappe.msgprint(__("明细加载失败，请重新选择。"));
+                }
+                return;
             }
         }
         if (!ws.isCurrentSeq(opened.seq)) return;
+        const returned = new Set(fetched_items.map(row => row.mr_name));
+        if (this._table_request_id !== version || doc_mr_names.some(name => !returned.has(name)) ||
+            fetched_items.some(row => row.company !== target_comp || !doc_mr_names.includes(row.mr_name))) {
+            ws.close();
+            frappe.msgprint(__("所选申请已变化，请刷新后重新选择。"));
+            return;
+        }
 
         const expanded_items = [...direct_items, ...fetched_items];
 
@@ -5908,7 +5990,8 @@ class ProcurementOrderPickerCenter {
         }
 
         const sup_override = this.$body.find("#picker-opt-supplier").val() || "";
-        const default_supplier = sup_override || expanded_items[0].supplier || "";
+        const suppliers = new Set(expanded_items.map(row => row.supplier || ""));
+        const default_supplier = sup_override || (suppliers.size === 1 ? expanded_items[0].supplier : "");
         const default_schedule_date = (expanded_items[0].schedule_date ? expanded_items[0].schedule_date.split(" ")[0] : null)
             || (typeof frappe !== "undefined" && frappe.datetime && frappe.datetime.add_months ? frappe.datetime.add_months(frappe.datetime.nowdate(), 1) : "");
         const todayStr = (window.AshanWorkContext && typeof window.AshanWorkContext.getWorkDate === "function" && window.AshanWorkContext.getWorkDate())
@@ -5929,6 +6012,7 @@ class ProcurementOrderPickerCenter {
             return {
                 mri_name: it.mri_name || it.name,
                 mr_name: it.mr_name || it.parent || "",
+                remaining: flt(it.pending_qty ?? it.qty),
                 item_code: it.item_code || "",
                 item_name: it.item_name || "",
                 spec: it.spec || it.custom_spec_model || it.custom_guige_xinghao || "",
@@ -5986,7 +6070,8 @@ class ProcurementOrderPickerCenter {
                             <input type="checkbox" class="modal-input-is-free" ${is_free ? 'checked' : ''} title="标记此物料为赠品/试样">
                         </td>
                         <td class="ashan-cell-right">
-                            <input type="number" step="any" min="0.0001" class="ashan-cell-input is-number modal-input-qty" value="${row.qty}">
+                            <input type="number" step="any" min="0.0001" class="ashan-cell-input is-number modal-input-qty" value="${row.qty}" max="${row.remaining}" aria-label="订购数量 ${frappe.utils.escape_html(row.uom)}">
+                            <small class="d-block">待采 ${row.remaining} ${frappe.utils.escape_html(row.uom)}</small>
                         </td>
                         <td class="ashan-cell-right">
                             <input type="number" step="any" min="0" class="ashan-cell-input is-number modal-input-rate ${is_free ? 'is-disabled' : ''}" value="${self.fmt_rate_val(row.rate)}" ${is_free ? 'readonly disabled' : ''}>
@@ -6112,6 +6197,10 @@ class ProcurementOrderPickerCenter {
                 return;
             }
 
+            if (self.active_company !== "All" && self.active_company !== target_comp) {
+                frappe.msgprint(__("当前公司已切换，请重新选择申请。"));
+                return;
+            }
             const valid_items = rows_data.filter((r) => (r.item_code || "").trim().length > 0);
             if (!valid_items.length) {
                 frappe.msgprint(__("请至少保留一行有效的物料代码。"));
@@ -6121,7 +6210,10 @@ class ProcurementOrderPickerCenter {
             for (let i = 0; i < valid_items.length; i++) {
                 const item = valid_items[i];
                 const item_qty = flt(item.qty);
-                if (item_qty <= 0) continue;
+                if (item_qty <= 0 || item_qty > item.remaining + 0.0001) {
+                    frappe.msgprint(__("第 {0} 行订购数量须大于零且不超过待采购数量。", [i + 1]));
+                    return;
+                }
                 if (flt(item.rate) < 0 || flt(item.total_amount) < 0) {
                     frappe.msgprint(__("第 {0} 行物料 [{1}] 的单价与总金额不能小于0！", [i + 1, item.item_code]));
                     return;
@@ -6435,12 +6527,13 @@ class ProcurementOrderPickerCenter {
 
     async open_create_pr_from_po_dialog(selected_items, target_comp, source_doc = null) {
         const self = this;
+        const version = this._table_request_id;
         if (!selected_items || !selected_items.length) return;
 
         const ws = AshanUI.workspaceDrawer;
         const opened = ws.isOpen()
             ? ws.update({
-                title: __("新建采购入库单 · 选单创建与明细核算"),
+                title: __("核对收货"),
                 subtitle: __("正在加载所选订单待收货明细..."),
                 loading: true,
                 static: true,
@@ -6448,7 +6541,7 @@ class ProcurementOrderPickerCenter {
                 bumpSeq: true,
             })
             : ws.open({
-                title: __("新建采购入库单 · 选单创建与明细核算"),
+                title: __("核对收货"),
                 subtitle: __("正在加载所选订单待收货明细..."),
                 loading: true,
                 static: true,
@@ -6472,10 +6565,21 @@ class ProcurementOrderPickerCenter {
                 });
                 fetched_items = (res && res.message && (res.message.rows || res.message.items)) || [];
             } catch (e) {
-                console.error("Failed to fetch pending PO items", e);
+                if (ws.isCurrentSeq(opened.seq)) {
+                    ws.close();
+                    frappe.msgprint(__("明细加载失败，请重新选择。"));
+                }
+                return;
             }
         }
         if (!ws.isCurrentSeq(opened.seq)) return;
+        const returned = new Set(fetched_items.map(row => row.po_name));
+        if (this._table_request_id !== version || doc_po_names.some(name => !returned.has(name)) ||
+            fetched_items.some(row => row.company !== target_comp || !doc_po_names.includes(row.po_name))) {
+            ws.close();
+            frappe.msgprint(__("所选订单已变化，请刷新后重新选择。"));
+            return;
+        }
 
         const expanded_items = [...direct_items, ...fetched_items];
 
@@ -6490,8 +6594,10 @@ class ProcurementOrderPickerCenter {
         }
 
         const wh_override = this.$body.find("#picker-opt-warehouse").val() || "";
-        const default_supplier = expanded_items[0].supplier || "";
-        const default_warehouse = wh_override || expanded_items[0].warehouse || "";
+        const suppliers = new Set(expanded_items.map(row => row.supplier || ""));
+        const default_supplier = suppliers.size === 1 ? expanded_items[0].supplier : "";
+        const warehouses = new Set(expanded_items.map(row => row.warehouse || ""));
+        const default_warehouse = wh_override || (warehouses.size === 1 ? expanded_items[0].warehouse : "");
 
         let rows_data = expanded_items.map((it) => {
             const q = flt(it.this_qty || it.pending_qty || it.qty || 1.0);
@@ -6503,9 +6609,12 @@ class ProcurementOrderPickerCenter {
             return {
                 poi_name: it.poi_name || it.name,
                 po_name: it.po_name || it.parent,
+                supplier: it.supplier || "",
+                remaining: flt(it.pending_qty ?? it.qty),
                 item_code: it.item_code || "",
                 item_name: it.item_name || "",
                 spec: it.spec || it.custom_spec_model || it.custom_guige_xinghao || "",
+                uom: it.uom || it.stock_uom || "",
                 qty: q,
                 this_qty: q,
                 rate: r,
@@ -6543,7 +6652,9 @@ class ProcurementOrderPickerCenter {
                 total_tax += tx;
                 grand_total += tot;
             });
-            $wrapper.find("#modal-sum-qty").text(total_qty.toFixed(2));
+            const units = new Set(rows_data.map(row => row.uom));
+            const unit = units.size === 1 ? rows_data[0]?.uom : "";
+            $wrapper.find("#modal-sum-qty").text(unit ? `${total_qty.toFixed(2)} ${unit}` : "—");
             $wrapper.find("#modal-sum-amt").text(this.fmt_money(total_amt));
             $wrapper.find("#modal-sum-tax").text(this.fmt_money(total_tax));
             $wrapper.find("#modal-sum-total").text(this.fmt_money(grand_total));
@@ -6640,13 +6751,15 @@ class ProcurementOrderPickerCenter {
                         </td>
                         <td>
                             <input type="text" class="modal-input-name modal-input-readonly" readonly tabindex="-1" placeholder="物料名称..." value="${frappe.utils.escape_html(r.item_name || '')}">
+                            <small class="d-block">${frappe.utils.escape_html(r.po_name || "")} ${frappe.utils.escape_html(r.supplier)}</small>
                             ${is_free ? '<span class="ashan-free-item-badge">[赠品]</span>' : ''}
                         </td>
                         <td>
                             <input type="text" class="modal-input-spec modal-input-readonly" readonly tabindex="-1" placeholder="规格..." value="${frappe.utils.escape_html(r.spec || '')}">
                         </td>
                         <td>
-                            <input type="number" step="any" min="0.0001" class="modal-input-qty" value="${r.qty}">
+                            <input type="number" step="any" min="0.0001" class="modal-input-qty" value="${r.qty}" max="${r.remaining}" aria-label="实收数量 ${frappe.utils.escape_html(r.uom)}">
+                            <small class="d-block">待收 ${r.remaining} ${frappe.utils.escape_html(r.uom)}</small>
                         </td>
                         <td>
                             ${rate_input_html}
@@ -6678,7 +6791,7 @@ class ProcurementOrderPickerCenter {
         };
 
         const d = AshanUI.workspaceDrawer.createDialogAdapter({
-            title: __("新建采购入库单 · 选单创建与明细核算"),
+            title: __("核对收货"),
             size: "extra-large",
             static: true,
             onBack: source_doc ? () => self.show_doc_detail_modal(source_doc.doctype, source_doc.name) : undefined,
@@ -6692,18 +6805,17 @@ class ProcurementOrderPickerCenter {
                     read_only: 1,
                 },
                 {
-                    fieldtype: "Link",
-                    options: "Supplier",
+                    fieldtype: "Data",
                     fieldname: "supplier",
                     label: __("供应商"),
-                    default: default_supplier,
+                    default: default_supplier || Array.from(suppliers).filter(Boolean).join("、"),
                     read_only: 1,
                 },
                 {
                     fieldtype: "Link",
                     options: "Warehouse",
                     fieldname: "warehouse",
-                    label: __("入库仓库"),
+                    label: warehouses.size > 1 ? __("统一入库仓库") : __("入库仓库"),
                     default: default_warehouse,
                     reqd: 1,
                 },
@@ -6717,12 +6829,12 @@ class ProcurementOrderPickerCenter {
                 {
                     fieldtype: "Check",
                     fieldname: "no_invoice_supplier",
-                    label: __("无票供应商（入库提交后自动生成入库同日、供应商为「无票供应商」的无票发票）"),
+                    label: __("无票供应商（提交入库时同时生成无票发票）"),
                     default: default_supplier === "无票供应商" ? 1 : 0,
                 },
                 {
                     fieldtype: "Section Break",
-                    label: __("入库物料明细与核算 (可确认实收数与金额)"),
+                    label: __("收货明细"),
                 },
                 {
                     fieldtype: "HTML",
@@ -6783,8 +6895,12 @@ class ProcurementOrderPickerCenter {
                     `,
                 },
             ],
-            primary_action_label: __("立即生成并正式提交入库单"),
+            primary_action_label: __("提交入库"),
             primary_action: async () => {
+                if (self.active_company !== "All" && self.active_company !== target_comp) {
+                    frappe.msgprint(__("当前公司已切换，请重新选择订单。"));
+                    return;
+                }
                 const vals = this.validate_and_get_dialog_values(d, [
                     { fieldname: "warehouse", label: "入库仓库" },
                     { fieldname: "posting_date", label: "过账日期" },
@@ -6799,8 +6915,11 @@ class ProcurementOrderPickerCenter {
 
                 for (let i = 0; i < valid_items.length; i++) {
                     const item = valid_items[i];
-                    const item_qty = flt(item.qty || item.this_qty);
-                    if (item_qty <= 0) continue;
+                    const item_qty = flt(item.qty);
+                    if (item_qty <= 0 || item_qty > item.remaining + 0.0001) {
+                        frappe.msgprint(__("第 {0} 行实收数量须大于零且不超过待收数量。", [i + 1]));
+                        return;
+                    }
                     // 赠品免除价格校验
                     if (item.is_free_item) continue;
                     // 非赠品入库单价格必须填写且大于0
