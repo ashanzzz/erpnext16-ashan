@@ -92,7 +92,9 @@ class PurchaseInvoiceCenter {
             this.$wrapper.off(".purchase_invoice_center");
             this.$wrapper.find("#pic-table-head, #tbody-monthly-pi").off(".purchase_invoice_center");
         }
-        $("#pic-print-frame").remove();
+        this._activeRequest = null;
+        this._loadedFilters = null;
+        this._isLoading = false;
         if (this._tableRuntime && typeof this._tableRuntime.destroy === "function") {
             this._tableRuntime.destroy();
         }
@@ -109,11 +111,10 @@ class PurchaseInvoiceCenter {
         this.page.main.empty();
         this.$wrapper = $(`
             <div class="picker-page-container pic-center-wrapper">
-                <div class="picker-top-bar ashan-clean-title-bar">
+                <div class="pic-controls pic-header">
                     <div class="picker-title-group">
                         <h2>
                             <span>采购发票</span>
-                            <span class="ashan-help-badge" tabindex="0" data-tooltip-force="1" data-tooltip-label="月度采购发票中心" data-tooltip="按记账月份汇总采购发票，默认展示本月已整算发票，支持待整算发起、Excel台账导出、清单打印及整算单凭证打印。">?</span>
                         </h2>
                     </div>
                     <div class="pic-top-context-group">
@@ -127,12 +128,12 @@ class PurchaseInvoiceCenter {
                     </div>
                 </div>
 
-                <div class="picker-filter-bar" id="pic-filter-bar">
+                <div class="pic-controls pic-filters" id="pic-filter-bar">
                     <div class="picker-filter-group">
-                        <label>整算状态:</label>
-                        <div class="picker-status-btn-group" id="pic-scope-btn-group">
+
+                        <div class="picker-status-btn-group" id="pic-scope-btn-group" role="group" aria-label="整算范围">
                             <button type="button" class="picker-status-btn active" data-scope="settled">
-                                <span>已整算</span>
+                                <span>已关联整算</span>
                                 <span class="ashan-btn-count-badge" id="pic-count-settled">0</span>
                             </button>
                             <button type="button" class="picker-status-btn" data-scope="unsettled">
@@ -140,13 +141,19 @@ class PurchaseInvoiceCenter {
                                 <span class="ashan-btn-count-badge is-amber" id="pic-count-unsettled">0</span>
                             </button>
                             <button type="button" class="picker-status-btn" data-scope="all">
-                                <span>全部本月</span>
+                                <span>全部</span>
                                 <span class="ashan-btn-count-badge" id="pic-count-all">0</span>
                             </button>
                         </div>
                     </div>
+                    <div class="picker-filter-group pic-filter-search-group">
+                        <input type="text" class="picker-filter-input pic-search-input" id="pic-filter-search" aria-label="搜索单号、供应商或发票项目" placeholder="单号、供应商或发票项目" />
+                    </div>
+                    <details id="pic-more">
+                        <summary>更多筛选</summary>
+                        <div class="pic-controls">
                     <div class="picker-filter-group">
-                        <label>购买方式:</label>
+                        <label>购买方式</label>
                         <div class="picker-status-btn-group" id="pic-purchase-mode-group">
                             <button type="button" class="picker-status-btn active" data-pmode="all">全部</button>
                             <button type="button" class="picker-status-btn" data-pmode="报销">报销</button>
@@ -155,25 +162,24 @@ class PurchaseInvoiceCenter {
                         </div>
                     </div>
                     <div class="picker-filter-group">
-                        <label>支付方式:</label>
+                        <label>付款</label>
                         <div class="picker-status-btn-group" id="pic-payment-mode-group">
                             <button type="button" class="picker-status-btn active" data-paymode="all">全部</button>
                             <button type="button" class="picker-status-btn" data-paymode="现金">现金</button>
                             <button type="button" class="picker-status-btn" data-paymode="电汇">电汇</button>
-                            <button type="button" class="picker-status-btn" data-paymode="未支付">未支付</button>
+                            <button type="button" class="picker-status-btn" data-paymode="有未付余额">有未付余额</button>
                         </div>
                     </div>
-                    <div class="picker-filter-group pic-filter-search-group">
-                        <input type="text" class="picker-filter-input pic-search-input" id="pic-filter-search" placeholder="采购发票号 / 发票号码 / 发票类型 / 供应商 / 发票项目 / 整算单号..." />
-                    </div>
+                        </div>
+                    </details>
                     <div class="picker-filter-group pic-filter-actions">
                         <button type="button" class="picker-btn-secondary" id="pic-btn-reset">重置</button>
                         <button type="button" class="picker-btn-secondary" id="pic-btn-refresh">刷新</button>
                     </div>
                 </div>
 
-                <div class="picker-action-bar">
-                    <div class="picker-summary-text">
+                <div class="pic-controls pic-summary">
+                    <div class="pic-controls">
                         <span>账期: <strong class="picker-summary-highlight" id="pic-period-display">${frappe.utils.escape_html(this.period_month)}</strong></span>
                         <span>共 <strong class="picker-summary-highlight" id="pic-total-cnt">0</strong> 张</span>
                         <span>不含税金额: <strong class="picker-summary-highlight" id="pic-sum-amt">¥ 0.00</strong></span>
@@ -188,7 +194,7 @@ class PurchaseInvoiceCenter {
                             <thead id="pic-table-head"></thead>
                             <tbody id="tbody-monthly-pi">
                                 <tr>
-                                    <td colspan="18" class="picker-empty-box ashan-empty-cell">正在加载采购发票台账...</td>
+                                    <td colspan="20" class="picker-empty-box ashan-empty-cell">正在加载采购发票台账...</td>
                                 </tr>
                             </tbody>
                             <tfoot id="pic-table-foot"></tfoot>
@@ -205,12 +211,7 @@ class PurchaseInvoiceCenter {
             if (!picCaps.create && !picCaps.write) this.$wrapper.find("#pic-btn-batch-settle").hide();
         }
 
-        if (window.AshanUI && typeof AshanUI.bindHoverTooltip === "function") {
-            AshanUI.bindHoverTooltip(this.$wrapper, {
-                selector: ".ashan-help-badge[data-tooltip]",
-                onlyWhenTruncated: false,
-            });
-        }
+        this.$wrapper.find("#pic-more").on("toggle", () => this.sync_scrollbars());
     }
 
     mount_period_selector() {
@@ -246,7 +247,7 @@ class PurchaseInvoiceCenter {
         this._tableRuntime = AshanUI.createTableProfileRuntime({
             name: "purchase_invoice_center",
             bottomMargin: 24,
-            minHeight: 360,
+            minHeight: 200,
             getSelectors: () => ({
                 scrollEl: document.getElementById("pic-main-scroll"),
                 thead: "#pic-table-head",
@@ -260,8 +261,8 @@ class PurchaseInvoiceCenter {
             }),
             buildRowHtml: (row) => self.build_row_html(row),
             getEmptySpec: () => ({
-                key: "pic_empty",
-                html: '<tr><td colspan="18" class="picker-empty-box ashan-empty-cell">本月暂无符合条件的采购发票</td></tr>',
+                key: self._listState || "empty",
+                html: `<tr><td colspan="20" role="status" class="picker-empty-box ashan-empty-cell">${self._listState || "暂无匹配的采购发票"}</td></tr>`,
             }),
             getFooterSpec: (rows) => self.build_footer_spec(rows),
         });
@@ -304,9 +305,9 @@ class PurchaseInvoiceCenter {
 
         this.$wrapper.on("input.purchase_invoice_center", "#pic-filter-search", function () {
             clearTimeout(self._searchTimer);
-            const val = $(this).val() || "";
+            self.filters.search_text = ($(this).val() || "").trim();
             self._searchTimer = setTimeout(() => {
-                self.filters.search_text = val.trim();
+                self._searchTimer = null;
                 self.load_data();
             }, 280);
         });
@@ -315,6 +316,8 @@ class PurchaseInvoiceCenter {
             self.settlement_scope = "settled";
             self.purchase_mode = "all";
             self.payment_mode = "all";
+            clearTimeout(self._searchTimer);
+            self._searchTimer = null;
             self.filters.search_text = "";
             self.selected_pis.clear();
             self.$wrapper.find("#pic-filter-search").val("");
@@ -329,15 +332,8 @@ class PurchaseInvoiceCenter {
         });
 
         this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-export-excel", () => {
-            const params = new URLSearchParams({
-                company: (self.active_company && self.active_company !== "All") ? self.active_company : "",
-                period_month: self.period_month,
-                end_month: self.is_range ? self.end_month : self.period_month,
-                settlement_scope: self.settlement_scope,
-                purchase_mode: self.purchase_mode,
-                payment_mode: self.payment_mode,
-                search_text: self.filters.search_text || "",
-            });
+            if (!self.output_ready()) return;
+            const params = new URLSearchParams(self.current_filters());
             window.open(`${PIC_API.exportExcel}?${params.toString()}`, "_blank", "noopener");
         });
 
@@ -346,6 +342,7 @@ class PurchaseInvoiceCenter {
         });
 
         this.$wrapper.on("click.purchase_invoice_center", "#pic-btn-batch-settle", () => {
+            if (!self.output_ready()) return;
             const names = Array.from(self.selected_pis);
             if (!names.length) {
                 frappe.show_alert({ message: __("请先勾选至少一张待整算采购发票"), indicator: "orange" });
@@ -383,6 +380,10 @@ class PurchaseInvoiceCenter {
             if (piName) self.open_doc_in_drawer("Purchase Invoice", piName);
         });
 
+        $tbody.on("click.purchase_invoice_center", ".pic-link-pe", function (e) {
+            e.stopPropagation();
+            self.open_doc_in_drawer("Payment Entry", this.dataset.pe);
+        });
         $tbody.on("click.purchase_invoice_center", ".pic-link-rr", function (e) {
             e.stopPropagation();
             const rrName = $(this).attr("data-rr") || "";
@@ -434,6 +435,8 @@ class PurchaseInvoiceCenter {
     }
 
     sync_filter_buttons() {
+        const extra = [this.payment_mode, this.purchase_mode].filter(mode => mode !== "all").length;
+        this.$wrapper.find("#pic-more summary").text(extra ? `更多筛选（${extra}）` : "更多筛选");
         this.$wrapper.find("#pic-scope-btn-group .picker-status-btn").removeClass("active");
         this.$wrapper.find(`#pic-scope-btn-group .picker-status-btn[data-scope="${this.settlement_scope}"]`).addClass("active");
 
@@ -450,31 +453,82 @@ class PurchaseInvoiceCenter {
         this.$wrapper.find("#pic-btn-batch-settle").toggleClass("ashan-hidden", cnt === 0);
         const settleable = (this.rows || []).filter((r) => Boolean(r.can_settle));
         const allChecked = settleable.length > 0 && settleable.every((r) => this.selected_pis.has(r.pi_name));
-        this.$wrapper.find("#pic-table-head #pic-check-all").prop("checked", allChecked);
+        const $check = this.$wrapper.find("#pic-table-head #pic-check-all");
+        $check.prop("checked", allChecked);
+        $check.prop("disabled", !settleable.length);
+        $check.prop("indeterminate", cnt > 0 && !allChecked);
+    }
+
+    current_filters() {
+        return {
+            company: this.active_company && this.active_company !== "All" ? this.active_company : "",
+            period_month: this.period_month,
+            end_month: this.is_range ? this.end_month : this.period_month,
+            settlement_scope: this.settlement_scope,
+            purchase_mode: this.purchase_mode,
+            payment_mode: this.payment_mode,
+            search_text: this.filters.search_text || "",
+        };
+    }
+
+    output_ready() {
+        if (this._isLoading || this._loadedFilters !== JSON.stringify(this.current_filters())) {
+            frappe.show_alert({ message: __("请等待当前筛选结果加载完成，加载失败请刷新。"), indicator: "orange" });
+            return false;
+        }
+        return true;
     }
 
     load_data() {
         const self = this;
         const $refreshBtn = this.$wrapper.find("#pic-btn-refresh");
+        this._listState = "加载中…";
+        this.selected_pis.clear();
+        this._rowMap.clear();
+        this.rows = [];
+        this.totals = {};
+        this.$wrapper.find("#pic-count-all, #pic-count-settled, #pic-count-unsettled, #pic-total-cnt, #pic-sum-amt, #pic-sum-tax, #pic-sum-grand").text("—");
+        this.get_table_runtime().render([]);
+        this.sync_selection_ui();
         if (this._isLoading) return;
+        clearTimeout(this._searchTimer);
+        this._searchTimer = null;
+        const args = this.current_filters();
+        const key = JSON.stringify(args);
+        this._activeRequest = args;
+        this._loadedFilters = null;
         this._isLoading = true;
         $refreshBtn.prop("disabled", true);
+        const accept = () => {
+            if (self._activeRequest !== args) return false;
+            self._activeRequest = null;
+            self._isLoading = false;
+            $refreshBtn.prop("disabled", false);
+            if (key === JSON.stringify(self.current_filters())) return true;
+            self.load_data();
+            return false;
+        };
         frappe.call({
             method: PIC_API.list,
-            args: {
-                company: (this.active_company && this.active_company !== "All") ? this.active_company : "",
-                period_month: this.period_month,
-                end_month: this.is_range ? this.end_month : this.period_month,
-                settlement_scope: this.settlement_scope,
-                purchase_mode: this.purchase_mode,
-                payment_mode: this.payment_mode,
-                search_text: this.filters.search_text || "",
-            },
+            args,
             callback: (r) => {
-                self._isLoading = false;
-                $refreshBtn.prop("disabled", false);
-                const payload = r && r.message ? r.message : null;
-                if (!payload) return;
+                if (!accept()) return;
+                const payload = r?.message;
+                if (!Array.isArray(payload?.rows)) {
+                    self._listState = "加载失败，请刷新";
+                    self.get_table_runtime().render([]);
+                    return;
+                }
+                self._listState = "";
+                if (payload.period_month !== args.period_month || (payload.end_month || payload.period_month) !== args.end_month ||
+                    payload.rows.some(row => args.company && row.company !== args.company)) {
+                    self._listState = "单据范围不一致，请刷新";
+                    self.get_table_runtime().render([]);
+                    return;
+                }
+                self._loadedFilters = key;
+                self._loadedPeriod = payload.is_range ? `${payload.period_month} 至 ${payload.end_month}` : payload.period_month;
+                self.$wrapper.find("#pic-period-display").text(self._loadedPeriod);
                 self.kpis = payload.kpis || {};
                 self.totals = payload.totals || {};
                 self.rows = Array.isArray(payload.rows) ? payload.rows : [];
@@ -504,9 +558,9 @@ class PurchaseInvoiceCenter {
                 self.sync_selection_ui();
             },
             error: () => {
-                self._isLoading = false;
-                $refreshBtn.prop("disabled", false);
-                frappe.show_alert({ message: __("加载采购发票台账失败，请稍后重试"), indicator: "red" }, 5);
+                if (!accept()) return;
+                self._listState = "加载失败，请刷新";
+                self.get_table_runtime().render([]);
             },
         });
     }
@@ -517,11 +571,13 @@ class PurchaseInvoiceCenter {
                 <th class="picker-col-sticky-2 col-w-check"><input type="checkbox" id="pic-check-all" title="全选当前待整算发票" /></th>
                 <th class="picker-col-sticky-1 col-w-seq">#</th>
                 <th class="picker-col-company-sticky col-w-docname pic-col-invno">采购发票号</th>
+                <th class="col-w-company-short">公司</th>
                 <th class="col-w-invoice-no">发票号码</th>
                 <th class="col-w-status">整算状态</th>
+                <th class="col-w-total ashan-th-right">未付余额</th>
+                <th class="col-w-linked-doc">关联付款单</th>
                 <th class="col-w-date">发票日期</th>
                 <th class="col-w-date">单据日期</th>
-                <th class="col-w-company-short">公司</th>
                 <th class="col-w-supplier">供应商</th>
                 <th class="col-w-tax-inv-type">发票类型</th>
                 <th class="col-w-fluid">发票项目</th>
@@ -541,7 +597,7 @@ class PurchaseInvoiceCenter {
         const compHtml = row.company && AshanUI.formatCompanyShort
             ? AshanUI.formatCompanyShort(row.company).html
             : esc(row.company || "-");
-        const statusCls = row.has_submitted_rr
+        const statusCls = row.requires_finance_review ? "ashan-status-amber" : row.has_submitted_rr
             ? "ashan-status-green"
             : (row.is_settled
                 ? "ashan-status-amber"
@@ -561,6 +617,12 @@ class PurchaseInvoiceCenter {
         const rrLinksHtml = (row.linked_rr_names || []).length
             ? row.linked_rr_names.map((rr) => `<button type="button" class="pic-link-rr font-mono" data-rr="${esc(rr)}">${esc(rr)}</button>`).join(" ")
             : '<span class="pic-muted-text">-</span>';
+        const paymentLinks = (row.linked_pe_names || []).map(name =>
+            `<button type="button" class="btn btn-link pic-link-pe font-mono" data-pe="${esc(name)}">${esc(name)}</button>`
+        ).join(" ");
+        const balance = row.outstanding_amount == null ? "—" : (row.currency === "CNY"
+            ? this.fmtMoney(row.outstanding_amount)
+            : esc(frappe.format(row.outstanding_amount, { fieldtype: "Currency", options: "currency" }, {}, row)));
         const chkHtml = row.can_settle
             ? `<input type="checkbox" class="pic-row-check" data-pi="${esc(row.pi_name)}" ${this.selected_pis.has(row.pi_name) ? "checked" : ""} />`
             : "";
@@ -569,7 +631,7 @@ class PurchaseInvoiceCenter {
         if (row.primary_rr_name) {
             actionBtns.push(`<button type="button" class="btn btn-xs btn-default pic-btn-print-rr" data-rr="${esc(row.primary_rr_name)}">打印整算</button>`);
         } else if (row.can_settle) {
-            actionBtns.push(`<button type="button" class="btn btn-xs btn-primary pic-btn-settle-pi" data-pi="${esc(row.pi_name)}">生整算</button>`);
+            actionBtns.push(`<button type="button" class="btn btn-xs btn-default pic-btn-settle-pi" data-pi="${esc(row.pi_name)}">发起整算</button>`);
         }
         const supplierName = String(row.supplier_name || "-");
 
@@ -577,12 +639,15 @@ class PurchaseInvoiceCenter {
             <tr class="pic-data-row" data-pi="${esc(row.pi_name)}">
                 <td class="picker-col-sticky-2 col-w-check ashan-cell-center">${chkHtml}</td>
                 <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">${row.seq}</td>
-                <td class="picker-col-company-sticky col-w-docname pic-col-invno">${piNoHtml}</td>
+                <td class="picker-col-company-sticky col-w-docname pic-col-invno">${piNoHtml}
+                    <small class="pic-mobile-balance">${row.requires_finance_review ? "待财务核对<br>" : ""}未付 ${balance}</small></td>
+                <td class="col-w-company-short ashan-cell-center">${compHtml}</td>
                 <td class="col-w-invoice-no">${billNoHtml}</td>
                 <td class="col-w-status ashan-cell-center"><span class="ashan-status-badge ${statusCls}">${esc(row.settlement_status_label)}</span></td>
+                <td class="col-w-total ashan-money-cell ashan-fw-700">${balance}</td>
+                <td class="col-w-linked-doc">${paymentLinks || "—"}</td>
                 <td class="col-w-date ashan-cell-center">${esc(row.bill_date || "-")}</td>
                 <td class="col-w-date ashan-cell-center">${esc(row.posting_date || "-")}</td>
-                <td class="col-w-company-short ashan-cell-center">${compHtml}</td>
                 <td class="col-w-supplier"><div class="ashan-compact-cell-primary" title="${esc(supplierName)}" aria-label="${esc(supplierName)}">${esc(supplierName)}</div></td>
                 <td class="col-w-tax-inv-type ashan-cell-center">${invTypeHtml}</td>
                 <td class="col-w-fluid"><div class="ashan-compact-cell-primary">${esc(row.item_summary || "-")}</div></td>
@@ -610,7 +675,7 @@ class PurchaseInvoiceCenter {
                     <td class="picker-col-sticky-2 col-w-check ashan-cell-center"></td>
                     <td class="picker-col-sticky-1 col-w-seq ashan-cell-center">—</td>
                     <td class="picker-col-company-sticky col-w-docname pic-col-invno ashan-fw-700">合计 · 共 ${rows.length} 张</td>
-                    <td colspan="8"></td>
+                    <td colspan="10"></td>
                     <td class="ashan-money-cell">${this.fmtMoney(t.amount)}</td>
                     <td class="ashan-money-cell">${this.fmtMoney(t.tax_amount)}</td>
                     <td class="ashan-money-cell ashan-fw-700">${this.fmtMoney(t.grand_total)}</td>
@@ -632,8 +697,9 @@ class PurchaseInvoiceCenter {
     }
 
     launch_settlement_for_pis(piNames) {
+        if (!this.output_ready()) return;
         const picked = (piNames || []).map((x) => String(x || "").trim()).filter(Boolean);
-        if (!picked.length) return;
+        if (!picked.length || picked.some(name => !this._rowMap.get(name)?.can_settle)) return;
         const comps = new Set(picked.map((n) => (this._rowMap.get(n) || {}).company).filter(Boolean));
         if (comps.size > 1) {
             frappe.msgprint(__("一次仅支持为同一家公司的待整算采购发票生成整算单，请按公司分别勾选。"));
@@ -653,118 +719,65 @@ class PurchaseInvoiceCenter {
     }
 
     print_filtered_invoice_list() {
+        if (!this.output_ready()) return;
         const rows = this.rows || [];
         if (!rows.length) {
             frappe.show_alert({ message: __("当前列表为空，无需打印"), indicator: "orange" });
             return;
         }
+        const t = this.totals;
+        const filters = this.current_filters();
+        const amounts = ["amount", "tax_amount", "grand_total"];
+        const valid = value => value != null && String(value).trim() !== "" && Number.isFinite(Number(value));
+        if (!this._loadedPeriod || Number(t?.count) !== rows.length ||
+            rows.some(row => !row.company || !row.pi_name || (filters.company && row.company !== filters.company)) ||
+            new Set(rows.map(row => row.pi_name)).size !== rows.length ||
+            amounts.some(field => !valid(t[field]) || rows.some(row => !valid(row[field])) ||
+                rows.reduce((sum, row) => sum + Math.round(Number(row[field]) * 100), 0) !== Math.round(Number(t[field]) * 100))) {
+            frappe.msgprint(__("发票范围、张数或金额与当前汇总不一致，请刷新后核对。"));
+            return;
+        }
+        if (rows.some(row => row.currency !== "CNY")) {
+            frappe.msgprint(__("清单包含非人民币或币种不明的发票，请按原单币种核对。"));
+            return;
+        }
         const esc = frappe.utils.escape_html;
-        const periodLabel = this.is_range ? `${this.period_month} 至 ${this.end_month}` : this.period_month;
-        const compLabel = (this.active_company && this.active_company !== "All") ? this.active_company : "全公司";
-        const scopeLabel = { settled: "已整算", unsettled: "待整算", all: "全部本月" }[this.settlement_scope] || "已整算";
-        const t = this.totals || {};
-
-        const bodyRowsHtml = rows.map((r) => `
-            <tr>
-                <td class="c">${r.seq}</td>
-                <td class="mono">${esc(r.pi_name)}</td>
-                <td class="mono">${esc(r.bill_no)}</td>
-                <td class="c">${esc(r.bill_date || "-")}</td>
-                <td class="c">${esc(r.invoice_type || "-")}</td>
-                <td>${esc(r.supplier_name || "-")}</td>
-                <td>${esc(r.item_summary || "-")}</td>
-                <td class="n">${flt(r.amount || 0).toFixed(2)}</td>
-                <td class="n">${flt(r.tax_amount || 0).toFixed(2)}</td>
-                <td class="n b">${flt(r.grand_total || 0).toFixed(2)}</td>
-                <td class="c">${esc(r.purchase_mode || "-")}</td>
-                <td class="c">${esc(r.payment_mode || "-")}</td>
-                <td class="mono">${esc((r.linked_rr_names || []).join("、") || "-")}</td>
-            </tr>
-        `).join("");
-
-        const printHtml = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<title>${esc(periodLabel)} 采购发票清单</title>
-<style>
-  @page { size: A4 landscape; margin: 10mm; }
-  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #0f172a; margin: 0; font-size: 11px; }
-  h1 { font-size: 16px; margin: 0 0 6px; text-align: center; }
-  .meta { display: flex; justify-content: space-between; font-size: 11px; color: #334155; margin-bottom: 8px; }
-  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  th, td { border: 1px solid #94a3b8; padding: 4px 6px; word-break: break-all; }
-  th { background: #f1f5f9; font-weight: 700; text-align: center; }
-  tfoot td { background: #f8fafc; font-weight: 700; }
-  .pw-seq { width: 4%; }
-  .pw-pino { width: 9%; }
-  .pw-invno { width: 12%; }
-  .pw-date { width: 7%; }
-  .pw-type { width: 7%; }
-  .pw-supp { width: 13%; }
-  .pw-item { width: 13%; }
-  .pw-amt { width: 7%; }
-  .pw-tax { width: 6%; }
-  .pw-total { width: 7%; }
-  .pw-pmode { width: 5%; }
-  .pw-pay { width: 4%; }
-  .pw-rr { width: 6%; }
-  .c { text-align: center; }
-  .n { text-align: right; font-variant-numeric: tabular-nums; }
-  .b { font-weight: 700; }
-  .mono { font-family: monospace; font-size: 10.5px; }
-</style>
-</head>
-<body>
-  <h1>${esc(compLabel)} · ${esc(periodLabel)} 采购发票清单（${esc(scopeLabel)}）</h1>
-  <div class="meta">
-    <span>筛选范围：${esc(scopeLabel)} ｜ 共 ${rows.length} 张</span>
-    <span>打印人：${esc(frappe.session.user_fullname || frappe.session.user)} ｜ 打印时间：${esc(frappe.datetime.now_datetime().slice(0, 16))}</span>
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th class="pw-seq">序号</th>
-        <th class="pw-pino">采购发票号</th>
-        <th class="pw-invno">发票号码</th>
-        <th class="pw-date">发票日期</th>
-        <th class="pw-type">发票类型</th>
-        <th class="pw-supp">供应商</th>
-        <th class="pw-item">发票项目</th>
-        <th class="pw-amt">金额</th>
-        <th class="pw-tax">税额</th>
-        <th class="pw-total">合计</th>
-        <th class="pw-pmode">购买方式</th>
-        <th class="pw-pay">支付方式</th>
-        <th class="pw-rr">整算单号</th>
-      </tr>
-    </thead>
-    <tbody>${bodyRowsHtml}</tbody>
-    <tfoot>
-      <tr>
-        <td colspan="7" class="c">合计（共 ${rows.length} 张）</td>
-        <td class="n">${flt(t.amount || 0).toFixed(2)}</td>
-        <td class="n">${flt(t.tax_amount || 0).toFixed(2)}</td>
-        <td class="n">${flt(t.grand_total || 0).toFixed(2)}</td>
-        <td colspan="3"></td>
-      </tr>
-    </tfoot>
-  </table>
-</body>
-</html>`;
-
-        $("#pic-print-frame").remove();
-        const iframe = document.createElement("iframe");
-        iframe.id = "pic-print-frame";
-        iframe.className = "ashan-hidden";
-        document.body.appendChild(iframe);
-        const doc = iframe.contentWindow.document;
-        doc.open();
-        doc.write(printHtml);
-        doc.close();
-        iframe.contentWindow.focus();
-        setTimeout(() => {
-            iframe.contentWindow.print();
-        }, 120);
+        const scope = { settled: "已关联整算", unsettled: "待整算", all: "全部" }[filters.settlement_scope];
+        const labels = [filters.company || "授权范围内的公司", scope,
+            filters.purchase_mode === "all" ? "" : filters.purchase_mode,
+            filters.payment_mode === "all" ? "" : filters.payment_mode,
+            filters.search_text ? `搜索“${filters.search_text}”` : ""].filter(Boolean).join(" · ");
+        AshanUI.printExcelPayload({
+            css: `
+                @page { size: A4 landscape; margin: 10mm; }
+                table { width: 100%; border-collapse: collapse; font-size: 8pt; }
+                th, td { border: 1px solid; padding: 0.4em; overflow-wrap: anywhere; }
+                .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+                .details { width: 18%; }
+                .meta { text-align: left; border: 0; padding: 0 0 1em; font-weight: normal; }
+                h2 { margin: 0 0 0.5em; }
+                tr { break-inside: avoid; }
+                .total { font-weight: bold; }
+            `,
+            html: `<table><thead>
+                <tr><th class="meta" colspan="10">
+                    <h2>${esc(this._loadedPeriod)} 采购发票清单</h2>
+                    ${esc(labels)} · 共 ${rows.length} 张 · ${esc(frappe.session.user_fullname || frappe.session.user)} · ${esc(frappe.datetime.now_datetime())}
+                </th></tr>
+                <tr><th>序号</th><th class="details">采购发票号 / 发票号码</th><th>发票日期 / 类型</th>
+                    <th class="details">所属公司 / 供应商</th><th class="details">发票项目</th>
+                    <th>金额</th><th>税额</th><th>合计</th><th>购买 / 支付方式</th><th>整算状态 / 单号</th></tr>
+                </thead><tbody>${rows.map((row, index) => `<tr>
+                    <td>${index + 1}</td><td>${esc(row.pi_name)}<br>${esc(row.bill_no || "—")}</td>
+                    <td>${esc(row.bill_date || "—")}<br>${esc(row.invoice_type || "—")}</td>
+                    <td>${esc(row.company)}<br>${esc(row.supplier_name || "—")}</td><td>${esc(row.item_summary || "—")}</td>
+                    ${amounts.map(field => `<td class="num">${this.fmtMoney(row[field])}</td>`).join("")}
+                    <td>${esc(row.purchase_mode || "—")}<br>${esc(row.payment_mode || "—")}</td>
+                    <td>${esc(row.settlement_status_label || "—")}<br>${esc((row.linked_rr_names || []).join("、") || "—")}</td>
+                </tr>`).join("")}
+                <tr class="total"><th colspan="5">清单合计（共 ${rows.length} 张）</th>
+                    ${amounts.map(field => `<td class="num">${this.fmtMoney(t[field])}</td>`).join("")}<td colspan="2"></td>
+                </tr></tbody></table>`,
+        }, `${this._loadedPeriod} 采购发票清单`);
     }
 }
