@@ -90,8 +90,8 @@ class ProcurementOrderPickerCenter {
         this._resizeDebounce = null;
         this._onContextChanged = null;
         this.filters = {
-            item_to_mr: { match_status: "submitted", request_progress: "", mr_name: "", item_code: "", item_group: "", department: "" },
-            mr_to_po: { match_status: "pending", linked_doc: "", supplier: "", department: "", item_code: "", from_date: "", to_date: "" },
+            item_to_mr: { request_scope: "mine", match_status: "submitted", request_progress: "", mr_name: "", item_code: "", item_group: "", department: "" },
+            mr_to_po: { request_scope: "authorized", match_status: "pending", linked_doc: "", supplier: "", department: "", item_code: "", from_date: "", to_date: "" },
             po_to_pr: { match_status: "pending", linked_doc: "", supplier: "", warehouse: "", po_name: "", item_code: "" },
             pr_to_pi: { match_status: "pending", source_type: "all", linked_doc: "", supplier: "", pr_name: "", item_code: "" },
             pi_to_rr: { match_status: "pending", linked_doc: "", supplier: "", bill_no: "", owner: "" },
@@ -244,6 +244,7 @@ class ProcurementOrderPickerCenter {
                     <div class="picker-title-group">
                         <h2>${frappe.utils.escape_html(this.profile.title)}</h2>
                     </div>
+                    <div class="d-flex align-items-center" data-request-scope-control></div>
                 </div>
 
                 ${tabs_nav_html}
@@ -370,6 +371,16 @@ class ProcurementOrderPickerCenter {
             }
             self.refresh_all();
         });
+
+        this.$body.on("change.procurement_picker", "[data-request-scope]", function () {
+            const stage = self.active_stage;
+            if (!["item_to_mr", "mr_to_po"].includes(stage)) return;
+            clearTimeout(self._debounce_timer);
+            self.filters[stage].request_scope = this.value;
+            self.load_table_data();
+        });
+
+        this.$body.on("click.procurement_picker", "[data-retry-request]", () => self.load_table_data());
 
         // Refresh the current stage
         this.$body.on("click.procurement_picker", "#picker-header-refresh-btn, #picker-refresh-btn", function () {
@@ -1024,11 +1035,52 @@ class ProcurementOrderPickerCenter {
         }, 300);
     }
 
+    render_request_scope(response) {
+        const $control = this.$body.find("[data-request-scope-control]");
+        if (!response?.request_scope) {
+            $control.empty();
+            return;
+        }
+        const current = response.request_scope;
+        this.filters[this.active_stage].request_scope = current;
+        if (!response.can_view_others) {
+            $control.text("仅本人申请");
+            return;
+        }
+        if (!$control.find("select").length) {
+            $control.html(`<select class="picker-filter-select" aria-label="申请范围" data-request-scope>
+                <option value="mine">我的申请</option>
+                <option value="authorized">授权范围</option>
+            </select>`);
+        }
+        $control.find("select").val(current);
+    }
+
+    request_balance(row, key, lines) {
+        if ((row.docstatus != null && Number(row.docstatus) !== 1) || ["Stopped", "Cancelled", "Closed"].includes(row.status)) return "—";
+        if (row[key] != null && row.uom) {
+            return `${frappe.utils.escape_html(String(Number(Number(row[key]).toFixed(6))))} ${frappe.utils.escape_html(row.uom)}`;
+        }
+        return row[lines] == null ? "—" : `${Number(row[lines])} 项`;
+    }
+
     async load_table_data() {
         const stage = this.active_stage;
         const mode = this.view_modes[stage] || "doc";
         const request_id = (this._table_request_id || 0) + 1;
         this._table_request_id = request_id;
+        const requestList = stage === "item_to_mr" || (stage === "mr_to_po" && this.filters[stage].match_status !== "all");
+        if (!requestList) this.render_request_scope(null);
+        if (requestList) {
+            this.table_data = [];
+            this.selected_map.clear();
+            this.locked_company = null;
+            this.update_company_lock_ui();
+            AshanUI.keyedTable.reconcileBody(this.$body.find("#picker-table-tbody")[0], [], { emptyKey: "loading", emptyHtml: "" });
+            this.$body.find("#picker-table-tfoot").empty();
+            this.$body.find("#picker-data-table").attr("aria-busy", "true");
+            this.update_action_summary();
+        }
         let method = "";
 
         if (stage === "item_to_mr") {
@@ -1066,7 +1118,9 @@ class ProcurementOrderPickerCenter {
                 },
             });
             if (request_id !== this._table_request_id) return;
+            if (requestList && !Array.isArray(r?.message?.rows)) throw new Error("申请列表加载失败");
             if (r && r.message) {
+                if (requestList) this.render_request_scope(r.message);
                 this.table_data = r.message.rows || [];
                 this.selected_map.clear();
                 this.locked_company = null;
@@ -1081,7 +1135,11 @@ class ProcurementOrderPickerCenter {
                 this.update_action_summary();
             }
         } catch (e) {
-            console.error("Failed to load picker rows", e);
+            if (request_id !== this._table_request_id) return;
+            if (!requestList) console.error("Failed to load picker rows", e);
+            else this.$body.find("#picker-table-tbody").html(`<tr><td colspan="${this.$body.find("#picker-table-thead th").length}" class="ashan-empty-cell">加载失败 <button type="button" class="btn btn-default" data-retry-request>重试</button></td></tr>`);
+        } finally {
+            if (request_id === this._table_request_id) this.$body.find("#picker-data-table").attr("aria-busy", "false");
         }
     }
 
@@ -1155,10 +1213,10 @@ class ProcurementOrderPickerCenter {
             if (mode === "doc") {
                 ths += `
                     <th class="picker-col-docname col-w-docname">申请单号</th>
-                    <th class="picker-col-date col-w-date cell-center">申请日期</th>
                     <th class="picker-col-status cell-center" title="整张申请单的下单与收货状态">申请进度</th>
                     <th class="picker-col-doc-details picker-col-name col-w-fluid">单据明细</th>
-                    <th class="picker-col-item-count col-w-item-count cell-center">物料项数</th>
+                    <th class="picker-col-qty-val cell-right" title="已扣除采购订单与发票覆盖量">待下单</th>
+                    <th class="picker-col-qty-val cell-right" title="申请数量减去已收数量，包含尚未下单部分">尚未收齐</th>
                     <th class="picker-col-qty-val col-w-qty cell-right">总数量</th>
                     <th class="picker-col-money col-w-money cell-right">单据总额</th>
                     <th class="picker-col-user col-w-user text-center">制单人</th>
@@ -1171,6 +1229,8 @@ class ProcurementOrderPickerCenter {
                     <th class="picker-col-item-code col-w-item-code">物料代码</th>
                     <th class="picker-col-name col-w-fluid">物料名称</th>
                     <th class="picker-col-spec">规格型号</th>
+                    <th class="picker-col-qty-val col-w-qty cell-right">待下单</th>
+                    <th class="picker-col-qty-val col-w-qty cell-right" title="包含尚未下单部分">尚未收齐</th>
                     <th class="picker-col-qty-val col-w-qty cell-right">数量</th>
                     <th class="picker-col-uom col-w-uom cell-center">单位</th>
                     <th class="picker-col-rate col-w-rate cell-right">单价</th>
@@ -1688,11 +1748,11 @@ class ProcurementOrderPickerCenter {
                 const requestLink = `<a class="picker-linked-badge picker-doc-clickable-link" href="/desk/material-request/${encodeURIComponent(r.mr_name)}" data-doctype="Material Request" data-name="${name}" title="查看申请和关联单据" aria-label="查看 ${name} 和关联单据">${name}</a>`;
                 if (mode === "doc") {
                     tr_html += `
-                        <td class="picker-col-docname">${requestLink}</td>
-                        <td class="picker-col-date">${r.transaction_date || "-"}</td>
+                        <td class="picker-col-docname">${requestLink}<small class="d-block">${frappe.utils.escape_html(r.transaction_date || "-")}</small></td>
                         <td class="picker-col-status">${status_badge}</td>
                         ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
-                        <td class="picker-col-item-count picker-qty-cell">${r.item_count || 0}</td>
+                        <td class="picker-col-qty-val picker-qty-cell">${this.request_balance(r, "pending_qty", "pending_lines")}</td>
+                        <td class="picker-col-qty-val picker-qty-cell">${this.request_balance(r, "unreceived_qty", "unreceived_lines")}</td>
                         <td class="picker-col-qty-val picker-qty-cell"><strong>${r.uom ? `${flt(r.total_qty).toFixed(2)} ${frappe.utils.escape_html(r.uom)}` : "—"}</strong></td>
                         <td class="picker-col-money picker-money-cell"><strong>${this.fmt_money(r.total_amount)}</strong></td>
                         <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
@@ -1707,6 +1767,8 @@ class ProcurementOrderPickerCenter {
                         <td class="picker-col-item-code"><strong>${frappe.utils.escape_html(r.item_code)}</strong></td>
                         <td class="picker-col-name">${frappe.utils.escape_html(r.item_name || r.item_code)}</td>
                         <td class="picker-col-spec">${frappe.utils.escape_html(r.spec || "")}</td>
+                        <td class="picker-col-qty-val picker-qty-cell">${this.request_balance(r, "pending_qty", "pending_lines")}</td>
+                        <td class="picker-col-qty-val picker-qty-cell">${this.request_balance(r, "unreceived_qty", "unreceived_lines")}</td>
                         <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.qty).toFixed(2)}</strong></td>
                         <td class="picker-col-uom ashan-cell-center">${frappe.utils.escape_html(r.uom || "")}</td>
                         <td class="picker-col-rate picker-money-cell">${this.fmt_rate(r.rate)}</td>
@@ -1775,7 +1837,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-dept">${frappe.utils.escape_html(r.department || "-")}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || r.item_count || 0}</td>
-                            <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.pending_qty || r.total_qty).toFixed(2)}</strong></td>
+                            <td class="picker-col-qty-val picker-qty-cell"><strong>${this.request_balance(r, "pending_qty", "pending_item_count")}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt"><strong>${this.fmt_money(r.estimated_amount)}</strong></td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_po_names, "purchase-order")}</td>
                             <td class="picker-col-user text-center text-xs">${window.AshanUI ? window.AshanUI.formatUser(r.owner) : (r.owner || "-")}</td>
@@ -1854,7 +1916,7 @@ class ProcurementOrderPickerCenter {
                             <td class="picker-col-warehouse">${frappe.utils.escape_html(r.warehouse || "-")}</td>
                             ${render_doc_details_td(r.custom_doc_details, r.doc_details_full, r.item_count || r.items_count || r.pending_item_count || r.unbilled_item_count || r.doc_details_count)}
                             <td class="picker-col-item-count picker-qty-cell">${r.pending_item_count || 0}</td>
-                            <td class="picker-col-qty-val picker-qty-cell"><strong>${flt(r.pending_qty).toFixed(2)}</strong></td>
+                            <td class="picker-col-qty-val picker-qty-cell"><strong>${this.request_balance(r, "pending_qty", "pending_item_count")}</strong></td>
                             <td class="picker-col-money picker-money-cell cell-row-amt">${this.fmt_money(r.pending_amount)}</td>
                             <td class="picker-col-money picker-money-cell">${this.fmt_money(r.grand_total)}</td>
                             <td class="picker-col-linked-doc">${render_linked_badges(r.linked_pr_names, "purchase-receipt")}</td>
@@ -2247,10 +2309,10 @@ class ProcurementOrderPickerCenter {
         this.table_data.forEach((r) => {
             if (this.locked_company && r.company !== this.locked_company) return;
             visibleCount++;
-            if (stage === "item_to_mr") requestUnits.add(r.uom);
+            if (stage === "item_to_mr" || (["mr_to_po", "po_to_pr"].includes(stage) && ms !== "all")) requestUnits.add(r.uom);
             const rowQty = stage === "item_to_mr"
                 ? flt(mode === "detail" ? r.qty : r.total_qty)
-                : flt(r.pending_qty || r.total_qty || r.qty || 0);
+                : flt(r.pending_qty ?? r.total_qty ?? r.qty ?? 0);
             const rowAmt = flt(r.amount || r.estimated_amount || r.pending_amount || r.net_available_amount || r.total_claim_amount || r.paid_amount || r.allocated_amount || 0);
             const rowTax = (r.tax_amount !== undefined && r.tax_amount !== null)
                 ? flt(r.tax_amount)
@@ -2271,6 +2333,7 @@ class ProcurementOrderPickerCenter {
         });
 
         const requestUnit = requestUnits.size === 1 ? Array.from(requestUnits)[0] : "";
+        const pendingTotal = (quantity) => requestUnit ? `${quantity.toFixed(2)} ${frappe.utils.escape_html(requestUnit)}` : "—";
         const prefix_cols = 3;
         let foot_html = `
             <tr>
@@ -2289,7 +2352,7 @@ class ProcurementOrderPickerCenter {
                     <td></td>
                 `;
             } else {
-                const mid_span = 6;
+                const mid_span = 8;
                 foot_html += `
                     <td colspan="${mid_span}"></td>
                     <td class="picker-qty-cell cell-right font-bold">${requestUnit ? total_qty.toFixed(2) : "—"}</td>
@@ -2325,16 +2388,16 @@ class ProcurementOrderPickerCenter {
                         <td colspan="5"></td>
                         <td></td>
                         <td class="picker-qty-cell"></td>
-                        <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
+                        <td class="picker-qty-cell">${pendingTotal(total_qty)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td colspan="2"></td>
                     `;
                 } else {
                     foot_html += `
                         <td colspan="8"></td>
-                        <td class="picker-qty-cell">${total_ordered_qty.toFixed(2)}</td>
+                        <td class="picker-qty-cell">${pendingTotal(total_ordered_qty)}</td>
                         <td></td>
-                        <td class="picker-qty-cell">${total_qty.toFixed(2)}</td>
+                        <td class="picker-qty-cell">${pendingTotal(total_qty)}</td>
                         <td></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td class="picker-money-cell">${this.fmt_money(total_tax)}</td>
@@ -2365,7 +2428,7 @@ class ProcurementOrderPickerCenter {
                 if (mode === "doc") {
                     foot_html += `
                         <td colspan="7"></td>
-                        <td class="picker-qty-cell"><strong>${total_qty.toFixed(2)}</strong></td>
+                        <td class="picker-qty-cell"><strong>${pendingTotal(total_qty)}</strong></td>
                         <td class="picker-money-cell">${this.fmt_money(total_amt)}</td>
                         <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(total_grand)}</strong></td>
                         <td colspan="2"></td>
@@ -2373,9 +2436,9 @@ class ProcurementOrderPickerCenter {
                 } else {
                     foot_html += `
                         <td colspan="7"></td>
-                        <td class="picker-qty-cell">${total_ordered_qty.toFixed(2)}</td>
-                        <td class="picker-qty-cell">${total_received_qty.toFixed(2)}</td>
-                        <td class="picker-qty-cell"><strong>${total_qty.toFixed(2)}</strong></td>
+                        <td class="picker-qty-cell">${pendingTotal(total_ordered_qty)}</td>
+                        <td class="picker-qty-cell">${pendingTotal(total_received_qty)}</td>
+                        <td class="picker-qty-cell"><strong>${pendingTotal(total_qty)}</strong></td>
                         <td colspan="2"></td>
                         <td class="picker-money-cell cell-row-amt"><strong>${this.fmt_money(total_gross_amt)}</strong></td>
                         <td colspan="4"></td>
@@ -8548,4 +8611,3 @@ window.AshanProcurementWorkbench = Object.freeze({
     },
 });
 })();
-
