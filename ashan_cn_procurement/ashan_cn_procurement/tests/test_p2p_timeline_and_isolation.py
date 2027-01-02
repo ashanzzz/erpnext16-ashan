@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import shutil
@@ -146,12 +145,12 @@ except ImportError:  # pragma: no cover - allows running unit tests locally outs
         sys.modules["frappe.core.doctype.access_log"] = frappe_al_pkg
         sys.modules["frappe.core.doctype.access_log.access_log"] = frappe_al_mod
 
-    if "ashan_cn_procurement" not in sys.modules or not hasattr(
-        sys.modules["ashan_cn_procurement"], "services"
-    ):
-        _inner_pkg = importlib.import_module("ashan_cn_procurement.ashan_cn_procurement")
-        _inner_pkg.ashan_cn_procurement = _inner_pkg
-        sys.modules["ashan_cn_procurement"] = _inner_pkg
+    # Repository-root discovery can load the outer namespace before sys.path changes.
+    import ashan_cn_procurement
+
+    package_dir = str(Path(__file__).resolve().parents[1])
+    if package_dir not in ashan_cn_procurement.__path__:
+        ashan_cn_procurement.__path__.append(package_dir)
 
     if "erpnext.accounts.doctype.purchase_invoice.purchase_invoice" not in sys.modules:
         erpnext_mod = sys.modules.get("erpnext") or types.ModuleType("erpnext")

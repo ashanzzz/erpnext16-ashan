@@ -39,6 +39,12 @@ except ModuleNotFoundError:
     frappe._ = lambda m: m
     sys.modules["frappe"] = frappe
 
+    from unittest.mock import Mock
+
+    frappe.permissions = types.ModuleType("frappe.permissions")
+    frappe.permissions.setup_custom_perms = Mock(side_effect=AssertionError("Unexpected permission write"))
+    sys.modules["frappe.permissions"] = frappe.permissions
+
     utils = types.ModuleType("frappe.utils")
     utils.cint = lambda v=0: int(float(v or 0))
     utils.flt = lambda v=0: float(v or 0)

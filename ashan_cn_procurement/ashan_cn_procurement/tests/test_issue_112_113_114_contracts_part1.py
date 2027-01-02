@@ -127,6 +127,9 @@ def _install_mock_frappe():
     mock_erp_pi = types.ModuleType("erpnext.accounts.doctype.purchase_invoice.purchase_invoice")
     mock_erp_pi.PurchaseInvoice = type("PurchaseInvoice", (), {})
 
+    mock_permissions = types.ModuleType("frappe.permissions")
+    mock_permissions.setup_custom_perms = lambda *args, **kwargs: None
+    mock_frappe.permissions = mock_permissions
     mock_frappe.utils = mock_utils
     mock_frappe.core = mock_core
     mock_frappe.model = mock_model
@@ -134,6 +137,7 @@ def _install_mock_frappe():
     extra_mods = {
         "frappe": mock_frappe,
         "frappe.utils": mock_utils,
+        "frappe.permissions": mock_permissions,
         "frappe.core": mock_core,
         "frappe.core.doctype": mock_core_dt,
         "frappe.core.doctype.access_log": mock_al_pkg,
@@ -1319,7 +1323,7 @@ const frappe = {{
     }}
   }}
 }};
-const sandbox = {{ __: (s) => s, frappe, ashan: undefined }};
+const sandbox = {{ __: (s) => s, frappe, ashan: undefined, window: {{}} }};
 require("vm").runInNewContext(code, sandbox);
 const cfg = sandbox.frappe.listview_settings[{json.dumps(doctype)}];
 cfg.onload({{ page: {{ add_inner_button: (label) => addedButtons.push(label) }} }});

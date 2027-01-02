@@ -5,13 +5,21 @@
 ## 构建目录
 
 ```powershell
-python scripts/ui_system_workbench.py
+$out = Join-Path $env:TEMP ("ashan-ui-" + [guid]::NewGuid())
+python scripts/ui_system_workbench.py --inventory --output $out
 ```
 
-默认输出到被 Git 忽略的 `artifacts/ui-system-catalog/`：
+上例每次写入独立目录。省略 `--output` 会覆盖 `artifacts/ui-system-catalog/` 下的同名生成文件，该目录未整体被 Git 忽略。不要暂存生成物。
+
 
 - `index.html`：可搜索的 Token 与复用项目录，支持浅/深色 Token 预览。
 - `manifest.json`：AI 可直接读取的结构化设计系统信息，包含 CSS/JS/复用目录的 SHA-256 指纹。
+
+- `inventory.json` 仅在指定 `--inventory` 时生成。按 Git 已跟踪路径读取工作区文件，记录 Page、DocType、Report、Workspace、Sidebar 的元数据、角色声明、四类前端 hooks、扩展路径与顶层 `@frappe.whitelist(...)` 函数。`methods` 为空值表示未显式声明。变更前后用 `path` 和函数名核对新增、消失项，再更新 [项目台账](../../PROJECT_STATUS.md)。
+
+`inventory.json` 的 `print_sites` 记录打印调用候选的位置、行号和类型。覆盖浏览器打印、原生 `printview`、两类打印预览、Excel 打印数据、Python 渲染和合成调用、工作表打印区域与重复标题。前端按文本标记搜索，后端按语法树筛选。每次修改打印入口都要核对变动位置和实际路由，不按条数推断可用性。别名、动态拼接和站点自定义脚本需要另查。清单不保存输出内容、单号或 URL。
+
+清单不导入 App、不执行 hooks、不连接站点。它不能判断用户的有效权限、动态注册、路由是否启用或页面是否正常。Kit 成员扫描支持当前 `Object.assign` 多行写法，仍须对照实际实现。旧的 `scripts/tests/ashan_page_inventory.json` 为历史快照。
 
 打开 `index.html` 即可浏览。改动 canonical UI Kit 后重新运行脚本刷新；该目录是派生物，不要手工编辑或提交。
 
@@ -26,7 +34,7 @@ python scripts/ui_system_workbench.py
 示例（需使用本机已有的 Playwright storage state；不得把登录态提交到仓库）：
 
 ```powershell
-python scripts/ui_system_workbench.py `
+python scripts/ui_system_workbench.py --output $out `
   --page stock-ledger=https://测试环境/desk/stock-ledger-workbench `
   --page tax-invoice=https://测试环境/desk/tax-invoice-center `
   --storage-state C:\secure-local\erpnext-test-state.json `
