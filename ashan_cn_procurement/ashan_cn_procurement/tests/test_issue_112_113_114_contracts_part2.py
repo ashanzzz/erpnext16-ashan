@@ -391,6 +391,44 @@ console.log(JSON.stringify({{
         self.assertIn("background", m_red.group(1))
         self.assertIn("color", m_red.group(1))
 
+    def test_fulfilment_selection_requires_one_company_and_current_open_rows(self):
+        """Header and selection actions share eligibility in both fulfilment stages."""
+        js_path = PUB_JS / "procurement_workbench.js"
+        result = _run_node("""
+const vm = require("vm"), fs = require("fs"), assert = require("node:assert/strict");
+const code = fs.readFileSync(SOURCE_PATH, "utf8");
+const sandbox = { window: {}, frappe: { pages: {} }, flt: v => Number(v || 0) };
+vm.runInNewContext(code.replace("class ProcurementOrderPickerCenter", "globalThis.Picker = class ProcurementOrderPickerCenter"), sandbox);
+const Picker = sandbox.Picker;
+const header = {};
+for (const stage of ["mr_to_po", "po_to_pr"]) {
+    const row = (name, company, qty) => ({ mr_name: name, po_name: name, company, pending_qty: qty, docstatus: 1 });
+    const picker = Object.assign(Object.create(Picker.prototype), {
+        active_stage: stage, active_company: "All", filters: { [stage]: {match_status: "pending"} },
+        capabilities: { [stage]: { can_create: true } }, view_modes: { [stage]: "doc" }, selected_map: new Map(),
+        table_data: [row("done", "A", 0), row("open", "A", 2), row("other", "B", 8)],
+        $body: {find: () => [header]}, render_table_rows() {}, update_table_visibility_by_lock() {},
+        update_action_summary() {}, update_company_lock_ui() {},
+    });
+    picker.update_header_checkbox_state();
+    assert.equal(header.disabled, true);
+    picker.select_all_visible();
+    assert.equal(picker.selected_map.size, 0);
+    picker.locked_company = "A";
+    picker.select_all_visible();
+    picker.update_header_checkbox_state();
+    assert.equal(header.checked, true);
+    assert.deepEqual(Array.from(picker.selected_map.keys()), ["open"]);
+    picker.filters[stage].match_status = "all";
+    assert.equal(picker.can_select_row(picker.table_data[1]), false);
+    picker.filters[stage].match_status = "pending";
+    picker.capabilities[stage].can_create = false;
+    assert.equal(picker.can_select_row(picker.table_data[1]), false);
+}
+console.log(JSON.stringify({ok: true}));
+""".replace("SOURCE_PATH", json.dumps(str(js_path))))
+        self.assertTrue(result["ok"])
+
     def test_gate2_c_procurement_workbench_show_create_mr_and_zero_tax(self):
         js_path = PUB_JS / "procurement_workbench.js"
         src = _read(js_path)

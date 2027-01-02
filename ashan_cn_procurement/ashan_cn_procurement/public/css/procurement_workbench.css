@@ -3096,3 +3096,37 @@ tr.picker-row-completed input.picker-row-checkbox {
 .ashan-hint-amber {
     color: var(--ashan-color-amber-600, #d97706);
 }
+
+/* Scope the controls to order fulfilment. Keep the shared table and Desk shell. */
+.picker-fulfilment :is(.picker-fulfilment-filters, .picker-fulfilment-actions, .picker-more-filters > div) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ashan-space-2);
+    min-width: 0;
+    max-width: 100%;
+    font-size: var(--ashan-font-size-table-body);
+}
+.picker-fulfilment .picker-fulfilment-filters > input.form-control {
+    flex: 1 1 10rem;
+    max-width: 18rem;
+    min-width: 0;
+}
+.picker-fulfilment .picker-more-filters summary {
+    cursor: pointer;
+    min-height: 2.75rem;
+    line-height: 2.75rem;
+}
+.picker-fulfilment .picker-more-filters[open] { flex-basis: 100%; order: 2; }
+.picker-fulfilment .picker-more-filters > div > input.form-control { width: auto; min-width: 0; flex: 1 1 10rem; }
+.picker-fulfilment .picker-fulfilment-actions { justify-content: space-between; }
+.picker-fulfilment .picker-fulfilment-actions :is(.picker-btn-group, .picker-summary-text) { flex-wrap: wrap; gap: var(--ashan-space-2); }
+.picker-fulfilment :is(summary, button, input, select):focus-visible { outline: 2px solid var(--ashan-action); outline-offset: -2px; }
+.picker-fulfilment .picker-fulfilment-filters [hidden] { display: none; }
+.picker-fulfilment .picker-fulfilment-filters [data-clear-fulfilment] { flex-shrink: 0; }
+.picker-fulfilment .picker-fulfilment-actions [role="status"] { font-variant-numeric: tabular-nums; }
+@media (max-width: 48rem) {
+    .picker-fulfilment .picker-fulfilment-filters > input.form-control { max-width: 100%; flex-basis: 45%; }
+    .picker-fulfilment .picker-fulfilment-filters .picker-status-btn-group { flex-basis: 100%; }
+    .picker-fulfilment .picker-fulfilment-actions > div { max-width: 100%; white-space: normal; }
+}
